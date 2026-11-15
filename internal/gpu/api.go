@@ -86,6 +86,7 @@ func (m *Monitor) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	m.mu.RUnlock()
 	return 200, map[string]any{"current": snapshot.view(now), "history": h, "now": now, "sample_seconds": samplePeriod.Seconds()}, nil
 }
+
 func (m *Monitor) history(now, from, to, step float64) (History, error) {
 	h := History{From: from, To: to, Step: step, Series: []*Series{}, Users: []UserUsage{}}
 	rows, err := m.db.SQL.Query("SELECT gpu_uuid,name,started_at,ended_at,utilization,owners FROM gpu_intervals WHERE ended_at>? ORDER BY ended_at,gpu_uuid", now-retention.Seconds())

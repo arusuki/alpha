@@ -50,6 +50,7 @@ func (h *Handler) serviceMounts() ([]ServiceMount, error) {
 	}
 	return out, rows.Err()
 }
+
 func (h *Handler) serviceBindings(ctx context.Context, c ServiceConfig) ([]rootlessBinding, error) {
 	raw, err := h.mountControl(ctx, c, []string{"bindings"})
 	if err != nil {
@@ -69,9 +70,11 @@ func (h *Handler) serviceBindings(ctx context.Context, c ServiceConfig) ([]rootl
 	}
 	return out, nil
 }
+
 func sameBinding(b rootlessBinding, m ServiceMount) bool {
 	return b.Host == m.Endpoint && b.Container == m.ContainerID && b.SocketPath == m.SocketPath
 }
+
 func (h *Handler) rememberMountError(m ServiceMount, e error) error {
 	detail := ""
 	if e != nil {
@@ -80,6 +83,7 @@ func (h *Handler) rememberMountError(m ServiceMount, e error) error {
 	_, err := h.db.SQL.Exec("UPDATE node_service_mounts SET error=? WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", detail, m.Service, m.Endpoint, m.ContainerID, m.SocketPath)
 	return errors.Join(e, err)
 }
+
 func (h *Handler) revokeServiceMounts(ctx context.Context, current, next ServiceConfig, all bool) error {
 	mounts, err := h.serviceMounts()
 	if err != nil {
@@ -123,6 +127,7 @@ func (h *Handler) revokeServiceMounts(ctx context.Context, current, next Service
 	}
 	return errors.Join(errs...)
 }
+
 func (h *Handler) reconcileServiceMounts(ctx context.Context, c ServiceConfig) error {
 	if err := h.revokeServiceMounts(ctx, c, c, false); err != nil {
 		return err
@@ -209,6 +214,7 @@ func (h *Handler) reconcileRunningService(ctx context.Context, id string) error 
 	}
 	return errors.Join(errs...)
 }
+
 func (h *Handler) reconcileNamedService(ctx context.Context, name, id string) error {
 	c, err := h.serviceConfig(name)
 	if err != nil {
@@ -255,6 +261,7 @@ func (h *Handler) reconcileNamedService(ctx context.Context, name, id string) er
 	}
 	return h.reconcileServiceMounts(ctx, c)
 }
+
 func (h *Handler) servicesView(ctx context.Context) (any, error) {
 	type view struct {
 		ServiceStatus

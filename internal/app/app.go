@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/bastion"
 	"project-alpha/internal/buildinfo"
 	"project-alpha/internal/cluster"
@@ -26,12 +25,18 @@ import (
 	"project-alpha/internal/registry"
 	"project-alpha/internal/storage"
 	"project-alpha/internal/updates"
+
+	web "project-alpha/dist"
 )
 
 type stringFlags []string
 
-func (s *stringFlags) String() string     { return fmt.Sprint([]string(*s)) }
-func (s *stringFlags) Set(v string) error { *s = append(*s, v); return nil }
+func (s *stringFlags) String() string { return fmt.Sprint([]string(*s)) }
+func (s *stringFlags) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
 func Run(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "container-permissions-helper" {
 		if len(args) != 1 {
@@ -247,8 +252,14 @@ func Run(ctx context.Context, args []string) error {
 		containerHandler := newContainerHandler(db)
 		linkCtx, stopLinks := context.WithCancel(ctx)
 		linksDone := make(chan struct{})
-		go func() { defer close(linksDone); containerHandler.WatchLinks(linkCtx) }()
-		defer func() { stopLinks(); <-linksDone }()
+		go func() {
+			defer close(linksDone)
+			containerHandler.WatchLinks(linkCtx)
+		}()
+		defer func() {
+			stopLinks()
+			<-linksDone
+		}()
 		recoverCtx, recoverCancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := containerHandler.ReconcileServices(recoverCtx); err != nil {
 			log.Printf("节点服务挂载恢复未完成：%v", err)

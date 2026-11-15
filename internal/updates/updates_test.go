@@ -26,6 +26,7 @@ func manager(t *testing.T, role string) *Manager {
 	t.Cleanup(m.Close)
 	return m
 }
+
 func configure(t *testing.T, m *Manager, edit func(*Config)) {
 	t.Helper()
 	c := m.state.Config
@@ -34,9 +35,11 @@ func configure(t *testing.T, m *Manager, edit func(*Config)) {
 		t.Fatal(e)
 	}
 }
+
 func release(id, tag string) Release {
 	return Release{Delivery: id, Repo: "arusuki/alpha", Tag: tag, Published: time.Date(2026, 10, 6, 0, 0, 0, 0, time.UTC)}
 }
+
 func webhook(m *Manager, body, event, secret string) (int, error) {
 	r := httptest.NewRequest("POST", WebhookPath, strings.NewReader(body))
 	r.Header.Set("X-GitHub-Event", event)
@@ -47,6 +50,7 @@ func webhook(m *Manager, body, event, secret string) (int, error) {
 	status, _, err := m.Webhook(httptest.NewRecorder(), r)
 	return status, err
 }
+
 func TestWebhookAuthenticationDurabilityAndDeduplication(t *testing.T) {
 	m := manager(t, "registry")
 	secret := strings.Repeat("s", 32)
@@ -91,7 +95,7 @@ func TestWebhookAuthenticationDurabilityAndDeduplication(t *testing.T) {
 		t.Fatal("replayed acknowledged delivery")
 	}
 	stat, e := os.Stat(m.filename())
-	if e != nil || stat.Mode().Perm() != 0600 {
+	if e != nil || stat.Mode().Perm() != 0o600 {
 		t.Fatal("settings permissions")
 	}
 	b, _ := json.Marshal(restarted.Settings())
@@ -99,6 +103,7 @@ func TestWebhookAuthenticationDurabilityAndDeduplication(t *testing.T) {
 		t.Fatal("secret leaked")
 	}
 }
+
 func TestSettingsRevisionSecretsAndChannels(t *testing.T) {
 	m := manager(t, "registry")
 	configure(t, m, func(c *Config) { c.WebhookSecret = strings.Repeat("x", 32) })
@@ -170,7 +175,7 @@ func TestGitHubTokenSettings(t *testing.T) {
 				t.Fatal("missing encrypted token", err)
 			}
 			keyInfo, err := os.Stat(filepath.Join(m.directory, githubTokenKeyFile))
-			if err != nil || keyInfo.Mode().Perm() != 0600 {
+			if err != nil || keyInfo.Mode().Perm() != 0o600 {
 				t.Fatal("token encryption key permissions", err)
 			}
 			for _, value := range []any{m.Settings(), m.Health()} {
@@ -196,7 +201,7 @@ func TestGitHubTokenSettings(t *testing.T) {
 				t.Fatal("token was not persisted correctly")
 			}
 			info, err := os.Stat(m.filename())
-			if err != nil || info.Mode().Perm() != 0600 {
+			if err != nil || info.Mode().Perm() != 0o600 {
 				t.Fatal("token settings permissions", err)
 			}
 			setToken("replacement-token")
@@ -250,9 +255,9 @@ func TestGitHubTokenEncryptionRejectsMissingOrDamagedKey(t *testing.T) {
 				case "missing":
 					err = os.Remove(keyPath)
 				case "corrupt":
-					err = os.WriteFile(keyPath, []byte("invalid"), 0600)
+					err = os.WriteFile(keyPath, []byte("invalid"), 0o600)
 				case "permissions":
-					err = os.Chmod(keyPath, 0644)
+					err = os.Chmod(keyPath, 0o644)
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -349,10 +354,13 @@ func TestGitHubTokenPassedToUpdater(t *testing.T) {
 			m := manager(t, role)
 			m.executable = filepath.Join(m.directory, "project-alpha")
 			command := filepath.Join(m.directory, "alpha-updater")
-			if err := os.WriteFile(command, []byte(prepareHelperScript()), 0700); err != nil {
+			if err := os.WriteFile(command, []byte(prepareHelperScript()), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			configure(t, m, func(c *Config) { c.Command = command; c.Automatic = tc.automatic })
+			configure(t, m, func(c *Config) {
+				c.Command = command
+				c.Automatic = tc.automatic
+			})
 			if role == "control" {
 				if err := m.SaveGitHubToken(m.state.Revision, tc.configured, false); err != nil {
 					t.Fatal(err)
@@ -361,11 +369,11 @@ func TestGitHubTokenPassedToUpdater(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.fail {
-				if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if tc.automatic {
@@ -438,6 +446,7 @@ func TestNodesOnlyAcceptSharedGitHubToken(t *testing.T) {
 		}
 	}
 }
+
 func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 	old := buildinfo.Version
 	buildinfo.Version = "v0.3.2"
@@ -445,10 +454,14 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 	m := manager(t, "worker")
 	m.executable = filepath.Join(m.directory, "project-alpha")
 	command := filepath.Join(m.directory, "alpha-updater")
-	if e := os.WriteFile(command, []byte(prepareHelperScript()), 0700); e != nil {
+	if e := os.WriteFile(command, []byte(prepareHelperScript()), 0o700); e != nil {
 		t.Fatal(e)
 	}
-	configure(t, m, func(c *Config) { c.Command = command; c.Proxy = "http://127.0.0.1:7890"; c.Automatic = true })
+	configure(t, m, func(c *Config) {
+		c.Command = command
+		c.Proxy = "http://127.0.0.1:7890"
+		c.Automatic = true
+	})
 	if e := m.Receive(release("new", "v0.3.3")); e != nil {
 		t.Fatal(e)
 	}
@@ -464,7 +477,7 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 		t.Fatal("stopped during download")
 	default:
 	}
-	if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -486,10 +499,11 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 		t.Fatal("restart repeated automatic update")
 	}
 }
+
 func TestInvalidFormatPreservesFile(t *testing.T) {
 	m := manager(t, "worker")
 	raw := []byte(`{"format":999}`)
-	os.WriteFile(m.filename(), raw, 0600)
+	os.WriteFile(m.filename(), raw, 0o600)
 	if _, e := New(m.directory, "worker", m.id); e == nil {
 		t.Fatal("accepted unknown format")
 	}
@@ -503,6 +517,7 @@ func prepareHelperScript() string {
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
 	return "#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 3; exit 0; fi\nALPHA_TEST_PREPARE_PLAN=\"$2\" exec " + quote(os.Args[0]) + " -test.run=^TestUpdatePrepareProcess$\n"
 }
+
 func waitFile(t *testing.T, path string) {
 	t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
@@ -513,6 +528,7 @@ func waitFile(t *testing.T, path string) {
 	}
 	t.Fatalf("timed out waiting for %s", path)
 }
+
 func TestUpdatePrepareProcess(t *testing.T) {
 	path := os.Getenv("ALPHA_TEST_PREPARE_PLAN")
 	if path == "" {
@@ -531,7 +547,7 @@ func TestUpdatePrepareProcess(t *testing.T) {
 			t.Fatal("updater token environment or arguments are incorrect")
 		}
 	}
-	if err := os.WriteFile(filepath.Join(p.Directory, "prepare-started"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(p.Directory, "prepare-started"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	waitFile(t, filepath.Join(p.Directory, "prepare-release"))
@@ -556,6 +572,7 @@ func TestUpdatePrepareProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestPreparationFailureAndNoopKeepServiceRunning(t *testing.T) {
 	old := buildinfo.Version
 	buildinfo.Version = "v0.3.2"
@@ -565,12 +582,15 @@ func TestPreparationFailureAndNoopKeepServiceRunning(t *testing.T) {
 			m := manager(t, "worker")
 			m.executable = filepath.Join(m.directory, "project-alpha")
 			command := filepath.Join(m.directory, "alpha-updater")
-			if err := os.WriteFile(command, []byte(prepareHelperScript()), 0700); err != nil {
+			if err := os.WriteFile(command, []byte(prepareHelperScript()), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			configure(t, m, func(c *Config) { c.Command = command; c.Automatic = true })
+			configure(t, m, func(c *Config) {
+				c.Command = command
+				c.Automatic = true
+			})
 			for _, name := range []string{"prepare-" + outcome, "prepare-release"} {
-				if err := os.WriteFile(filepath.Join(m.directory, name), nil, 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(m.directory, name), nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -623,7 +643,7 @@ func TestPreparationCanceledOnClose(t *testing.T) {
 	m := manager(t, "worker")
 	m.executable = filepath.Join(m.directory, "project-alpha")
 	command := filepath.Join(m.directory, "alpha-updater")
-	if err := os.WriteFile(command, []byte(prepareHelperScript()), 0700); err != nil {
+	if err := os.WriteFile(command, []byte(prepareHelperScript()), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	configure(t, m, func(c *Config) { c.Command = command })

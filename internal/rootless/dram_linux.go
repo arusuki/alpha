@@ -19,9 +19,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const dramSource = "/run/dram-bw/control.sock"
-const dramRuntime = "/run/dram-bw-manager"
-const dramState = "/var/lib/dram-bw-manager"
+const (
+	dramSource  = "/run/dram-bw/control.sock"
+	dramRuntime = "/run/dram-bw-manager"
+	dramState   = "/var/lib/dram-bw-manager"
+)
 
 func (d *daemon) source() string {
 	if d.sourceSocket != "" {
@@ -29,6 +31,7 @@ func (d *daemon) source() string {
 	}
 	return d.businessSocket
 }
+
 func (d *daemon) verifySource() error {
 	if d.sourceSocket == "" {
 		return d.manager.verifyDaemon(d.user)
@@ -176,12 +179,12 @@ func runDRAMDaemon(args []string) (retErr error) {
 	for _, directory := range []struct {
 		path string
 		mode os.FileMode
-	}{{dramRuntime, 0755}, {dramState, 0700}, {"/run/dram-bw", 0755}} {
+	}{{dramRuntime, 0o755}, {dramState, 0o700}, {"/run/dram-bw", 0o755}} {
 		if err := rootDirectory(directory.path, directory.mode); err != nil {
 			return err
 		}
 	}
-	lock, err := os.OpenFile(dramRuntime+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	lock, err := os.OpenFile(dramRuntime+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -234,7 +237,7 @@ func runDRAMDaemon(args []string) (retErr error) {
 	if err = os.Chown(socket, 0, os.Getegid()); err != nil {
 		return err
 	}
-	if err = os.Chmod(socket, 0660); err != nil {
+	if err = os.Chmod(socket, 0o660); err != nil {
 		return err
 	}
 	mux := http.NewServeMux()

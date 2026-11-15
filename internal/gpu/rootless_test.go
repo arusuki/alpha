@@ -42,7 +42,7 @@ func TestRootlessProcessEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, "10")
-			if err := os.Mkdir(dir, 0700); err != nil {
+			if err := os.Mkdir(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			fields := strings.Fields("S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4500")
@@ -51,7 +51,7 @@ func TestRootlessProcessEvidence(t *testing.T) {
 				files["uid_map"] = tc.mapping
 			}
 			for name, data := range files {
-				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -71,7 +71,7 @@ func TestRootlessProcessEvidence(t *testing.T) {
 func TestRootlessInventoryAndRegisteredOwner(t *testing.T) {
 	a, b, c := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
 	socket := filepath.Join(t.TempDir(), "control.sock")
-	if err := os.WriteFile(socket, nil, 0600); err != nil {
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	devices := []Device{{Processes: []Process{{ContainerID: a, Owner: "未归属容器"}, {ContainerID: a, Owner: "未归属容器"}, {ContainerID: b, Owner: "未归属容器"}, {ContainerID: c, Owner: "未归属容器"}}}}
@@ -133,7 +133,7 @@ func TestRootlessInventoryUnavailable(t *testing.T) {
 	if calls != 1 || strings.Contains(warning, rootlessOwner) {
 		t.Fatal(calls, warning)
 	}
-	if err := os.WriteFile(socket, nil, 0600); err != nil {
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	warning = readContainerNames(context.Background(), devices, map[string]string{}, socket, run)

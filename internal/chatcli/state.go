@@ -22,7 +22,7 @@ func readState(path string) (loginState, error) {
 	if err != nil {
 		return state, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 16384 {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || info.Size() > 16384 {
 		return state, fmt.Errorf("登录文件必须为权限 0600 的普通文件: %s", path)
 	}
 	raw, err := os.ReadFile(path)
@@ -40,7 +40,7 @@ func readState(path string) (loginState, error) {
 }
 
 func saveState(path string, state loginState) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(state)

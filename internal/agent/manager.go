@@ -59,6 +59,7 @@ func (a *Manager) flushCompletionLocked() error {
 	a.active, a.cancel = "", nil
 	return nil
 }
+
 func (a *Manager) flushCompletion() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -87,6 +88,7 @@ func NewManager(db *Store, records Records, authorize func(string) error) (*Mana
 	}()
 	return a, nil
 }
+
 func (a *Manager) Close() {
 	a.closeOnce.Do(func() {
 		a.mu.Lock()
@@ -103,6 +105,7 @@ func (a *Manager) Close() {
 		}
 	})
 }
+
 func (a *Manager) session(id, userID string) (object, error) {
 	items, err := platform.Rows(a.db.SQL, "SELECT * FROM agent_sessions WHERE id=? AND user_id=? AND node_id=?", id, userID, a.db.NodeID)
 	if err != nil {
@@ -113,10 +116,12 @@ func (a *Manager) session(id, userID string) (object, error) {
 	}
 	return items[0], nil
 }
+
 func (a *Manager) message(id, role, text, tool string) error {
 	_, err := a.db.SQL.Exec("INSERT INTO agent_messages(session_id,role,content,tool_name,created_at) VALUES(?,?,?,?,?)", id, role, text, tool, platform.Now())
 	return err
 }
+
 func (a *Manager) start(id, userID, actor, text string, source *reportSource) (object, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || len(text) > 12000 {
@@ -230,6 +235,7 @@ func (a *Manager) launchLocked(id string, cleanup bool, run func(context.Context
 		}
 	}()
 }
+
 func (a *Manager) stop(id, userID string) (object, error) {
 	if _, err := a.session(id, userID); err != nil {
 		return nil, err
@@ -440,12 +446,14 @@ func (a *Manager) runModel(ctx context.Context, id, userID string, c Config, too
 		}
 	}
 }
+
 func (a *Manager) modelStatus(id, groupID, text string) error {
 	if groupID == "" {
 		return a.message(id, "status", text, "")
 	}
 	return a.message(id, "group_status", httpapi.JSONText(object{"group_id": groupID, "text": text}), "")
 }
+
 func boundedJSON(v any) string {
 	raw := httpapi.JSONText(v)
 	if len(raw) <= 48000 {

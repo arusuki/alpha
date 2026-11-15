@@ -41,7 +41,7 @@ func newAgnoFixture(t *testing.T) (*dockerFixture, *platform.Database, string) {
 	t.Setenv("ALPHA_AGNO_SOCKET", "")
 	for name, raw := range agnoArchiveEntries(t, "", map[string][]byte{}) {
 		file := filepath.Join(stage, strings.TrimPrefix(name, "/"))
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		writeFile(t, file, raw)
@@ -168,7 +168,10 @@ func TestAgnoPreparedControlInstallAndRollback(t *testing.T) {
 				}
 			}
 			var prepared *PreparedUpdate
-			o := options{role: "control", directory: db.Directory, binDir: bin, docker: f.run, prepare: func(p *PreparedUpdate) error { prepared = p; return nil }}
+			o := options{role: "control", directory: db.Directory, binDir: bin, docker: f.run, prepare: func(p *PreparedUpdate) error {
+				prepared = p
+				return nil
+			}}
 			lock, err := db.LockService()
 			if err != nil {
 				t.Fatal(err)
@@ -311,7 +314,7 @@ func TestControlWithoutDockerSkipsOnlyUndeployedAgno(t *testing.T) {
 				if mode == "custom-socket" {
 					socket = filepath.Join(t.TempDir(), "agno.sock")
 				}
-				if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
+				if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				t.Setenv("ALPHA_AGNO_SOCKET", socket)
@@ -331,7 +334,7 @@ func TestControlWithoutDockerSkipsOnlyUndeployedAgno(t *testing.T) {
 				if err := os.Chmod(filepath.Dir(socket), 0); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { os.Chmod(filepath.Dir(socket), 0700) })
+				t.Cleanup(func() { os.Chmod(filepath.Dir(socket), 0o700) })
 				if os.Geteuid() == 0 {
 					t.Skip("root bypasses filesystem permission checks")
 				}
@@ -403,12 +406,17 @@ func TestControlUpdateWithoutDocker(t *testing.T) {
 			t.Setenv("PATH", t.TempDir())
 			t.Setenv("DOCKER_HOST", "unix://"+filepath.Join(t.TempDir(), "docker.sock"))
 			t.Setenv("ALPHA_AGNO_SOCKET", filepath.Join(db.Directory, "agno", "agno.sock"))
-			if err := os.MkdirAll(filepath.Join(db.Directory, "agno"), 0700); err != nil {
+			if err := os.MkdirAll(filepath.Join(db.Directory, "agno"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			var prepared *PreparedUpdate
-			o := options{role: "control", directory: db.Directory, binDir: bin, tag: tag, downloaded: stage,
-				prepare: func(p *PreparedUpdate) error { prepared = p; return nil }}
+			o := options{
+				role: "control", directory: db.Directory, binDir: bin, tag: tag, downloaded: stage,
+				prepare: func(p *PreparedUpdate) error {
+					prepared = p
+					return nil
+				},
+			}
 			if err := run(context.Background(), o, github{}, io.Discard); err != nil {
 				t.Fatal("prepare", err)
 			}

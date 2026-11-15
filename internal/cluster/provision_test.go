@@ -28,6 +28,7 @@ func selfCall(f *fixture, method, path, token string, body any) *httptest.Respon
 	f.server.ServeHTTP(w, r)
 	return w
 }
+
 func registerResource(t *testing.T, f *fixture, name string) (string, string) {
 	t.Helper()
 	store := &members.Store{Database: f.db}
@@ -50,6 +51,7 @@ func registerResource(t *testing.T, f *fixture, name string) (string, string) {
 	}
 	return v.ID, v.Token
 }
+
 func awaitResource(t *testing.T, f *fixture, id, node, want string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -63,6 +65,7 @@ func awaitResource(t *testing.T, f *fixture, id, node, want string) {
 	}
 	t.Fatalf("member %s node %s never became %s", id, node, want)
 }
+
 func awaitIdle(t *testing.T, f *fixture, id string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -76,6 +79,7 @@ func awaitIdle(t *testing.T, f *fixture, id string) {
 	}
 	t.Fatal("member queue never idle")
 }
+
 func TestMemberSelfServiceRetryIsolationAndUnassign(t *testing.T) {
 	f := setup(t)
 	var mu sync.Mutex
@@ -186,8 +190,8 @@ func TestMemberSelfServiceRetryIsolationAndUnassign(t *testing.T) {
 	}
 	response = selfCall(f, "GET", "/api/members/me/resources", bobToken, nil)
 	requireStatus(t, response, 200)
-
 }
+
 func TestRegistrationReservesResourcesAtomically(t *testing.T) {
 	f := setup(t)
 	if _, e := f.db.SQL.Exec(`CREATE TRIGGER fail_member_resources BEFORE INSERT ON member_work BEGIN SELECT RAISE(ABORT,'queue unavailable'); END`); e != nil {
@@ -239,6 +243,7 @@ func TestMemberDeletionIncludesWorkersWithoutProvisioningSlots(t *testing.T) {
 	}
 	requireStatus(t, selfCall(f, "GET", "/api/members/me/resources", token, nil), 401)
 }
+
 func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	f := setup(t)
 	f.control.provisionCancel()

@@ -24,7 +24,7 @@ func readKey(directory, filename string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 		return nil, fmt.Errorf("credential encryption key must be a regular file with permissions 0600: %s", path)
 	}
 	key, err := os.ReadFile(path)
@@ -53,7 +53,7 @@ func createKey(directory, filename string) ([]byte, error) {
 		return nil, err
 	}
 	defer os.Remove(temp.Name())
-	if err = temp.Chmod(0600); err != nil {
+	if err = temp.Chmod(0o600); err != nil {
 		temp.Close()
 		return nil, err
 	}

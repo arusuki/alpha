@@ -109,6 +109,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	}
 	return s
 }
+
 func (s *serviceFixture) configure(t *testing.T, users ...string) (int, string) {
 	t.Helper()
 	c := serviceConfigDefault(rootlessService)
@@ -116,6 +117,7 @@ func (s *serviceFixture) configure(t *testing.T, users ...string) (int, string) 
 	raw, _ := json.Marshal(c)
 	return call(s.handler, "PUT", servicesPath+"/rootless-docker/settings", string(raw), admin)
 }
+
 func TestServiceLifecycleRestoresSelectedUsers(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -158,6 +160,7 @@ func TestServiceLifecycleRestoresSelectedUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -195,6 +198,7 @@ func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestServiceAttachFailurePersistsIntentAndRetriesAfterRestart(t *testing.T) {
 	s := newServiceFixture(t)
 	s.fail = "add"
@@ -221,6 +225,7 @@ func TestServiceAttachFailurePersistsIntentAndRetriesAfterRestart(t *testing.T) 
 		t.Fatal("non-idempotent recovery", err)
 	}
 }
+
 func TestServiceBoundaryAndImmutableIdentity(t *testing.T) {
 	s := newServiceFixture(t)
 	for _, method := range []string{"GET", "POST", "PUT"} {
@@ -250,6 +255,7 @@ func TestServiceBoundaryAndImmutableIdentity(t *testing.T) {
 		t.Fatal("exposed monitoring socket")
 	}
 }
+
 func TestServiceObservationNeverTrustsOfflineRecords(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -269,6 +275,7 @@ func TestServiceObservationNeverTrustsOfflineRecords(t *testing.T) {
 		t.Fatal(code, out)
 	}
 }
+
 func TestMountedContainerCannotBeDeletedBeforeRevocation(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -318,6 +325,7 @@ func TestMonitoringServicesHaveIndependentSettingsAndControls(t *testing.T) {
 		t.Fatal("settings leaked across services", rootless, err)
 	}
 }
+
 func TestServiceDestinationChangeRevokesOldMountAndStopFailureIsRecoverable(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -382,7 +390,7 @@ func TestDRAMSettingsReachDaemonAndStoppedServiceStaysStopped(t *testing.T) {
 			}
 			reader := tar.NewReader(strings.NewReader(input))
 			header, err := reader.Next()
-			if err != nil || header.Name != "service-settings" || header.Mode != 0644 {
+			if err != nil || header.Name != "service-settings" || header.Mode != 0o644 {
 				t.Fatal(header, err)
 			}
 			raw, err := io.ReadAll(reader)

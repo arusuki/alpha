@@ -87,10 +87,10 @@ func TestCLIDeploymentInstallsDefaultsRetriesAndRenames(t *testing.T) {
 
 func TestCLIDeploymentFailurePreservesFilesAndDesiredConfig(t *testing.T) {
 	h, docker, route, path := cliFixture(t)
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("user-owned"), 0755); err != nil {
+	if err := os.WriteFile(path, []byte("user-owned"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if out := putCLI(t, h, route, path); out.OK || len(out.Errors) != 1 {
@@ -162,4 +162,7 @@ func TestCLIRejectsMountsAndChecksOwnerAndAuthority(t *testing.T) {
 	}
 }
 
-func mustJSON(v any) []byte { raw, _ := json.Marshal(v); return raw }
+func mustJSON(v any) []byte {
+	raw, _ := json.Marshal(v)
+	return raw
+}

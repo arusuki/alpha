@@ -88,7 +88,10 @@ func useDockerProcessFixture(t *testing.T, run dockerCommand) func() {
 	t.Setenv("ALPHA_TEST_DOCKER_RPC", server.URL)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
-	return func() { mu.Lock(); mu.Unlock() }
+	return func() {
+		mu.Lock()
+		mu.Unlock() //nolint:staticcheck // Wait until the in-flight fixture handler releases the mutex.
+	}
 }
 
 func migrationArchive(t *testing.T, target []byte) []byte {

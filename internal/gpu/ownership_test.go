@@ -16,7 +16,7 @@ func mockRootlessDocker(t *testing.T, ids ...string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := "#!/bin/sh\ncase \" $* \" in\n *' info '*) printf '%s\\n' '[\"name=rootless\"]';;\n *' ps '*) printf '%s\\n' '" + strings.Join(ids, "\n") + "';;\n *) exit 1;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -123,7 +123,7 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 		t.Fatal(rows, err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nprintf '%s\\n' '[\"name=seccomp\"]'\n"), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\nprintf '%s\\n' '[\"name=seccomp\"]'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)

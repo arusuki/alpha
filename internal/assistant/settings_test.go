@@ -74,7 +74,7 @@ func TestSettingsSecretsRevisionAndRuntime(t *testing.T) {
 	if err != nil || out.(settingsView).HasTokens["metrics"] {
 		t.Fatal("token forwarded to changed endpoint", err)
 	}
-	out, err = save(4, map[string]string{"metrics": "replacement"}, nil)
+	_, err = save(4, map[string]string{"metrics": "replacement"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +85,7 @@ func TestSettingsSecretsRevisionAndRuntime(t *testing.T) {
 	_, _, err = call(h, "viewer", "GET", "/api/assistant/settings", "")
 	assertStatus(t, err, 403)
 }
+
 func TestSettingsValidation(t *testing.T) {
 	h := setup(t)
 	cfg, _, _, err := h.settings()

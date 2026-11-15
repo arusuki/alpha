@@ -33,6 +33,7 @@ func (f *parallelReportFixture) Explore(actor, id, path string, revision int64, 
 	}
 	return job, err
 }
+
 func (f *parallelReportFixture) Wait(ctx context.Context, id string, check func() error) error {
 	defer f.exploring.Add(-1)
 	select {

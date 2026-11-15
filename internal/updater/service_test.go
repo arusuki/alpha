@@ -22,6 +22,7 @@ func TestServiceUpdateProcess(t *testing.T) {
 		os.Exit(18)
 	}
 }
+
 func TestServiceFailureRestartsAndRecoveryMarkerStopsRestart(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "safe-failure", true: "uncertain-install"}[pending], func(t *testing.T) {
@@ -32,7 +33,7 @@ func TestServiceFailureRestartsAndRecoveryMarkerStopsRestart(t *testing.T) {
 			// A missing prepared release fails without making a network call.
 			writeFile(t, exe, []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'project-alpha dev'; else printf '%s\\n' \"$@\" > '"+marker+"'; fi\n"))
 			if pending {
-				os.WriteFile(filepath.Join(bin, ".alpha-update-pending"), []byte("recovery required"), 0600)
+				os.WriteFile(filepath.Join(bin, ".alpha-update-pending"), []byte("recovery required"), 0o600)
 			}
 			plan := filepath.Join(db.Directory, "update-service.json")
 			if err := WriteJSON(plan, ServicePlan{Format: 3, Directory: db.Directory, Executable: exe, Role: "registry", Repo: "arusuki/alpha", Arguments: []string{"serve", "--registry", "--data-dir", db.Directory}}); err != nil {
@@ -74,7 +75,10 @@ func TestExplicitHTTPProxyIsUsedForGitHub(t *testing.T) {
 	bin := t.TempDir()
 	writeFile(t, filepath.Join(bin, "project-alpha"), script("project-alpha", "v0.5.4"))
 	seen := make(chan string, 1)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen <- r.Method + " " + r.Host; w.WriteHeader(502) }))
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Method + " " + r.Host
+		w.WriteHeader(502)
+	}))
 	defer proxy.Close()
 	err := Run(context.Background(), []string{"--data-dir", db.Directory, "--bin-dir", bin, "--check", "--http-proxy", proxy.URL}, io.Discard)
 	if err == nil {

@@ -12,8 +12,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const apiKeyFile = "agent-api-key.key"
-const apiKeyAAD = "project-alpha/agent-settings/api-key/v1"
+const (
+	apiKeyFile = "agent-api-key.key"
+	apiKeyAAD  = "project-alpha/agent-settings/api-key/v1"
+)
 
 type Config struct {
 	Provider         string `json:"provider"`

@@ -76,7 +76,10 @@ func TestProviderStreamsBeforeCompletion(t *testing.T) {
 			done := make(chan modelReply, 1)
 			failures := make(chan error, 1)
 			go func() {
-				reply, err := (agentProvider{Config: config, OnDelta: func(d modelDelta) error { deltas <- d; return nil }}).complete(context.Background(), nil)
+				reply, err := (agentProvider{Config: config, OnDelta: func(d modelDelta) error {
+					deltas <- d
+					return nil
+				}}).complete(context.Background(), nil)
 				done <- reply
 				failures <- err
 			}()

@@ -10,6 +10,7 @@ func copyNode(n *Node) *Node {
 	copy.Children = append([]*Node{}, n.Children...)
 	return &copy
 }
+
 func validDeviceTotal(n *Node) bool {
 	if n.DeviceAllocated == nil {
 		return n.Allocated == 0

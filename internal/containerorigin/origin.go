@@ -3,8 +3,10 @@ package containerorigin
 
 import "regexp"
 
-const Version = 1
-const Endpoint = "/_rootless/origins"
+const (
+	Version  = 1
+	Endpoint = "/_rootless/origins"
+)
 
 var idPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 

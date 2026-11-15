@@ -48,7 +48,7 @@ func buildFutureUpdater(t *testing.T, minimum, schema int, tag string) []byte {
 			t.Fatal("overlay did not change", name)
 		}
 		copy := filepath.Join(dir, name)
-		if err := os.WriteFile(copy, []byte(text), 0600); err != nil {
+		if err := os.WriteFile(copy, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		replacements[path] = copy
@@ -76,7 +76,7 @@ func buildFutureUpdater(t *testing.T, minimum, schema int, tag string) []byte {
 				source += steps.String()
 			}
 			copy := filepath.Join(dir, name)
-			if err := os.WriteFile(copy, []byte(source), 0600); err != nil {
+			if err := os.WriteFile(copy, []byte(source), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			replacements[path] = copy
@@ -201,7 +201,10 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 			defer lock.Close()
 			o := p.options()
 			o.bootstrap, o.servicePlan = true, path
-			o.prepare = func(*PreparedUpdate) error { t.Fatal("bootstrap prepared release itself"); return nil }
+			o.prepare = func(*PreparedUpdate) error {
+				t.Fatal("bootstrap prepared release itself")
+				return nil
+			}
 			if err := run(context.Background(), o, archiveServer(t, archive, false), io.Discard); err != nil {
 				t.Fatal(err)
 			}

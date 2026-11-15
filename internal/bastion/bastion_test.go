@@ -31,13 +31,19 @@ func (f *networkFake) Invites(context.Context, string) ([]tailscale.Invite, erro
 	}
 	return f.invites, nil
 }
+
 func (f *networkFake) CreateInvite(context.Context, string) (tailscale.Invite, error) {
 	f.created++
 	v := tailscale.Invite{ID: "invite-a", URL: "https://login.tailscale.com/admin/invite/one"}
 	f.invites = append(f.invites, v)
 	return v, f.createErr
 }
-func (f *networkFake) DeleteInvite(context.Context, string) error { f.deleted++; return nil }
+
+func (f *networkFake) DeleteInvite(context.Context, string) error {
+	f.deleted++
+	return nil
+}
+
 func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	t.Helper()
 	db, e := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
@@ -68,10 +74,14 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	}
 	return h, f, m
 }
+
 func TestAccessIdempotencyAndCompleteRevocation(t *testing.T) {
 	h, f, m := fixture(t)
 	calls := []string{}
-	h.KeyEditor = func(_ context.Context, id, key string) error { calls = append(calls, id+key); return nil }
+	h.KeyEditor = func(_ context.Context, id, key string) error {
+		calls = append(calls, id+key)
+		return nil
+	}
 	for range 2 {
 		if e := h.Apply(context.Background(), m.ID, testKey, false); e != nil {
 			t.Fatal(e)
@@ -102,6 +112,7 @@ func TestAccessIdempotencyAndCompleteRevocation(t *testing.T) {
 		t.Fatal("cleanup not idempotent")
 	}
 }
+
 func TestUnknownInviteNeverRecreatedOrForgotten(t *testing.T) {
 	h, f, m := fixture(t)
 	f.createErr = errors.New("connection lost after creation")
@@ -127,6 +138,7 @@ func TestUnknownInviteNeverRecreatedOrForgotten(t *testing.T) {
 		t.Fatal("did not revoke reconciled invite")
 	}
 }
+
 func TestKeyFailureRetainsShareAndRetriesOnlyKey(t *testing.T) {
 	h, f, m := fixture(t)
 	h.KeyEditor = func(context.Context, string, string) error { return errors.New("permission denied") }

@@ -22,7 +22,12 @@ func (h fileHeap) Len() int           { return len(h) }
 func (h fileHeap) Less(i, j int) bool { return h[i].Allocated < h[j].Allocated }
 func (h fileHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
 func (h *fileHeap) Push(v any)        { *h = append(*h, v.(FileObservation)) }
-func (h *fileHeap) Pop() any          { a := *h; v := a[len(a)-1]; *h = a[:len(a)-1]; return v }
+func (h *fileHeap) Pop() any {
+	a := *h
+	v := a[len(a)-1]
+	*h = a[:len(a)-1]
+	return v
+}
 
 type FileGroup struct {
 	Name      string `json:"name"`
@@ -44,6 +49,7 @@ type FileAnalysis struct {
 func newFileAnalysis() *FileAnalysis {
 	return &FileAnalysis{types: map[string]*FileGroup{}, at: time.Now(), age: [3]FileGroup{{Name: "within_90_days"}, {Name: "90_to_180_days"}, {Name: "over_180_days"}}}
 }
+
 func (a *FileAnalysis) observe(path string, st syscall.Stat_t) {
 	if st.Mode&syscall.S_IFMT != syscall.S_IFREG {
 		return
@@ -86,6 +92,7 @@ func (a *FileAnalysis) observe(path string, st syscall.Stat_t) {
 	g.Allocated += f.Allocated
 	g.Apparent += f.Apparent
 }
+
 func (a *FileAnalysis) finish() {
 	a.Largest = append([]FileObservation{}, a.top...)
 	sort.Slice(a.Largest, func(i, j int) bool { return a.Largest[i].Allocated > a.Largest[j].Allocated })

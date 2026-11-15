@@ -51,8 +51,10 @@ type reportGroupResult struct {
 // stop the run without replaying a successfully published group.
 type reportResultError struct{ error }
 
-var reportKinds = []string{"数据集", "模型权重", "训练与实验产物", "软件环境", "下载与包缓存", "编译缓存", "日志", "临时文件", "编辑器历史", "其他"}
-var reportCategories = []string{"可立即删除（无争议）", "存在争议", "必须保留（无争议）", "放错位置"}
+var (
+	reportKinds      = []string{"数据集", "模型权重", "训练与实验产物", "软件环境", "下载与包缓存", "编译缓存", "日志", "临时文件", "编辑器历史", "其他"}
+	reportCategories = []string{"可立即删除（无争议）", "存在争议", "必须保留（无争议）", "放错位置"}
+)
 
 // Freeze the complete plan before exploration changes the ranking/revision.
 func (a *Manager) reportContainers(ctx context.Context, snapshotID string, revision any) ([]reportSubject, error) {

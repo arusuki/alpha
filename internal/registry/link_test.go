@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/websocket"
 	"project-alpha/internal/platform"
+
+	"golang.org/x/net/websocket"
 )
 
 func startLink(t *testing.T, address, token, id, registryID string, dispatch Dispatch) context.CancelFunc {
@@ -19,10 +20,14 @@ func startLink(t *testing.T, address, token, id, registryID string, dispatch Dis
 		defer close(done)
 		Connect(ctx, LinkConfig{Address: address, Token: token, ControlID: id, RegistryID: registryID}, dispatch, nil)
 	}()
-	stop := func() { cancel(); <-done }
+	stop := func() {
+		cancel()
+		<-done
+	}
 	t.Cleanup(stop)
 	return stop
 }
+
 func awaitLink(t *testing.T, hub *Hub) {
 	t.Helper()
 	deadline := time.Now().Add(4 * time.Second)
@@ -37,6 +42,7 @@ func awaitLink(t *testing.T, hub *Hub) {
 	}
 	t.Fatal("control did not establish outbound link")
 }
+
 func TestRegistryPinsFirstAuthenticatedControlAcrossRestart(t *testing.T) {
 	directory := t.TempDir()
 	db, err := platform.OpenDatabase(directory, Initialize)
@@ -111,6 +117,7 @@ func TestRegistryPinsFirstAuthenticatedControlAcrossRestart(t *testing.T) {
 	startLink(t, httpServer.URL, token, id, registryID, func(context.Context, Request) (any, error) { return nil, nil })
 	awaitLink(t, server.Hub)
 }
+
 func TestRegistryEndpointRejectsPublicPlaintextAndCredentials(t *testing.T) {
 	for _, value := range []string{"http://registry.example.com", "https://user:pass@registry.example.com", "https://registry.example.com/other", "https://registry.example.com?token=x", "wss://registry.example.com"} {
 		if _, err := Endpoint(value); err == nil {

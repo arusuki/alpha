@@ -291,7 +291,7 @@ func TestHostReportPublishesDirectoryWithFoldedHostHardLinks(t *testing.T) {
 	p.Login(true, "administrator", "A-test-password-123")
 	p.configure()
 	other := filepath.Join(p.storage, "folded")
-	if err := os.Mkdir(other, 0700); err != nil {
+	if err := os.Mkdir(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(other, "original"), make([]byte, 4096))

@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
+
+	web "project-alpha/dist"
 )
 
 type moduleFunc func(http.ResponseWriter, *http.Request, platform.User) (int, any, error)
@@ -63,6 +64,7 @@ func setup(t *testing.T) *fixture {
 
 	return &fixture{db, control, server, session.User, token, session.CSRF}
 }
+
 func (f *fixture) request(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var raw []byte
@@ -77,12 +79,14 @@ func (f *fixture) request(t *testing.T, method, path string, body any) *httptest
 	f.server.ServeHTTP(w, r)
 	return w
 }
+
 func requireStatus(t *testing.T, w *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if w.Code != status {
 		t.Fatalf("status=%d want=%d: %s", w.Code, status, w.Body.String())
 	}
 }
+
 func worker(t *testing.T, id string, inventory Inventory, module platform.Module) (*Worker, *httptest.Server) {
 	t.Helper()
 	w := &Worker{ID: id, Token: strings.Repeat("secret", 8), Module: module, Inventory: func() (Inventory, error) { return inventory, nil }}
@@ -90,6 +94,7 @@ func worker(t *testing.T, id string, inventory Inventory, module platform.Module
 	t.Cleanup(s.Close)
 	return w, s
 }
+
 func add(t *testing.T, f *fixture, w *Worker, s *httptest.Server, name string) {
 	t.Helper()
 	response := f.request(t, "POST", "/api/cluster/nodes", map[string]string{"kind": "worker", "internal_ip": "10.0.0.11", "name": name, "url": s.URL, "token": w.Token})

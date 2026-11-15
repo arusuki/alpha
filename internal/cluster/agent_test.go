@@ -127,7 +127,10 @@ func TestRemoteToolsIdentityCleanupResultsAndDisconnect(t *testing.T) {
 	for _, id := range []string{strings.Repeat("b", 32), strings.Repeat("c", 32)} {
 		password := []byte("test-password")
 		var paths []string
-		err := remote.DeleteHostReportPaths(context.Background(), f.user.Username, id, []string{"/srv/cache"}, password, func(path, status, message string) error { paths = append(paths, path); return nil })
+		err := remote.DeleteHostReportPaths(context.Background(), f.user.Username, id, []string{"/srv/cache"}, password, func(path, status, message string) error {
+			paths = append(paths, path)
+			return nil
+		})
 		if len(paths) != 1 || paths[0] != "/srv/cache" {
 			t.Fatalf("lost cleanup confirmation: %v", paths)
 		}

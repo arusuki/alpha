@@ -14,8 +14,10 @@ import (
 	"project-alpha/internal/httpapi"
 )
 
-const apiBase = "https://api.tailscale.com/api/v2"
-const maxResponseBytes = 8 << 20
+const (
+	apiBase          = "https://api.tailscale.com/api/v2"
+	maxResponseBytes = 8 << 20
+)
 
 // Device is a whitelist of management fields. Keys and physical endpoints are not exposed.
 type Device struct {

@@ -58,7 +58,7 @@ if [ "$ALPHA_SSH_FAIL" = 'yes' ]; then exit 1; fi
 printf '%s\n' '{"version":` + strconv.Itoa(keyFormat) + `,"listen_host":"100.64.0.2","status_port":8765,"control_url":"http://10.0.0.1:8765","keys":{}}'
 `
 	for name, body := range map[string]string{"ssh-keygen": keygen, "ssh": ssh} {
-		if err := os.WriteFile(filepath.Join(directory, name), []byte(body), 0700); err != nil {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,14 +80,17 @@ func TestSSHSettingsAccessValidationAndPublicKey(t *testing.T) {
 	}
 	client.Expect(403, "POST", "/api/bastion/ssh/generate", map[string]any{"name": "control"}, map[string]string{"X-CSRF-Token": "wrong"})
 	for _, value := range []map[string]any{
-		{"revision": 1}, {"revision": 1, "identity_file": nil},
-		{"revision": 1, "identity_file": "relative"}, {"revision": 1, "identity_file": "/tmp/key\nname"},
-		{"revision": 1, "identity_file": "/missing-key"}, {"revision": 1, "identity_file": "", "private_key": "secret"},
+		{"revision": 1},
+		{"revision": 1, "identity_file": nil},
+		{"revision": 1, "identity_file": "relative"},
+		{"revision": 1, "identity_file": "/tmp/key\nname"},
+		{"revision": 1, "identity_file": "/missing-key"},
+		{"revision": 1, "identity_file": "", "private_key": "secret"},
 	} {
 		client.Expect(400, "PUT", "/api/bastion/ssh", value, nil)
 	}
 	external := filepath.Join(t.TempDir(), "external")
-	if err := os.WriteFile(external, []byte("inert-placeholder"), 0600); err != nil {
+	if err := os.WriteFile(external, []byte("inert-placeholder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"", external} {
@@ -98,11 +101,11 @@ func TestSSHSettingsAccessValidationAndPublicKey(t *testing.T) {
 		t.Fatal("external identity listed")
 	}
 	path := client.Expect(201, "POST", "/api/bastion/ssh/generate", map[string]any{"name": "control"}, nil)["identity_file"].(string)
-	if err := os.WriteFile(path, []byte("inert-private-placeholder"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("inert-private-placeholder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// A stale companion public key must never be returned as this identity.
-	if err := os.WriteFile(path+".pub", []byte("stale public key"), 0644); err != nil {
+	if err := os.WriteFile(path+".pub", []byte("stale public key"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	public := client.Expect(200, "GET", "/api/bastion/ssh/public-key?identity_file="+url.QueryEscape(path), nil, nil)
@@ -111,7 +114,7 @@ func TestSSHSettingsAccessValidationAndPublicKey(t *testing.T) {
 	}
 	client.Expect(200, "PUT", "/api/bastion/ssh", map[string]any{"revision": 1, "identity_file": path}, nil)
 	client.Expect(409, "PUT", "/api/bastion/ssh", map[string]any{"revision": 1, "identity_file": ""}, nil)
-	if err := os.Chmod(path, 0644); err != nil {
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	client.Expect(400, "GET", "/api/bastion/ssh/public-key?identity_file="+url.QueryEscape(path), nil, nil)
@@ -119,7 +122,7 @@ func TestSSHSettingsAccessValidationAndPublicKey(t *testing.T) {
 	if broken["error"] == "" || broken["public_key"] != "" || broken["identity_file"] != path {
 		t.Fatal("invalid identity was hidden or replaced", broken)
 	}
-	if err := os.Chmod(path, 0600); err != nil {
+	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	// Reopening the same database preserves the current selection.
@@ -154,7 +157,7 @@ func TestSSHGenerationPreservesIdentityAndExistingFiles(t *testing.T) {
 		t.Fatal(first, second)
 	}
 	path := first["identity_file"].(string)
-	for file, mode := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700, h.identityDirectory(): 0700} {
+	for file, mode := range map[string]os.FileMode{path: 0o600, filepath.Dir(path): 0o700, h.identityDirectory(): 0o700} {
 		info, err := os.Stat(file)
 		if err != nil || info.Mode().Perm() != mode {
 			t.Fatalf("unsafe generated file %s: %v %v", file, info, err)
@@ -278,7 +281,7 @@ func TestSSHIdentityDeletion(t *testing.T) {
 		client.Expect(400, "DELETE", endpoint, map[string]any{"identity_file": path}, nil)
 	}
 	outside := filepath.Join(t.TempDir(), "id_ed25519")
-	if err := os.WriteFile(outside, []byte("external-placeholder"), 0600); err != nil {
+	if err := os.WriteFile(outside, []byte("external-placeholder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client.Expect(400, "DELETE", endpoint, map[string]any{"identity_file": outside}, nil)
@@ -288,7 +291,7 @@ func TestSSHIdentityDeletion(t *testing.T) {
 	}
 	client.Expect(400, "DELETE", endpoint, map[string]any{"identity_file": filepath.Join(linkedDir, "id_ed25519")}, nil)
 	linkedFileDir := filepath.Join(h.identityDirectory(), "linked-file")
-	if err := os.Mkdir(linkedFileDir, 0700); err != nil {
+	if err := os.Mkdir(linkedFileDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(linkedFileDir, "id_ed25519")); err != nil {
@@ -303,7 +306,7 @@ func TestSSHIdentityDeletion(t *testing.T) {
 	client.Expect(400, "PUT", "/api/bastion/ssh", map[string]any{"revision": 2, "identity_file": alias}, nil)
 	client.Expect(409, "DELETE", endpoint, map[string]any{"identity_file": active}, nil)
 	extra := filepath.Join(filepath.Dir(spare), "keep.txt")
-	if err := os.WriteFile(extra, []byte("keep"), 0600); err != nil {
+	if err := os.WriteFile(extra, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client.Expect(400, "DELETE", endpoint, map[string]any{"identity_file": spare}, nil)

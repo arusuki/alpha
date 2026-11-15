@@ -29,6 +29,7 @@ func proxyTarget(raw string) (*url.URL, error) {
 	}
 	return u, nil
 }
+
 func newShareProxy(c installation) (http.Handler, func(), error) {
 	target, err := proxyTarget(c.ControlURL)
 	if err != nil {
@@ -41,7 +42,10 @@ func newShareProxy(c installation) (http.Handler, func(), error) {
 	assistantTransport := transport.Clone()
 	assistantTransport.ResponseHeaderTimeout = 16 * time.Minute
 	proxy := &httputil.ReverseProxy{
-		Rewrite:       func(r *httputil.ProxyRequest) { r.SetURL(target); r.Out.Host = r.In.Host },
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.SetURL(target)
+			r.Out.Host = r.In.Host
+		},
 		Transport:     transport,
 		FlushInterval: -1,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, e error) {
@@ -69,8 +73,12 @@ func newShareProxy(c installation) (http.Handler, func(), error) {
 			proxy.ServeHTTP(w, r)
 		}
 	})
-	return handler, func() { transport.CloseIdleConnections(); assistantTransport.CloseIdleConnections() }, nil
+	return handler, func() {
+		transport.CloseIdleConnections()
+		assistantTransport.CloseIdleConnections()
+	}, nil
 }
+
 func serveShareProxy(ctx context.Context, s keyStore) error {
 	r, c, err := s.open()
 	if err != nil {
@@ -110,8 +118,10 @@ func serveShareProxy(ctx context.Context, s keyStore) error {
 	return err
 }
 
-const proxyUnitPath = "/etc/systemd/system/project-alpha-share-node.service"
-const proxyUnitName = "project-alpha-share-node.service"
+const (
+	proxyUnitPath = "/etc/systemd/system/project-alpha-share-node.service"
+	proxyUnitName = "project-alpha-share-node.service"
+)
 
 func proxyUnit() []byte {
 	return []byte(`[Unit]

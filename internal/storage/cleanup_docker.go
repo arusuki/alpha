@@ -140,6 +140,7 @@ func (s *cleanupDockerSession) read() (cleanupDockerEvent, error) {
 	}
 	return e, nil
 }
+
 func (s *cleanupDockerSession) remove(index int, stats *cleanupStats) error {
 	if err := json.NewEncoder(s.input).Encode(struct {
 		Index int `json:"index"`
@@ -159,6 +160,7 @@ func (s *cleanupDockerSession) remove(index int, stats *cleanupStats) error {
 	}
 	return nil
 }
+
 func (s *cleanupDockerSession) close() {
 	if s.closed {
 		return

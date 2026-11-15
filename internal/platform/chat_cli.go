@@ -11,8 +11,15 @@ var chatCLIControlSchema string
 //go:embed chat_cli_worker.sql
 var chatCLIWorkerSchema string
 
-func InstallControlChatCLI(tx *sql.Tx) error { _, err := tx.Exec(chatCLIControlSchema); return err }
-func InstallWorkerChatCLI(tx *sql.Tx) error  { _, err := tx.Exec(chatCLIWorkerSchema); return err }
+func InstallControlChatCLI(tx *sql.Tx) error {
+	_, err := tx.Exec(chatCLIControlSchema)
+	return err
+}
+
+func InstallWorkerChatCLI(tx *sql.Tx) error {
+	_, err := tx.Exec(chatCLIWorkerSchema)
+	return err
+}
 
 func upgradeChatCLI(tx *sql.Tx) error {
 	var role string

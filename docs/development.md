@@ -21,6 +21,26 @@ go build -o bin/project-alpha \
 
 ## 验证
 
+### Go 格式化与静态检查
+
+```bash
+make fmt        # 自动展开挤在一起的多语句块，再运行 gofumpt 和 goimports
+make fmt-check  # 只读检查；格式不符时以非零状态退出
+make lint       # 格式检查和 golangci-lint 全量分析（Linux）
+```
+
+工具版本固定在根目录 `Makefile`，首次运行会将官方发布的 `golangci-lint` 安装到被 Git 忽略的 `bin/`，官方安装脚本校验下载的 SHA-256。升级版本时同步运行 `make fmt` 和 `make lint`。
+
+配置参考 [Docker CLI](https://github.com/docker/cli/blob/master/.golangci.yml) 的 `gofumpt`、`goimports` 组合，以及 [Moby](https://github.com/moby/moby/blob/master/.golangci.yml) 的静态检查配置，具体启用项见 [`.golangci.yml`](../.golangci.yml)。不按提交差异过滤已有问题。生成代码遵循 Go 的 `Code generated … DO NOT EDIT.` 标记排除。
+
+`gofumpt` 保留短小的单行函数，`golines` 只按行长展开，二者都不会保证短的多语句函数分行。因此格式化入口先调用 `scripts/gofmtblocks`，使用 Go 语法树自动拆开多语句块，覆盖嵌套闭包；单语句函数、循环头和字符串中的分号不受影响。`make fmt-check` 使用同一实现拒绝未展开的语句块。
+
+本地 macOS 可以运行格式化；完整静态分析需要 Linux，避免漏检 Linux 专用代码。已有 Mutagen 同步环境可执行 `remote --node beta make lint`。CI 在测试前执行 `make lint`，检查失败会阻止后续构建与发布。
+
+需要在每次本地提交前检查格式时，安装 [pre-commit](https://pre-commit.com/)，在项目根目录执行一次 `pre-commit install`；仓库的 `.pre-commit-config.yaml` 会运行 `make fmt-check`，失败时先执行 `make fmt`，检查改动并重新暂存。pre-commit 会暂时隔离未暂存的修改，检查本次暂存内容。CI 始终执行检查，不依赖本地是否安装钩子。
+
+### 测试
+
 前端测试要求 Node.js 20+，无 npm 依赖。
 
 ```bash

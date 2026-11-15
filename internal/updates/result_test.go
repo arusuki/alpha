@@ -92,7 +92,7 @@ func TestInvalidResultAndPendingRecovery(t *testing.T) {
 	m := manager(t, "worker")
 	m.executable = filepath.Join(m.directory, "project-alpha")
 	path := filepath.Join(m.directory, "update-result.json")
-	if err := os.WriteFile(path, []byte(`{"state":"completed","error":"stale"}`), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"state":"completed","error":"stale"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if h := m.Health(); h["update_state"] != "failed" || !strings.Contains(h["error"].(string), "无效") {
@@ -102,7 +102,7 @@ func TestInvalidResultAndPendingRecovery(t *testing.T) {
 		t.Fatal("missing updater accepted")
 	}
 	marker := filepath.Join(m.directory, ".alpha-update-pending")
-	if err := os.WriteFile(marker, []byte("recovery required"), 0600); err != nil {
+	if err := os.WriteFile(marker, []byte("recovery required"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if !m.Health()["recovery"].(*updater.RecoveryInstructions).Required {

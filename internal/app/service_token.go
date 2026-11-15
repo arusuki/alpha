@@ -17,7 +17,7 @@ func readServiceToken(directory, mode string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 		return "", fmt.Errorf("%s token must be a regular file with permissions 0600: %s", mode, path)
 	}
 	raw, err := os.ReadFile(path)
@@ -45,7 +45,7 @@ func loadServiceToken(directory, mode string) (string, error) {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
-	if err = temp.Chmod(0600); err != nil {
+	if err = temp.Chmod(0o600); err != nil {
 		return "", err
 	}
 	if _, err = temp.WriteString(token + "\n"); err != nil {

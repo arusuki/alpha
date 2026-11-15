@@ -47,8 +47,14 @@ func parseTemplate(source string, names func(string) ([]string, error)) (*templa
 	}
 	return template.New("mihomo").Option("missingkey=error").Funcs(template.FuncMap{
 		"names": names,
-		"quote": func(v any) (string, error) { b, e := json.Marshal(v); return string(b), e },
-		"yaml":  func(v any) (string, error) { b, e := yaml.Marshal(v); return strings.TrimSuffix(string(b), "\n"), e },
+		"quote": func(v any) (string, error) {
+			b, e := json.Marshal(v)
+			return string(b), e
+		},
+		"yaml": func(v any) (string, error) {
+			b, e := yaml.Marshal(v)
+			return strings.TrimSuffix(string(b), "\n"), e
+		},
 		"indent": func(n int, s string) (string, error) {
 			if n < 0 || n > 32 {
 				return "", fmt.Errorf("indent 需为 0–32")

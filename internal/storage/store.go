@@ -45,6 +45,7 @@ func (d *Store) config() (Settings, error) {
 	s.Value, err = parseConfig([]byte(raw))
 	return s, err
 }
+
 func (d *Store) saveConfig(c Config, revision int64, user platform.User) (Settings, error) {
 	if err := c.validate(); err != nil {
 		return Settings{}, err
@@ -68,6 +69,7 @@ func (d *Store) saveConfig(c Config, revision int64, user platform.User) (Settin
 	}
 	return Settings{c, revision + 1}, nil
 }
+
 func decodeJobs(items []object) error {
 	for _, item := range items {
 		for _, key := range []string{"config", "progress"} {
@@ -96,6 +98,7 @@ func (d *Store) job(id string) (object, error) {
 	}
 	return items[0], nil
 }
+
 func (d *Store) jobs(before float64) ([]object, error) {
 	items, err := platform.Rows(d.SQL, jobProjection+" WHERE created_at<? AND trigger<>'incremental' ORDER BY created_at DESC LIMIT 50", before)
 	if err != nil {
@@ -103,6 +106,7 @@ func (d *Store) jobs(before float64) ([]object, error) {
 	}
 	return items, decodeJobs(items)
 }
+
 func (d *Store) directoryJobs() ([]object, error) {
 	items, err := platform.Rows(d.SQL, "SELECT * FROM jobs WHERE trigger='incremental' ORDER BY created_at DESC LIMIT 50")
 	if err != nil {
@@ -110,6 +114,7 @@ func (d *Store) directoryJobs() ([]object, error) {
 	}
 	return items, decodeJobs(items)
 }
+
 func (d *Store) latest() (*string, error) {
 	var id string
 	err := d.SQL.QueryRow("SELECT id FROM jobs WHERE status='completed' AND trigger<>'incremental' ORDER BY finished_at DESC LIMIT 1").Scan(&id)
@@ -118,6 +123,7 @@ func (d *Store) latest() (*string, error) {
 	}
 	return &id, err
 }
+
 func (d *Store) owners() (map[string]string, error) {
 	items, err := platform.Rows(d.SQL, platform.ContainerOwnersSQL)
 	if err != nil {
@@ -129,6 +135,7 @@ func (d *Store) owners() (map[string]string, error) {
 	}
 	return out, nil
 }
+
 func (d *Store) setOwner(cid, owner, actor string) error {
 	if !containerPattern.MatchString(cid) || utf8.RuneCountInString(owner) > 100 {
 		return httpapi.NewError(400, "容器标识或所属用户无效")

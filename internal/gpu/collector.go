@@ -76,6 +76,7 @@ func number(raw string) *float64 {
 	}
 	return &n
 }
+
 func parseSMI(raw []byte) ([]Device, error) {
 	var doc smiDocument
 	if err := xml.Unmarshal(raw, &doc); err != nil {
@@ -108,6 +109,7 @@ func parseSMI(raw []byte) ([]Device, error) {
 	}
 	return out, nil
 }
+
 func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -168,6 +170,7 @@ func readProcess(root string, p *Process, boot float64) {
 		}
 	}
 }
+
 func collect(ctx context.Context, db *platform.Database) ([]Device, string, error) {
 	raw, err := command(ctx, "nvidia-smi", "-q", "-x")
 	if err != nil {

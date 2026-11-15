@@ -15,11 +15,11 @@ func BenchmarkIncrementalScan(b *testing.B) {
 	root := b.TempDir()
 	for i := range 64 {
 		dir := filepath.Join(root, fmt.Sprintf("dir-%03d", i), "nested")
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			b.Fatal(err)
 		}
 		for j := range 256 {
-			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%03d.bin", j)), []byte("data"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%03d.bin", j)), []byte("data"), 0o600); err != nil {
 				b.Fatal(err)
 			}
 		}

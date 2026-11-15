@@ -61,6 +61,7 @@ func (p *Input) Write(data []byte) (int, error) {
 	}
 	return len(data), nil
 }
+
 func (p *Input) Clear() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

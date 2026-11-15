@@ -2,12 +2,13 @@ package process
 
 import (
 	"context"
-	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
-	"google.golang.org/grpc"
 	"net"
 	"path/filepath"
 	"testing"
 	"time"
+
+	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
+	"google.golang.org/grpc"
 )
 
 type delayedTetragon struct {
@@ -17,6 +18,7 @@ type delayedTetragon struct {
 func (delayedTetragon) GetDebug(context.Context, *tetragon.GetDebugRequest) (*tetragon.GetDebugResponse, error) {
 	return &tetragon.GetDebugResponse{}, nil
 }
+
 func TestTetragonCanStartAfterWorker(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "tetragon.sock")
 	source, err := Dial(socket)

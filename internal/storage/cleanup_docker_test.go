@@ -47,7 +47,7 @@ func TestCleanupDockerProcess(t *testing.T) {
 	for {
 		line, err := reader.ReadString('\n')
 		if err != nil {
-			os.WriteFile(upper+".closed", nil, 0600)
+			os.WriteFile(upper+".closed", nil, 0o600)
 			os.Exit(0)
 		}
 		if mode == "cancel" {
@@ -60,6 +60,7 @@ func TestCleanupDockerProcess(t *testing.T) {
 		json.NewEncoder(os.Stdout).Encode(map[string]any{"type": "result", "index": request.Index, "skipped_sockets": 1, "skipped_char_devices": 2})
 	}
 }
+
 func fakeCleanupDocker(t *testing.T, mode, upper string) cleanupCommand {
 	t.Helper()
 	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -78,17 +79,18 @@ func fakeCleanupDocker(t *testing.T, mode, upper string) cleanupCommand {
 		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCleanupDockerProcess$", "--", mode, op, upper)
 	}
 }
+
 func TestCleanupDockerPreflightAndResults(t *testing.T) {
 	for _, mode := range []string{"ok", "changed", "stopped", "paused", "readonly", "unavailable", "mounted"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			upper := filepath.Join(root, "docker", "diff")
 			host := filepath.Join(root, "host")
-			if err := os.Mkdir(host, 0700); err != nil {
+			if err := os.Mkdir(host, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			keep := filepath.Join(host, "keep")
-			os.WriteFile(keep, nil, 0600)
+			os.WriteFile(keep, nil, 0o600)
 			req := cleanupHelperRequest{Paths: []string{host, upper + "/tmp", upper + "/root/cache"}, DockerRoot: filepath.Dir(upper), Containers: []cleanupContainer{{ID: strings.Repeat("a", 64), Upper: upper}}}
 			targets, err := prepareCleanupTargets(context.Background(), req, nil, fakeCleanupDocker(t, mode, upper))
 			if mode != "ok" {
@@ -118,6 +120,7 @@ func TestCleanupDockerPreflightAndResults(t *testing.T) {
 		})
 	}
 }
+
 func TestCleanupDockerCancellationClosesRemoteStdin(t *testing.T) {
 	upper := filepath.Join(t.TempDir(), "diff")
 	ctx, cancel := context.WithCancel(context.Background())

@@ -20,7 +20,7 @@ func TestDirectoryStorageReusesWorkerAndUpdatesOnlyChangedNodes(t *testing.T) {
 	_, c, target, unrelated := incrementalFixture(t)
 	// One snapshot contains both a container path and an independent host path.
 	host := filepath.Join(c.Root[0], "host-data")
-	if err := os.MkdirAll(filepath.Join(host, "nested"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(host, "nested"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(host, "nested", "file"), make([]byte, 12288))

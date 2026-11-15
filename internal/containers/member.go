@@ -35,6 +35,7 @@ func (h *Handler) memberPlan(id string) (memberPlan, error) {
 	}
 	return p, err
 }
+
 func (h *Handler) saveMemberPlan(id string, p memberPlan) error {
 	p.Request.Password = "" // Secrets are supplied again by control on retry.
 	raw, err := json.Marshal(p)
@@ -44,6 +45,7 @@ func (h *Handler) saveMemberPlan(id string, p memberPlan) error {
 	_, err = h.db.SQL.Exec("UPDATE member_container_slots SET plan=? WHERE member_id=?", string(raw), id)
 	return err
 }
+
 func (h *Handler) installMemberKey(ctx context.Context, r Record, id, key string) error {
 	value, err := sshkeys.Rewrite(nil, id, key)
 	if err != nil {
@@ -55,6 +57,7 @@ func (h *Handler) installMemberKey(ctx context.Context, r Record, id, key string
 	_, err = h.run(ctx, r.Endpoint, []string{"exec", "-i", r.ID, "/bin/sh", "-c", script, "sh", sshkeys.Marker(id)}, string(value))
 	return err
 }
+
 func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u platform.User, cfg Config, id string) (int, any, error) {
 	fail := func(e error) (int, any, error) { return 0, nil, httpapi.NewError(409, e.Error()) }
 	if u.Role != "admin" {

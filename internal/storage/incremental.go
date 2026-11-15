@@ -34,6 +34,7 @@ func snapshotNodes(tree *Node) map[string]*Node {
 	}
 	return nodes
 }
+
 func validateIncrementalPath(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) || len(path) > 4096 {
 		return httpapi.NewError(400, "目录路径无效")
@@ -362,6 +363,7 @@ func mergeDirectoryObservation(old, raw *Node) *Node {
 	}
 	return n
 }
+
 func numberInt64(v any) int64 {
 	switch x := v.(type) {
 	case int64:
@@ -378,6 +380,7 @@ func numberInt64(v any) int64 {
 	}
 	return 0
 }
+
 func validateIncrementalNodes(nodes map[string]*Node) error {
 	for _, n := range nodes {
 		localReferences := n.OmittedReferences

@@ -332,7 +332,7 @@ func prepareContainers(ctx context.Context, db *platform.Database, stage string,
 			} else {
 				var input bytes.Buffer
 				tw := tar.NewWriter(&input)
-				if err = tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0644, Size: int64(len(image.Dockerfile))}); err != nil {
+				if err = tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o644, Size: int64(len(image.Dockerfile))}); err != nil {
 					return nil, err
 				}
 				if _, err = tw.Write([]byte(image.Dockerfile)); err != nil {
@@ -343,7 +343,7 @@ func prepareContainers(ctx context.Context, db *platform.Database, stage string,
 					if readErr != nil {
 						return nil, readErr
 					}
-					if err = tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(binary))}); err != nil {
+					if err = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(binary))}); err != nil {
 						return nil, err
 					}
 					if _, err = tw.Write(binary); err != nil {
@@ -479,7 +479,7 @@ func (p *containerPlan) apply(ctx context.Context, directory string, run dockerC
 		return nil, err
 	}
 	// This path is also recoverable if the process dies during Compose up.
-	f, err := os.OpenFile(filepath.Join(directory, ".alpha-update-pending"), os.O_APPEND|os.O_WRONLY, 0600)
+	f, err := os.OpenFile(filepath.Join(directory, ".alpha-update-pending"), os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}

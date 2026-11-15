@@ -18,20 +18,24 @@ import (
 	"sync"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/updates"
+
+	web "project-alpha/dist"
 )
 
 //go:embed page.html app.js style.css guide/*.jpg guide/*.png
 var assets embed.FS
-var page = template.Must(template.ParseFS(assets, "page.html"))
-var passPattern = regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
-var entryPattern = regexp.MustCompile(`^/registry/([A-Za-z0-9]{8})/([a-f0-9]{48})(/.*)?$`)
+
+var (
+	page         = template.Must(template.ParseFS(assets, "page.html"))
+	passPattern  = regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
+	entryPattern = regexp.MustCompile(`^/registry/([A-Za-z0-9]{8})/([a-f0-9]{48})(/.*)?$`)
+)
 
 func ValidPass(pass string) bool { return passPattern.MatchString(pass) }
 
@@ -57,8 +61,10 @@ type Server struct {
 }
 
 func NewServer(db *platform.Database, pass, token string, hosts []string, secure bool) *Server {
-	s := &Server{DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass}, Pass: pass, Secure: secure,
-		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, attempts: map[string]attempt{}, streams: make(chan struct{}, 128)}
+	s := &Server{
+		DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass}, Pass: pass, Secure: secure,
+		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, attempts: map[string]attempt{}, streams: make(chan struct{}, 128),
+	}
 	for _, host := range hosts {
 		s.hosts[strings.ToLower(host)] = true
 	}
@@ -233,7 +239,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err == sql.ErrNoRows {
-				v, err = s.createSession(w, base, match[2], schema)
+				_, err = s.createSession(w, base, match[2], schema)
 			} else {
 				_, err = s.DB.SQL.Exec("UPDATE registry_sessions SET schema_json=? WHERE token_hash=?", string(schema), v.Hash)
 			}

@@ -15,7 +15,7 @@ func TestPhysicalProgressTracksSharedContainersAndCapacity(t *testing.T) {
 	root := t.TempDir()
 	shared, nested, upper := filepath.Join(root, "shared"), filepath.Join(root, "shared", "nested"), filepath.Join(root, "upper")
 	for _, path := range []string{nested, upper} {
-		if err := os.MkdirAll(path, 0700); err != nil {
+		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(path, "data"), make([]byte, 8192))
@@ -32,7 +32,10 @@ func TestPhysicalProgressTracksSharedContainersAndCapacity(t *testing.T) {
 		{Path: shared, Containers: []string{"a"}}, // Duplicate resource metadata.
 	}}
 	var events []object
-	r, err := scanPhysical(context.Background(), request, func(v object) error { events = append(events, v); return nil }, false)
+	r, err := scanPhysical(context.Background(), request, func(v object) error {
+		events = append(events, v)
+		return nil
+	}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +104,7 @@ func TestVirtualFilesystemIsKeptForAccountingButExcludedFromCapacity(t *testing.
 func TestProgressFinishesExcludedAndMissingContainerResources(t *testing.T) {
 	root := t.TempDir()
 	excluded, missing := filepath.Join(root, "excluded"), filepath.Join(root, "missing")
-	if err := os.Mkdir(excluded, 0700); err != nil {
+	if err := os.Mkdir(excluded, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	c := defaultConfig()
@@ -112,7 +115,10 @@ func TestProgressFinishesExcludedAndMissingContainerResources(t *testing.T) {
 		{Path: filepath.Join(missing, "upper"), Containers: []string{"b"}},
 		{Path: root + "-missing", Containers: []string{"b"}},
 	}}
-	r, err := scanPhysical(context.Background(), request, func(v object) error { last = v; return nil }, false)
+	r, err := scanPhysical(context.Background(), request, func(v object) error {
+		last = v
+		return nil
+	}, false)
 	if err != nil || last["containers_remaining"] != 0 || last["containers_done"] != 3 || r.Tree.Errors == 0 || r.Tree.Excluded == 0 {
 		t.Fatalf("inaccessible resources left containers pending: %v %v", err, last)
 	}
@@ -121,7 +127,7 @@ func TestProgressFinishesExcludedAndMissingContainerResources(t *testing.T) {
 func TestProgressCanCancelAtContainerBoundary(t *testing.T) {
 	root := t.TempDir()
 	upper := filepath.Join(root, "upper")
-	if err := os.Mkdir(upper, 0700); err != nil {
+	if err := os.Mkdir(upper, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	request := helperRequest{Config: defaultConfig(), Paths: []string{root}, Mounts: []MountInfo{}, Containers: []scanContainer{{"a", "alice"}}, Resources: []Resource{{Path: upper, Containers: []string{"a"}}}}
@@ -142,7 +148,10 @@ func TestSnapshotSavingPreservesFinalProgress(t *testing.T) {
 	c := defaultConfig()
 	c.Root, c.NoDocker = []string{root}, true
 	var events []object
-	r, err := buildSnapshot(context.Background(), c, func(v object) error { events = append(events, v); return nil })
+	r, err := buildSnapshot(context.Background(), c, func(v object) error {
+		events = append(events, v)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +165,10 @@ func TestDiscoveryProgressReportsKnownContainerCount(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
 	t.Setenv("DOCKER_CONTEXT", "")
 	var events []object
-	_, _, _, _, err := discoverWithProgress(context.Background(), "team.user", 30, dockerFixture(t, true), func(v object) error { events = append(events, v); return nil })
+	_, _, _, _, err := discoverWithProgress(context.Background(), "team.user", 30, dockerFixture(t, true), func(v object) error {
+		events = append(events, v)
+		return nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +273,10 @@ func TestDiscoveryProgressWithNoResources(t *testing.T) {
 			return "", nil
 		}
 		return base(ctx, args, timeout)
-	}, func(v object) error { last = v; return nil })
+	}, func(v object) error {
+		last = v
+		return nil
+	})
 	if err != nil || last["preparation_done"] != 4 || last["preparation_total"] != 4 || last["containers_total"] != 0 {
 		t.Fatalf("empty discovery failed to complete: %v %v", err, last)
 	}

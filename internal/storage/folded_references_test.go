@@ -18,7 +18,7 @@ func TestFoldedReferencesLimitOnlyAffectedHostTrees(t *testing.T) {
 			root := t.TempDir()
 			target, aliases, host := filepath.Join(root, "a-target"), filepath.Join(root, "b-aliases"), filepath.Join(root, "c-host")
 			for _, dir := range []string{target, filepath.Join(aliases, "nested"), host} {
-				if err := os.MkdirAll(dir, 0700); err != nil {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -67,7 +67,7 @@ func TestFoldedReferencesLimitOnlyAffectedHostTrees(t *testing.T) {
 func TestFoldedReferencesToSeededOutsideTargets(t *testing.T) {
 	root := t.TempDir()
 	outside, inside := filepath.Join(root, "outside"), filepath.Join(root, "inside")
-	if err := os.Mkdir(inside, 0700); err != nil {
+	if err := os.Mkdir(inside, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, outside, make([]byte, 8192))

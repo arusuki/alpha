@@ -87,7 +87,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	m, u := testManager(t)
 	u.Home = dir
-	if err = os.MkdirAll(layout(u).Run, 0700); err != nil {
+	if err = os.MkdirAll(layout(u).Run, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	rootlessStreams := eventServer(t, layout(u).Socket)
@@ -110,10 +110,17 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &daemon{manager: m, user: u, businessSocket: layout(u).Socket, ctx: ctx, bootID: "boot", stateFile: dir + "/bindings.json",
-		store: bindingStore{Version: 1, Bindings: []binding{{Host: host, Container: "target", Name: "target", SocketPath: "/sock",
-			BootID: "boot", PID: 42, StartedAt: "first", Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "2"}}}}}
-	t.Cleanup(func() { cancel(); d.wg.Wait() })
+	d := &daemon{
+		manager: m, user: u, businessSocket: layout(u).Socket, ctx: ctx, bootID: "boot", stateFile: dir + "/bindings.json",
+		store: bindingStore{Version: 1, Bindings: []binding{{
+			Host: host, Container: "target", Name: "target", SocketPath: "/sock",
+			BootID: "boot", PID: 42, StartedAt: "first", Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "2"},
+		}}},
+	}
+	t.Cleanup(func() {
+		cancel()
+		d.wg.Wait()
+	})
 	d.mu.Lock()
 	d.syncWatchers()
 	d.mu.Unlock()
@@ -189,7 +196,7 @@ func TestUnrelatedEventDoesNotCreateStateAndFailedSaveRetries(t *testing.T) {
 	if err := d.save(); err == nil {
 		t.Fatal("expected failed write")
 	}
-	if err := os.Mkdir(dir+"/missing", 0700); err != nil {
+	if err := os.Mkdir(dir+"/missing", 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.save(); err != nil {

@@ -53,13 +53,14 @@ func TestPerNodeDeliveryPersistsAndAcknowledgesExactRelease(t *testing.T) {
 		t.Fatal("removed node retained")
 	}
 }
+
 func TestInvalidAutomationJournalsPreserveData(t *testing.T) {
 	for _, file := range []string{"update-retry.json", "update-deliveries.json"} {
 		t.Run(file, func(t *testing.T) {
 			m := manager(t, "control")
 			path := filepath.Join(m.directory, file)
 			raw := []byte(`{"format":999}`)
-			if err := os.WriteFile(path, raw, 0600); err != nil {
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := New(m.directory, "control", m.id); err == nil {

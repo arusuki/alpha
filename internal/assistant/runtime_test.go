@@ -32,6 +32,7 @@ func fakeRuntime(t *testing.T, reply runtimeEvent) *serviceClient {
 	}()
 	return &serviceClient{socket: path}
 }
+
 func TestHealthChecksProtocolAndVersions(t *testing.T) {
 	good := runtimeEvent{Type: "health", Protocol: runtimeProtocol, Ready: true, AgnoVersion: agnoVersion, OpenAIVersion: openaiVersion, MCPVersion: mcpVersion, Capacity: 4, ActiveRuns: 1}
 	for _, tc := range []struct {
@@ -56,6 +57,7 @@ func TestHealthChecksProtocolAndVersions(t *testing.T) {
 		})
 	}
 }
+
 func TestRunRejectsHandshakeBeforeSendingCredentials(t *testing.T) {
 	for _, code := range []string{"busy", "protocol", "unavailable"} {
 		t.Run(code, func(t *testing.T) {

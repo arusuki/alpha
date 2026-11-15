@@ -27,6 +27,7 @@ func (r *Report) add(name string, ok bool, reason string) {
 		r.OK = false
 	}
 }
+
 func (h *Handler) check(ctx context.Context, cfg Config, ref string) (Report, Record) {
 	report := Report{OK: true, Checks: []Check{}}
 	record := Record{Endpoint: cfg.Endpoint, Origin: "adopt", Initialized: true}
@@ -141,12 +142,14 @@ func (h *Handler) check(ctx context.Context, cfg Config, ref string) (Report, Re
 	record.Spec = spec
 	return report, record
 }
+
 func reasonFor(err error, success string) string {
 	if err != nil {
 		return err.Error()
 	}
 	return success
 }
+
 func directory(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {

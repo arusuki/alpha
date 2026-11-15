@@ -18,9 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"gopkg.in/yaml.v3"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	"gopkg.in/yaml.v3"
 )
 
 type process struct {
@@ -57,10 +58,10 @@ func New(db *platform.Database) (*Manager, error) {
 		return nil, err
 	}
 	m := &Manager{store: s, state: state, dir: filepath.Join(db.Directory, "mihomo")}
-	if err = os.MkdirAll(m.dir, 0700); err != nil {
+	if err = os.MkdirAll(m.dir, 0o700); err != nil {
 		return nil, err
 	}
-	if err = os.Chmod(m.dir, 0700); err != nil {
+	if err = os.Chmod(m.dir, 0o700); err != nil {
 		return nil, err
 	}
 	m.socket = filepath.Join(m.dir, "controller.sock")
@@ -76,6 +77,7 @@ func New(db *platform.Database) (*Manager, error) {
 	}
 	return m, nil
 }
+
 func (m *Manager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -83,6 +85,7 @@ func (m *Manager) Close() {
 	m.stop()
 	m.client.CloseIdleConnections()
 }
+
 func (m *Manager) alive() bool {
 	if m.process == nil {
 		return false
@@ -94,6 +97,7 @@ func (m *Manager) alive() bool {
 		return true
 	}
 }
+
 func (m *Manager) stop() {
 	p := m.process
 	if p == nil {
@@ -111,6 +115,7 @@ func (m *Manager) stop() {
 	m.process = nil
 	_ = os.Remove(m.socket)
 }
+
 func (m *Manager) managed(b Bundle) ([]byte, error) {
 	if len(m.socket) > 100 {
 		return nil, fmt.Errorf("代理数据目录过长，Unix socket 路径须不超过 100 字节")
@@ -127,6 +132,7 @@ func (m *Manager) managed(b Bundle) ([]byte, error) {
 	c["external-controller-unix"] = m.socket
 	return yaml.Marshal(c)
 }
+
 func privateWrite(path string, raw []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
 	if err != nil {
@@ -145,6 +151,7 @@ func privateWrite(path string, raw []byte) error {
 	}
 	return os.Rename(f.Name(), path)
 }
+
 func binaryPath(binary string) (string, error) {
 	if binary != "mihomo" && !filepath.IsAbs(binary) {
 		return "", fmt.Errorf("mihomo 路径无效")
@@ -155,6 +162,7 @@ func binaryPath(binary string) (string, error) {
 	}
 	return path, nil
 }
+
 func (m *Manager) validate(ctx context.Context, b Bundle) ([]byte, error) {
 	if b.Digest != bundleDigest(b) {
 		return nil, fmt.Errorf("代理配置摘要不匹配")
@@ -191,6 +199,7 @@ func (m *Manager) validate(ctx context.Context, b Bundle) ([]byte, error) {
 	}
 	return raw, nil
 }
+
 func (m *Manager) start(ctx context.Context) error {
 	if m.alive() {
 		return nil
@@ -219,7 +228,10 @@ func (m *Manager) start(ctx context.Context) error {
 	}
 	p := &process{cmd: cmd, done: make(chan struct{})}
 	m.process = p
-	go func() { p.err = cmd.Wait(); close(p.done) }()
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -245,6 +257,7 @@ func (m *Manager) start(ctx context.Context) error {
 	m.error = ""
 	return nil
 }
+
 func (m *Manager) api(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
@@ -278,6 +291,7 @@ func (m *Manager) api(ctx context.Context, method, path string, body, out any) e
 	}
 	return nil
 }
+
 func (m *Manager) reload(ctx context.Context, b Bundle) error {
 	raw, err := m.managed(b)
 	if err != nil {
@@ -285,6 +299,7 @@ func (m *Manager) reload(ctx context.Context, b Bundle) error {
 	}
 	return m.api(ctx, "PUT", "/configs?force=true", map[string]string{"path": "", "payload": string(raw)}, nil)
 }
+
 func (m *Manager) restoreSelections(ctx context.Context, s runtimeState) error {
 	for _, g := range s.Bundle.Groups {
 		if n := s.Selections[g.Name]; n != "" && g.Type == "select" && slices.Contains(g.Proxies, n) {
@@ -383,6 +398,7 @@ func (m *Manager) Apply(ctx context.Context, b Bundle) error {
 	m.error = ""
 	return nil
 }
+
 func (m *Manager) Service(ctx context.Context, action, actor string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -413,6 +429,7 @@ func (m *Manager) Service(ctx context.Context, action, actor string) error {
 	m.error = ""
 	return nil
 }
+
 func (m *Manager) Select(ctx context.Context, group, name, actor string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -461,6 +478,7 @@ func (m *Manager) Select(ctx context.Context, group, name, actor string) error {
 	m.state = next
 	return nil
 }
+
 func (m *Manager) Status(ctx context.Context) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -549,6 +567,7 @@ func (m *Manager) Dispatch(w http.ResponseWriter, r *http.Request) (int, any, er
 	}
 	return 0, nil, httpapi.NewError(404, "代理管理接口不存在")
 }
+
 func decode(w http.ResponseWriter, r *http.Request, out any) error {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	d.DisallowUnknownFields()

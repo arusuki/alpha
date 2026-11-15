@@ -23,7 +23,7 @@ func TestDirectoryUpdatesPublishBeforeCompletionAndResume(t *testing.T) {
 	target := filepath.Join(p.storage, "data")
 	for i, name := range []string{"MNIST-v2", "other"} {
 		dir := filepath.Join(target, name, "nested")
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(dir, "file.bin"), make([]byte, (i+1)*20*1024))

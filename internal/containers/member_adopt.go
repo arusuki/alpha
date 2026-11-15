@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
+
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
-	"strings"
 )
 
 // Adoption binds a full Docker identity and only adds the member key. It never

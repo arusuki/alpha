@@ -24,6 +24,7 @@ func (f *controlKeyFlags) addKey(raw string) error {
 	f.keys = mergeControlKeys(f.keys, []string{key})
 	return nil
 }
+
 func (f *controlKeyFlags) addFile(path string) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -40,6 +41,7 @@ func (f *controlKeyFlags) addFile(path string) error {
 	}
 	return f.addKey(string(raw))
 }
+
 func mergeControlKeys(existing, additions []string) []string {
 	result := append([]string{}, existing...)
 	for _, key := range additions {
@@ -49,6 +51,7 @@ func mergeControlKeys(existing, additions []string) []string {
 	}
 	return result
 }
+
 func validateControlKeys(keys []string) error {
 	if keys == nil {
 		return fmt.Errorf("管理公钥列表缺失")
@@ -63,6 +66,7 @@ func validateControlKeys(keys []string) error {
 	}
 	return nil
 }
+
 func marshalInstallation(c installation) ([]byte, error) {
 	if c.Version != installationFormat {
 		return nil, fmt.Errorf("安装格式不匹配，请使用新数据目录")
@@ -76,6 +80,7 @@ func marshalInstallation(c installation) ([]byte, error) {
 	}
 	return raw, err
 }
+
 func controlAuthorizedKeys(keys []string) []byte {
 	var out bytes.Buffer
 	for _, key := range keys {
@@ -94,7 +99,7 @@ func readInstallation(r *os.Root, previous installation) (installation, error) {
 	if !ok {
 		return previous, fmt.Errorf("安装目录属主无效")
 	}
-	raw, err := readPrivateFile(r, "installation.json", int(owner.Uid), -1, 0022, 16384)
+	raw, err := readPrivateFile(r, "installation.json", int(owner.Uid), -1, 0o022, 16384)
 	if err != nil {
 		return previous, err
 	}
@@ -110,18 +115,22 @@ func readInstallation(r *os.Root, previous installation) (installation, error) {
 	}
 	return c, nil
 }
+
 func lockKeyFiles(k *os.Root, c installation) (func(), error) {
-	lock, err := k.OpenFile(".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	lock, err := k.OpenFile(".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	fail := func(err error) (func(), error) { lock.Close(); return nil, err }
+	fail := func(err error) (func(), error) {
+		lock.Close()
+		return nil, err
+	}
 	info, err := lock.Stat()
 	if err != nil {
 		return fail(err)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || info.Mode().Perm() != 0600 {
+	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || info.Mode().Perm() != 0o600 {
 		return fail(fmt.Errorf("公钥锁文件无效"))
 	}
 	// Initialization and local key additions also use the worker's key lock.
@@ -135,8 +144,12 @@ func lockKeyFiles(k *os.Root, c installation) (func(), error) {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fail(fmt.Errorf("公钥正在更新，请重试"))
 	}
-	return func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); lock.Close() }, nil
+	return func() {
+		syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		lock.Close()
+	}, nil
 }
+
 func appendControlKeys(s keyStore, additions []string, write func(string, []byte, os.FileMode) error) error {
 	if err := validateControlKeys(additions); err != nil {
 		return err
@@ -167,7 +180,7 @@ func appendControlKeys(s keyStore, additions []string, write func(string, []byte
 	if err != nil {
 		return err
 	}
-	auth, err := readPrivateFile(r, "worker_authorized_keys", s.owner, -1, 0022, 16384)
+	auth, err := readPrivateFile(r, "worker_authorized_keys", s.owner, -1, 0o022, 16384)
 	if err != nil {
 		return err
 	}
@@ -186,11 +199,11 @@ func appendControlKeys(s keyStore, additions []string, write func(string, []byte
 		return nil
 	}
 	manifest := filepath.Join(s.path, "installation.json")
-	if err = write(manifest, updated, 0644); err != nil {
+	if err = write(manifest, updated, 0o644); err != nil {
 		return err
 	}
-	if err = write(filepath.Join(s.path, "worker_authorized_keys"), controlAuthorizedKeys(c.ControlKeys), 0644); err != nil {
-		return errors.Join(err, write(manifest, old, 0644))
+	if err = write(filepath.Join(s.path, "worker_authorized_keys"), controlAuthorizedKeys(c.ControlKeys), 0o644); err != nil {
+		return errors.Join(err, write(manifest, old, 0o644))
 	}
 	return nil
 }

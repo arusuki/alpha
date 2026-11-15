@@ -16,10 +16,11 @@ import (
 	"testing"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/testutil"
+
+	web "project-alpha/dist"
 )
 
 func TestMain(m *testing.M) {
@@ -78,11 +79,15 @@ func newTestPlatform(t *testing.T) *testPlatform {
 	handler := NewHandler(db, m)
 	p := &testPlatform{t: t, db: db, m: m, s: platform.NewServer(db.Database, handler, web.Assets, nil, false), api: handler, storage: filepath.Join(root, "storage")}
 	p.Client = &testutil.Client{T: t, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.s.ServeHTTP(w, r) })}
-	os.Mkdir(p.storage, 0700)
+	os.Mkdir(p.storage, 0o700)
 	mustWrite(t, filepath.Join(p.storage, "model.bin"), make([]byte, 8192))
-	t.Cleanup(func() { m.Close(); db.SQL.Close() })
+	t.Cleanup(func() {
+		m.Close()
+		db.SQL.Close()
+	})
 	return p
 }
+
 func (p *testPlatform) configure() Config {
 	p.t.Helper()
 	c := defaultConfig()
@@ -91,6 +96,7 @@ func (p *testPlatform) configure() Config {
 	p.Expect(200, "PUT", "/api/settings", object{"revision": 1, "value": c}, nil)
 	return c
 }
+
 func waitJob(t *testing.T, db *Store, id string) object {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
@@ -107,6 +113,7 @@ func waitJob(t *testing.T, db *Store, id string) object {
 	t.Fatal("worker timed out")
 	return nil
 }
+
 func TestAuthenticationAndGuards(t *testing.T) {
 	p := newTestPlatform(t)
 	if p.Expect(200, "GET", "/api/session", nil, nil)["setup_required"] != true {
@@ -127,6 +134,7 @@ func TestAuthenticationAndGuards(t *testing.T) {
 	p.Expect(401, "GET", "/api/state", nil, nil)
 	p.Login(false, "administrator", "New-password-456")
 }
+
 func TestJobsHistoryAndPersistence(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
@@ -185,6 +193,7 @@ func TestViewerPermissionsAndSessionRevocation(t *testing.T) {
 	p.Cookie, p.CSRF = viewerCookie, viewerCSRF
 	p.Expect(401, "GET", "/api/state", nil, nil)
 }
+
 func TestValidationOwnershipAndAudit(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
@@ -207,6 +216,7 @@ func TestValidationOwnershipAndAudit(t *testing.T) {
 	p.Expect(400, "GET", "/api/jobs?before=NaN", nil, nil)
 	p.Expect(403, "POST", "/api/jobs", nil, map[string]string{"Sec-Fetch-Site": "cross-site"})
 }
+
 func TestManagerCancelLockLaunchFailureAndRecovery(t *testing.T) {
 	p := newTestPlatform(t)
 	if other, err := NewManager(p.db); err == nil {
@@ -257,6 +267,7 @@ func TestManagerCancelLockLaunchFailureAndRecovery(t *testing.T) {
 		t.Fatal("launch failure left job active")
 	}
 }
+
 func TestSchedulerUsesSavedConfiguration(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
@@ -281,6 +292,7 @@ func TestSchedulerUsesSavedConfiguration(t *testing.T) {
 		t.Fatal("schedule repeated before interval")
 	}
 }
+
 func TestSnapshotFormatAndOwnerOverride(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
@@ -293,7 +305,7 @@ func TestSnapshotFormatAndOwnerOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(p.db.Directory, "results", jid)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(dir, "snapshot.json"), raw)
@@ -315,6 +327,7 @@ func TestSnapshotFormatAndOwnerOverride(t *testing.T) {
 		p.Expect(503, "GET", "/api/snapshot", nil, nil)
 	}
 }
+
 func TestConcurrentSetupAndStrictConfig(t *testing.T) {
 	p := newTestPlatform(t)
 	var wg sync.WaitGroup
@@ -353,6 +366,7 @@ func TestConcurrentSetupAndStrictConfig(t *testing.T) {
 		}
 	}
 }
+
 func TestLoginRateLimitAndSecureCookie(t *testing.T) {
 	p := newTestPlatform(t)
 	p.s.SecureCookie = true
@@ -371,7 +385,7 @@ func TestWorkerCancellationStopsDockerDescendants(t *testing.T) {
 	dir := t.TempDir()
 	pidfile := filepath.Join(dir, "child.pid")
 	mustWrite(t, filepath.Join(dir, "docker"), []byte("#!/bin/sh\nsleep 60 &\necho $! > '"+pidfile+"'\nwait\n"))
-	os.Chmod(filepath.Join(dir, "docker"), 0700)
+	os.Chmod(filepath.Join(dir, "docker"), 0o700)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
 	t.Setenv("DOCKER_CONTEXT", "")

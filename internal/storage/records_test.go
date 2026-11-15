@@ -18,7 +18,7 @@ func TestRecordQueriesShareWebExploration(t *testing.T) {
 	p.Login(true, "administrator", "A-test-password-123")
 	p.configure()
 	deep := filepath.Join(p.storage, "a", "b", "c", "d", "e", "f", "g", "h")
-	if err := os.MkdirAll(deep, 0700); err != nil {
+	if err := os.MkdirAll(deep, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(deep, "deep.bin"), []byte("deep data"))

@@ -56,7 +56,8 @@ func (a *Manager) complete(ctx context.Context, id, groupID string, c Config, hi
 	if groupID != "" {
 		providerSession += "-" + groupID
 	}
-	provider := agentProvider{Config: c, SessionID: providerSession,
+	provider := agentProvider{
+		Config: c, SessionID: providerSession,
 		OnRequest: func(request object) error {
 			request["request_id"], request["round"], request["group_id"] = requestID, round+1, groupID
 			return a.message(id, "model_request", httpapi.JSONText(request), "")

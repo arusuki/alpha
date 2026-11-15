@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
-	"project-alpha/internal/containerorigin"
 	"slices"
+
+	"project-alpha/internal/containerorigin"
 )
 
 // ValidateSnapshotVersion also applies to projections that read only metadata.

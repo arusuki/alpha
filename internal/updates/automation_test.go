@@ -15,21 +15,23 @@ func automaticManager(t *testing.T, role string) *Manager {
 	m := manager(t, role)
 	m.executable = filepath.Join(m.directory, "project-alpha")
 	command := filepath.Join(m.directory, "alpha-updater")
-	if err := os.WriteFile(command, []byte(prepareHelperScript()), 0700); err != nil {
+	if err := os.WriteFile(command, []byte(prepareHelperScript()), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	configure(t, m, func(c *Config) { c.Command = command })
-	if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.directory, "prepare-release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return m
 }
+
 func testVersion(t *testing.T) {
 	t.Helper()
 	old := buildinfo.Version
 	buildinfo.Version = "v0.3.2"
 	t.Cleanup(func() { buildinfo.Version = old })
 }
+
 func finishPreparation(t *testing.T, m *Manager) {
 	t.Helper()
 	m.mu.Lock()
@@ -44,6 +46,7 @@ func finishPreparation(t *testing.T, m *Manager) {
 		t.Fatal("preparation did not finish")
 	}
 }
+
 func retryNow(t *testing.T, m *Manager) {
 	t.Helper()
 	m.mu.Lock()
@@ -51,6 +54,7 @@ func retryNow(t *testing.T, m *Manager) {
 	m.scheduleRetry(time.Millisecond)
 	m.mu.Unlock()
 }
+
 func TestAutomaticReevaluatesSavedTargetForEveryRole(t *testing.T) {
 	testVersion(t)
 	for _, role := range []string{"control", "registry", "worker"} {
@@ -94,11 +98,12 @@ func TestAutomaticReevaluatesSavedTargetForEveryRole(t *testing.T) {
 		})
 	}
 }
+
 func TestPreparationRetriesPersistAndStopAtBudget(t *testing.T) {
 	testVersion(t)
 	m := automaticManager(t, "worker")
 	configure(t, m, func(c *Config) { c.Automatic = true })
-	if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	notice := release("first", "v0.3.3")
@@ -150,10 +155,14 @@ func TestPreparationRetriesPersistAndStopAtBudget(t *testing.T) {
 		t.Fatal("exhausted tag retried")
 	}
 }
+
 func TestPreflightFailureTimerRecoversWithoutNewNotice(t *testing.T) {
 	testVersion(t)
 	m := automaticManager(t, "control")
-	configure(t, m, func(c *Config) { c.Automatic = true; c.Command = filepath.Join(m.directory, "missing") })
+	configure(t, m, func(c *Config) {
+		c.Automatic = true
+		c.Command = filepath.Join(m.directory, "missing")
+	})
 	if err := m.Receive(release("first", "v0.3.3")); err != nil {
 		t.Fatal(err)
 	}
@@ -175,11 +184,12 @@ func TestPreflightFailureTimerRecoversWithoutNewNotice(t *testing.T) {
 		t.Fatal("retry did not prepare and guard handoff")
 	}
 }
+
 func TestRecoveryMarkerBlocksAllAutomaticTargets(t *testing.T) {
 	testVersion(t)
 	m := automaticManager(t, "worker")
 	configure(t, m, func(c *Config) { c.Automatic = true })
-	if err := os.WriteFile(filepath.Join(m.directory, ".alpha-update-pending"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(m.directory, ".alpha-update-pending"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Receive(release("first", "v0.3.3")); err != nil {
@@ -192,13 +202,14 @@ func TestRecoveryMarkerBlocksAllAutomaticTargets(t *testing.T) {
 		t.Fatal("uncertain installation scheduled retry")
 	}
 }
+
 func TestServicePreparationFailureDoesNotConsumeReceipt(t *testing.T) {
 	testVersion(t)
 	for _, role := range []string{"worker", "control"} {
 		t.Run(role, func(t *testing.T) {
 			m := automaticManager(t, role)
 			configure(t, m, func(c *Config) { c.Automatic = true })
-			if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(m.directory, "prepare-fail"), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := m.Receive(release("current", buildinfo.Version)); err != nil {

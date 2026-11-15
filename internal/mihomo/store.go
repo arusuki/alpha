@@ -10,14 +10,17 @@ import (
 	"project-alpha/internal/platform"
 )
 
-type Store struct{ DB *platform.Database }
-type Settings struct {
-	DefaultTemplate string `json:"default_template"`
-	Revision        int    `json:"revision"`
-	BaseRevision    int    `json:"base_revision"`
-	Inherited       bool   `json:"inherited"`
-	Config          Config `json:"config"`
-}
+type (
+	Store    struct{ DB *platform.Database }
+	Settings struct {
+		DefaultTemplate string `json:"default_template"`
+		Revision        int    `json:"revision"`
+		BaseRevision    int    `json:"base_revision"`
+		Inherited       bool   `json:"inherited"`
+		Config          Config `json:"config"`
+	}
+)
+
 type SaveSettings struct {
 	Revision     int    `json:"revision"`
 	BaseRevision int    `json:"base_revision"`
@@ -35,6 +38,7 @@ func (s Store) open(purpose, raw string, out any) error {
 	}
 	return nil
 }
+
 func (s Store) seal(tx *sql.Tx, purpose string, value any) (string, error) {
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -59,6 +63,7 @@ func (s Store) Settings(target string) (Settings, error) {
 	defer tx.Rollback()
 	return s.settings(tx, target)
 }
+
 func (s Store) settings(tx *sql.Tx, target string) (Settings, error) {
 	v := Settings{Config: DefaultConfig(), DefaultTemplate: DefaultTemplate}
 	var base string
@@ -147,6 +152,7 @@ func (s Store) Sync(target string) (SyncState, error) {
 	}
 	return v, err
 }
+
 func (s Store) saveSync(target string, v SyncState) error {
 	return s.DB.Transaction(func(tx *sql.Tx) error {
 		raw := ""
@@ -185,6 +191,7 @@ func (s Store) runtime() (runtimeState, error) {
 	}
 	return v, nil
 }
+
 func (s Store) saveRuntime(v runtimeState, actor, action string) error {
 	return s.DB.Transaction(func(tx *sql.Tx) error {
 		raw := ""

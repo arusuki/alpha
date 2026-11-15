@@ -10,10 +10,12 @@ import (
 	"strings"
 )
 
-const MaxConfig = 2 << 20
-const MaxSubscription = 8 << 20
-const MaxProxies = 10000
-const Path = "/api/node-mihomo"
+const (
+	MaxConfig       = 2 << 20
+	MaxSubscription = 8 << 20
+	MaxProxies      = 10000
+	Path            = "/api/node-mihomo"
+)
 
 type Subscription struct {
 	Name    string `json:"name"`
@@ -59,8 +61,10 @@ proxy-groups:
 `
 
 func DefaultConfig() Config {
-	return Config{Binary: "mihomo", MixedPort: 7890, RefreshMinutes: 720,
-		Subscriptions: []Subscription{}, Filters: []Filter{}, Template: DefaultTemplate}
+	return Config{
+		Binary: "mihomo", MixedPort: 7890, RefreshMinutes: 720,
+		Subscriptions: []Subscription{}, Filters: []Filter{}, Template: DefaultTemplate,
+	}
 }
 
 var labelPattern = regexp.MustCompile(`^[\p{L}\p{N}_. -]{1,80}$`)

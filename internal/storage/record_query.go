@@ -227,6 +227,7 @@ func (s *Service) Query(id, operation string, fields map[string]json.RawMessage)
 	result["updated_at"] = snapshot.UpdatedAt
 	return result, nil
 }
+
 func (t *recordView) overview() object {
 	roots := []object{}
 	for _, n := range t.snapshot.Tree.Children {
@@ -250,6 +251,7 @@ func (t *recordView) overview() object {
 	}
 	return object{"snapshot_id": t.snapshot.JobID, "observed_at": t.snapshot.FinishedAt, "host": t.snapshot.Host, "roots": roots, "docker": t.snapshot.Docker, "filesystems": t.snapshot.Filesystems, "allocated": t.snapshot.Tree.Allocated, "files": t.snapshot.Tree.Files, "containers": len(containers), "exclusive": t.usage.Exclusive, "shared": t.usage.Shared, "cross_owner_shared": t.usage.CrossOwner, "unrelated": t.usage.Unrelated, "attribution_limited": t.usage.Limited, "scan": t.snapshot.Scan, "warnings": warnings, "warning_count": len(t.snapshot.Warnings), "top_containers": top, "top_owners": owners, "note": "统计为扫描期间观察值，非实时；全盘合计含可写层，不能重复相加。未解释空间不等于可回收空间。"}
 }
+
 func containerSummary(r *ContainerUsage) object {
 	return object{"id": r.Container.ID, "name": r.Container.Name, "owner": ownerName(r.Container), "state": r.Container.State, "exclusive": r.Exclusive, "shared": r.Shared, "known": r.Known, "partial": r.Partial, "writable_layer": r.Container.WritableLayer, "docker_logical": r.Container.SizeRW}
 }
@@ -260,6 +262,7 @@ func nodeSummary(n *Node) object {
 	}
 	return object{"name": n.Name, "path": n.Path, "kind": n.Kind, "allocated": n.Allocated, "apparent": n.Apparent, "files": n.Files, "errors": n.Errors, "excluded_entries": n.Excluded, "permission_denied": n.PermissionDenied, "omitted_entries": n.Omitted, "omitted_references": n.OmittedReferences, "reference": n.Reference, "reason": n.Reason, "scanning": n.Scanning, "size_unknown": n.SizeUnknown, "known": !n.SizeUnknown && !n.Scanning && n.Kind != "unreadable" && n.Kind != "excluded"}
 }
+
 func hostNodeSummary(u *usageIndex, n *Node) object {
 	result := nodeSummary(n)
 	result["host_allocated"] = int64(0)
@@ -275,9 +278,11 @@ func hostNodeSummary(u *usageIndex, n *Node) object {
 	}
 	return result
 }
+
 func directoryResult(s *Snapshot, u *usageIndex, path string, offset, limit int) object {
 	return directoryResultWithHost(s, u, path, offset, limit, false)
 }
+
 func hostDirectoryResult(s *Snapshot, u *usageIndex, path string, offset, limit int) object {
 	result := directoryResultWithHost(s, u, path, offset, limit, true)
 	if node, ok := result["node"].(object); ok && node["path"] != path {
@@ -285,6 +290,7 @@ func hostDirectoryResult(s *Snapshot, u *usageIndex, path string, offset, limit 
 	}
 	return result
 }
+
 func directoryResultWithHost(s *Snapshot, u *usageIndex, path string, offset, limit int, host bool) object {
 	n := u.resolve(path)
 	summarize := func(n *Node) object { return nodeSummary(n) }

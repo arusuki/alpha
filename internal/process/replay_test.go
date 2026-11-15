@@ -38,7 +38,7 @@ func writeEvents(t *testing.T, path string, events []*tetragon.GetEventsResponse
 	if asArray {
 		body = append(body, ']')
 	}
-	if err := os.WriteFile(path, body, 0600); err != nil {
+	if err := os.WriteFile(path, body, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -142,7 +142,7 @@ func TestReplayCommittedFixture(t *testing.T) {
 
 func TestReplayRejectsMalformedInput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
-	if err := os.WriteFile(path, []byte("not json\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	source, err := OpenReplay(path)

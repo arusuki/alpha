@@ -32,6 +32,7 @@ func layout(u account) paths {
 	b := filepath.Join(u.Home, ".docker-rootless")
 	return paths{b, b + "/data", b + "/run", b + "/tmp", b + "/log", b + "/config", b + "/client", b + "/cache", b + "/run/docker.sock", filepath.Join(u.Home, ".config/systemd/user", serviceName)}
 }
+
 func lookupAccount() (account, error) {
 	u, err := user.Lookup(accountName)
 	if err != nil {
@@ -58,7 +59,7 @@ func lookupAccount() (account, error) {
 		return a, err
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || st.Uid != a.UID || info.Mode().Perm()&0022 != 0 {
+	if !info.IsDir() || st.Uid != a.UID || info.Mode().Perm()&0o022 != 0 {
 		return a, errors.New("家目录必须属于 docker-rootless，且不能允许组/其他用户写入。")
 	}
 	for _, c := range a.Home {
@@ -94,9 +95,11 @@ func lookupAccount() (account, error) {
 	}
 	return a, nil
 }
+
 func userEnv(u account) []string {
 	return []string{"PATH=" + systemPath, "HOME=" + u.Home, "USER=" + accountName, "LOGNAME=" + accountName, "LANG=C.UTF-8", fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", u.UID), fmt.Sprintf("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus", u.UID)}
 }
+
 func userCommand(u account, args ...string) []string {
 	cmd := []string{"runuser", "-u", accountName, "--", "env", "-i"}
 	cmd = append(cmd, userEnv(u)...)
@@ -109,15 +112,17 @@ type result struct {
 	Out, Err string
 	Code     int
 }
-type runner func([]string, []string, time.Duration, bool) (result, error)
-type manager struct {
-	dockerAPI   func(string, ...string) (result, error)
-	ctx         context.Context
-	run         runner
-	worker      func(workerRequest, bool) error
-	out, errOut io.Writer
-	readUIDMap  func(int) ([]byte, error)
-}
+type (
+	runner  func([]string, []string, time.Duration, bool) (result, error)
+	manager struct {
+		dockerAPI   func(string, ...string) (result, error)
+		ctx         context.Context
+		run         runner
+		worker      func(workerRequest, bool) error
+		out, errOut io.Writer
+		readUIDMap  func(int) ([]byte, error)
+	}
+)
 
 func newManager() *manager {
 	m := &manager{run: runCommand, out: os.Stdout, errOut: os.Stderr, readUIDMap: func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/uid_map", pid)) }}
@@ -130,9 +135,11 @@ func newManager() *manager {
 	}
 	return m
 }
+
 func runCommand(args, env []string, timeout time.Duration, check bool) (result, error) {
 	return runCommandContext(context.Background(), args, env, timeout, check)
 }
+
 func runCommandContext(parent context.Context, args, env []string, timeout time.Duration, check bool) (result, error) {
 	ctx, cancel := context.WithCancel(parent)
 	if timeout > 0 {
@@ -172,12 +179,15 @@ func runCommandContext(parent context.Context, args, env []string, timeout time.
 	}
 	return r, nil
 }
+
 func (m *manager) userRun(u account, args []string, timeout time.Duration, check bool) (result, error) {
 	return m.run(userCommand(u, args...), nil, timeout, check)
 }
+
 func (m *manager) systemctl(u account, args ...string) (result, error) {
 	return m.userRun(u, append([]string{"systemctl", "--user", "--no-pager"}, args...), 150*time.Second, true)
 }
+
 func dockerArgs(u account, host string, args ...string) []string {
 	if host != "" {
 		return append([]string{"docker", "--host", host}, args...)
@@ -185,6 +195,7 @@ func dockerArgs(u account, host string, args ...string) []string {
 	p := layout(u)
 	return userCommand(u, append([]string{"docker", "--config", p.Client, "--host", "unix://" + p.Socket}, args...)...)
 }
+
 func (m *manager) docker(u account, host string, args ...string) (result, error) {
 	if m.dockerAPI != nil {
 		return m.dockerAPI(host, args...)
@@ -195,6 +206,7 @@ func (m *manager) docker(u account, host string, args ...string) (result, error)
 	}
 	return m.run(dockerArgs(u, host, args...), env, 60*time.Second, true)
 }
+
 func execCommand(args, env []string) error {
 	path, err := exec.LookPath(args[0])
 	if err != nil {
@@ -205,6 +217,7 @@ func execCommand(args, env []string) error {
 	}
 	return syscall.Exec(path, args, env)
 }
+
 func shellQuote(s string) string {
 	if s != "" && strings.IndexFunc(s, func(c rune) bool {
 		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_@%+=:,./-", c)
@@ -213,6 +226,7 @@ func shellQuote(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
+
 func shellJoin(ss []string) string {
 	q := make([]string, len(ss))
 	for i, s := range ss {
@@ -220,6 +234,7 @@ func shellJoin(ss []string) string {
 	}
 	return strings.Join(q, " ")
 }
+
 func lockHome(u account) (*os.File, error) {
 	f, err := os.Open(u.Home)
 	if err != nil {
@@ -284,6 +299,7 @@ func runWorkerContext(ctx context.Context, req workerRequest, asUser bool, out, 
 	}
 	return nil
 }
+
 func workerMain() error {
 	var r workerRequest
 	if err := json.NewDecoder(os.Stdin).Decode(&r); err != nil {
@@ -402,6 +418,7 @@ func subidRange(text, name string, uid uint32, occupied []uint64) (uint64, bool,
 	}
 	return candidate, true, nil
 }
+
 func (m *manager) configureSubids(u account) error {
 	for _, s := range []struct{ path, option, db string }{{"/etc/subuid", "--add-subuids", "passwd"}, {"/etc/subgid", "--add-subgids", "group"}} {
 		// getent enumerates NSS accounts as pwd.getpwall/grp.getgrall did in Python.

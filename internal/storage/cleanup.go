@@ -7,11 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
-	"golang.org/x/sys/unix"
-
 	"project-alpha/internal/fsutil"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	"golang.org/x/sys/unix"
 )
 
 // Only the report workflow calls this capability, never a model tool. Serialize

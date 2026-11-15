@@ -16,8 +16,9 @@ import (
 
 	"project-alpha/internal/containers"
 	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 type linkDelivery struct {
@@ -107,6 +108,7 @@ func (h *Control) linkView() (linkView, error) {
 	}
 	return v, rows.Err()
 }
+
 func (v linkView) config(n linkDelivery) link.Config {
 	subnet, _ := netip.ParsePrefix(n.Subnet)
 	ip, _ := netip.ParseAddr(n.InternalIP)
@@ -132,14 +134,17 @@ func (v linkView) config(n linkDelivery) link.Config {
 	}
 	return c
 }
+
 func (v linkView) retired(n linkDelivery) bool {
 	return n.Desired > 0 && n.Desired == n.Applied &&
 		!slices.ContainsFunc(v.Endpoints, func(e link.Endpoint) bool { return e.Node == n.ID }) &&
 		!slices.ContainsFunc(v.Connections, func(c linkConnection) bool { return c.A.Node == n.ID || c.B.Node == n.ID })
 }
+
 func (h *Control) linkActor() platform.User {
 	return platform.User{ID: h.identity, Username: "interconnect-control", Role: "admin"}
 }
+
 func (h *Control) linkInfo(ctx context.Context, n *linkDelivery, c link.Config) {
 	var info struct {
 		Candidates []containers.LinkCandidate `json:"candidates"`
@@ -163,6 +168,7 @@ func (h *Control) linkInfo(ctx context.Context, n *linkDelivery, c link.Config) 
 		n.Capability.Error = err.Error()
 	}
 }
+
 func (h *Control) linkStatus(ctx context.Context) (linkView, error) {
 	v, err := h.linkView()
 	if err != nil {

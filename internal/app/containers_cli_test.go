@@ -20,7 +20,7 @@ func TestContainersImportCLI(t *testing.T) {
 		if dest == "data" {
 			source = filepath.Join(base, dest)
 		}
-		if err := os.MkdirAll(source, 0700); err != nil {
+		if err := os.MkdirAll(source, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mounts = append(mounts, map[string]any{"Type": "bind", "Source": source, "Destination": "/" + dest, "RW": true})
@@ -54,7 +54,7 @@ exec) test "$3" = /usr/sbin/sshd && test "$4" = -T || exit 9; printf 'port 22\n'
 *) exit 9 ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{

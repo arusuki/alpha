@@ -73,6 +73,7 @@ func (h *Handler) invoke(ctx context.Context, method, path string, body any, out
 	}
 	return nil
 }
+
 func (h *Handler) Devices(ctx context.Context) ([]Device, error) {
 	s, c, err := h.settings()
 	if err != nil {
@@ -87,6 +88,7 @@ func (h *Handler) Devices(ctx context.Context) ([]Device, error) {
 	}
 	return h.listDevices(ctx, s, token)
 }
+
 func (h *Handler) Invites(ctx context.Context, device string) ([]Invite, error) {
 	if !remoteID.MatchString(device) {
 		return nil, fmt.Errorf("无效的 Tailscale 节点 ID")
@@ -98,6 +100,7 @@ func (h *Handler) Invites(ctx context.Context, device string) ([]Invite, error) 
 	}
 	return out, err
 }
+
 func (h *Handler) CreateInvite(ctx context.Context, device string) (Invite, error) {
 	if !remoteID.MatchString(device) {
 		return Invite{}, fmt.Errorf("无效的 Tailscale 节点 ID")
@@ -112,10 +115,12 @@ func (h *Handler) CreateInvite(ctx context.Context, device string) (Invite, erro
 	}
 	return out[0], nil
 }
+
 func ValidInvite(v Invite) bool {
 	u, e := url.Parse(v.URL)
 	return remoteID.MatchString(v.ID) && !v.MultiUse && e == nil && u.Scheme == "https" && u.Host == "login.tailscale.com" && u.User == nil
 }
+
 func (h *Handler) DeleteInvite(ctx context.Context, id string) error {
 	if !remoteID.MatchString(id) {
 		return fmt.Errorf("无效的邀请 ID")
@@ -144,6 +149,7 @@ type upstreamError struct{ status int }
 func (e *upstreamError) Error() string {
 	return fmt.Sprintf("Tailscale API 返回 HTTP %d，请检查凭据、权限和分享记录", e.status)
 }
+
 func CreationRejected(err error) bool {
 	var remote *upstreamError
 	if errors.As(err, &remote) {

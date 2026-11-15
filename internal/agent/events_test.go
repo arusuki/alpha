@@ -25,7 +25,10 @@ func TestAnalysisStreamCancellationReplayAndAuthorization(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
-	defer func() { p.agent.Close(); mock.Close() }()
+	defer func() {
+		p.agent.Close()
+		mock.Close()
+	}()
 	configureTestAgent(t, p, "responses", mock.URL)
 	start := p.Expect(202, "POST", "/api/agent/sessions", object{"message": "分析整个磁盘"}, nil)
 	id := httpapi.String(start["id"])
@@ -123,7 +126,10 @@ func TestAnalysisStreamCancellationReplayAndAuthorization(t *testing.T) {
 func TestResponsesToolFragmentsAndIncompleteUsage(t *testing.T) {
 	p := agentProvider{Config: Config{Protocol: "responses"}}
 	var deltas []modelDelta
-	p.OnDelta = func(d modelDelta) error { deltas = append(deltas, d); return nil }
+	p.OnDelta = func(d modelDelta) error {
+		deltas = append(deltas, d)
+		return nil
+	}
 	stream := `data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call-a","name":"get_directory","arguments":""}}
 
 data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"path\":"}

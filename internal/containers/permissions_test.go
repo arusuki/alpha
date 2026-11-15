@@ -112,7 +112,9 @@ func TestPermissionScopeValidation(t *testing.T) {
 		req  permissionRepair
 		sudo string
 	}{
-		{valid, ""}, {valid, "1235"}, {permissionRepair{Action: "shell", UID: 1234, BaseDir: "/docker"}, "1234"},
+		{valid, ""},
+		{valid, "1235"},
+		{permissionRepair{Action: "shell", UID: 1234, BaseDir: "/docker"}, "1234"},
 		{permissionRepair{Action: "directory", UID: 1234, BaseDir: "/"}, "1234"},
 		{permissionRepair{Action: "directory", UID: 1234, BaseDir: "/tmp/../etc"}, "1234"},
 	} {
@@ -142,10 +144,10 @@ func TestPermissionDirectoryProbeAndSymlinks(t *testing.T) {
 		}
 	}
 	if os.Geteuid() != 0 {
-		if err := os.Chmod(path, 0500); err != nil {
+		if err := os.Chmod(path, 0o500); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { os.Chmod(path, 0700) })
+		t.Cleanup(func() { os.Chmod(path, 0o700) })
 		if err := probeDirectory(path); err == nil {
 			t.Fatal("reported read-only directory writable")
 		}
@@ -159,7 +161,7 @@ func TestPermissionACLUsesPinnedDirectory(t *testing.T) {
 	root := t.TempDir()
 	target, moved, other := filepath.Join(root, "target"), filepath.Join(root, "moved"), filepath.Join(root, "other")
 	for _, path := range []string{target, other} {
-		if err := os.Mkdir(path, 0500); err != nil {
+		if err := os.Mkdir(path, 0o500); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -179,11 +181,11 @@ func TestPermissionACLUsesPinnedDirectory(t *testing.T) {
 		t.Fatal(code)
 	}
 	info, _ := os.Stat(moved)
-	if info.Mode().Perm() != 0700 {
+	if info.Mode().Perm() != 0o700 {
 		t.Fatal("pinned directory was not authorized")
 	}
 	info, _ = os.Stat(other)
-	if info.Mode().Perm() != 0500 {
+	if info.Mode().Perm() != 0o500 {
 		t.Fatal("followed replacement symlink")
 	}
 }
@@ -203,13 +205,13 @@ func TestPermissionCreateDirectoryAndPreserveData(t *testing.T) {
 		}
 		file := filepath.Join(path, "existing")
 		if i == 0 {
-			if err := os.WriteFile(file, []byte("keep"), 0400); err != nil {
+			if err := os.WriteFile(file, []byte("keep"), 0o400); err != nil {
 				t.Fatal(err)
 			}
 		} else {
 			raw, err := os.ReadFile(file)
 			info, _ := os.Stat(file)
-			if err != nil || string(raw) != "keep" || info.Mode().Perm() != 0400 {
+			if err != nil || string(raw) != "keep" || info.Mode().Perm() != 0o400 {
 				t.Fatal("existing data modified")
 			}
 		}

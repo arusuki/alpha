@@ -9,8 +9,9 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 func TestInterconnectPartialRevocation(t *testing.T) {

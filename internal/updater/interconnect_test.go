@@ -21,6 +21,7 @@ func dropLinkSchema(t *testing.T, db *platform.Database, role string) {
 		t.Fatal(err)
 	}
 }
+
 func checkLinkSchema(t *testing.T, db *platform.Database, role string) {
 	t.Helper()
 	var tables, triggers int

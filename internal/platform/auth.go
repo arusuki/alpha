@@ -23,7 +23,11 @@ func randomToken() string {
 	}
 	return base64.RawURLEncoding.EncodeToString(b)
 }
-func tokenHash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+func tokenHash(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
 
 // PasswordHash derives a PBKDF2-SHA256 hash; an empty salt generates a fresh salt.
 func PasswordHash(password, salt string) (string, error) {
@@ -50,14 +54,17 @@ func CheckPassword(password, encoded string) bool {
 	actual, err := PasswordHash(password, parts[0])
 	return err == nil && hmac.Equal([]byte(actual), []byte(encoded))
 }
+
 func (d *Database) Configured() (bool, error) {
 	var count int
 	err := d.SQL.QueryRow("SELECT count(*) FROM users").Scan(&count)
 	return count > 0, err
 }
+
 func (d *Database) Users() ([]object, error) {
 	return Rows(d.SQL, "SELECT id,username,role,enabled,created_at FROM users ORDER BY created_at")
 }
+
 func (d *Database) CreateUser(value map[string]json.RawMessage, actor string, setup bool) (object, error) {
 	for key := range value {
 		if key != "username" && key != "password" && key != "role" {
@@ -109,6 +116,7 @@ func (d *Database) CreateUser(value map[string]json.RawMessage, actor string, se
 	}
 	return object{"id": uid, "username": name, "role": role, "enabled": 1}, nil
 }
+
 func (d *Database) UpdateUser(uid string, value map[string]json.RawMessage, actor string) error {
 	var enabled bool
 	role := httpapi.FieldString(value, "role")
@@ -189,6 +197,7 @@ func (d *Database) Login(name, password string) (string, *Session, error) {
 	})
 	return token, &Session{u, csrf}, err
 }
+
 func (d *Database) Session(token string) (*Session, error) {
 	s := &Session{}
 	err := d.SQL.QueryRow("SELECT u.id,u.username,u.role,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>? AND u.enabled=1", tokenHash(token), Now()).Scan(&s.User.ID, &s.User.Username, &s.User.Role, &s.CSRF)
@@ -197,10 +206,12 @@ func (d *Database) Session(token string) (*Session, error) {
 	}
 	return s, err
 }
+
 func (d *Database) Logout(token string) error {
 	_, err := d.SQL.Exec("DELETE FROM sessions WHERE token_hash=?", tokenHash(token))
 	return err
 }
+
 func (d *Database) ChangePassword(uid, old, new string) error {
 	if utf8.RuneCountInString(old) > 256 || utf8.RuneCountInString(new) < 12 || utf8.RuneCountInString(new) > 256 {
 		return httpapi.NewError(400, "新密码需为 12–256 个字符")

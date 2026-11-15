@@ -246,6 +246,7 @@ func (h *Control) initReleaseDelivery() {
 	}()
 	h.wakeReleaseDelivery()
 }
+
 func (h *Control) wakeReleaseDelivery() {
 	select {
 	case h.releaseWake <- struct{}{}:

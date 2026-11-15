@@ -21,8 +21,10 @@ import (
 	"time"
 )
 
-const maxArchive = 512 << 20
-const maxBinary = 256 << 20
+const (
+	maxArchive = 512 << 20
+	maxBinary  = 256 << 20
+)
 
 type asset struct {
 	Name        string `json:"name"`
@@ -56,6 +58,7 @@ func (g github) get(ctx context.Context, address, accept string, dst io.Writer, 
 	}
 	return g.request(ctx, address, accept, dst, limit, true)
 }
+
 func (g github) request(ctx context.Context, address, accept string, dst io.Writer, limit int64, api bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -140,6 +143,7 @@ func (g github) downloadAsset(ctx context.Context, a asset, dst io.Writer, limit
 	}
 	return g.get(ctx, a.URL, "application/octet-stream", dst, limit)
 }
+
 func (g github) latest(ctx context.Context, prerelease bool) (release, error) {
 	endpoint := g.base + "/repos/" + g.repo + "/releases"
 	if !prerelease {
@@ -180,6 +184,7 @@ func (g github) latest(ctx context.Context, prerelease bool) (release, error) {
 	}
 	return release{}, fmt.Errorf("too many releases to determine latest safely")
 }
+
 func (r release) asset(name string) (asset, error) {
 	var found asset
 	for _, a := range r.Assets {
@@ -196,6 +201,7 @@ func (r release) asset(name string) (asset, error) {
 	}
 	return found, nil
 }
+
 func checksum(text, name string) ([]byte, error) {
 	var result []byte
 	for _, line := range strings.Split(text, "\n") {
@@ -214,6 +220,7 @@ func checksum(text, name string) ([]byte, error) {
 	}
 	return result, nil
 }
+
 func (g github) download(ctx context.Context, r release, directory, arch string, names []string) error {
 	packageName := "project-alpha_" + r.Tag + "_linux_" + arch
 	archiveName := packageName + ".tar.gz"
@@ -233,7 +240,7 @@ func (g github) download(ctx context.Context, r release, directory, arch string,
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(directory, "release.tar.gz"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	f, err := os.OpenFile(filepath.Join(directory, "release.tar.gz"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -253,6 +260,7 @@ func (g github) download(ctx context.Context, r release, directory, arch string,
 	}
 	return extract(f, directory, packageName, names)
 }
+
 func extract(src io.Reader, directory, packageName string, names []string) error {
 	gz, err := gzip.NewReader(src)
 	if err != nil {
@@ -294,15 +302,15 @@ func extract(src io.Reader, directory, packageName string, names []string) error
 		if h.Typeflag != tar.TypeReg || seen[name] || h.Size <= 0 || h.Size > maxBinary {
 			return fmt.Errorf("invalid binary entry %q", h.Name)
 		}
-		if e := os.MkdirAll(filepath.Dir(filepath.Join(directory, name)), 0700); e != nil {
+		if e := os.MkdirAll(filepath.Dir(filepath.Join(directory, name)), 0o700); e != nil {
 			return e
 		}
-		f, e := os.OpenFile(filepath.Join(directory, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0755)
+		f, e := os.OpenFile(filepath.Join(directory, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
 		if e != nil {
 			return e
 		}
 		_, copyErr := io.Copy(f, tr)
-		modeErr := f.Chmod(0755) // main uses umask 0077; service accounts still need to execute installed binaries.
+		modeErr := f.Chmod(0o755) // main uses umask 0077; service accounts still need to execute installed binaries.
 		syncErr := f.Sync()
 		closeErr := f.Close()
 		if copyErr != nil {
@@ -337,6 +345,7 @@ func (g github) publicRelease(tag, arch string) release {
 		{Name: "SHA256SUMS", DownloadURL: base + "SHA256SUMS"},
 	}}
 }
+
 func (g github) byTag(ctx context.Context, tag string, prerelease bool) (release, error) {
 	var b strings.Builder
 	var r release

@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/testutil"
+
+	web "project-alpha/dist"
 )
 
 func TestEmbeddedBrowserAssets(t *testing.T) {

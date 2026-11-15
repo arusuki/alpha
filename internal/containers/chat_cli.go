@@ -189,7 +189,7 @@ func (h *Handler) installCLI(ctx context.Context, record Record, cfg cliConfig, 
 		name string
 		mode int64
 		data []byte
-	}{{"alpha-chat", 0755, binary}, {"alpha-chat.json", 0644, defaults}} {
+	}{{"alpha-chat", 0o755, binary}, {"alpha-chat.json", 0o644, defaults}} {
 		if err := writer.WriteHeader(&tar.Header{Name: file.name, Mode: file.mode, Size: int64(len(file.data))}); err != nil {
 			return err
 		}

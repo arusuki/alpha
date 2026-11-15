@@ -16,7 +16,7 @@ func fakeShareServiceTools(t *testing.T, script string) {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range []string{"systemctl", "journalctl"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0700); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -59,9 +59,15 @@ func TestShareServiceHelpAndInvalidOptionsDoNotRunTools(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"status", "extra"}, {"status", "--uninstall"}, {"status", "-f"},
-		{"log", "extra"}, {"log", "--serve"}, {"log", "--no-service"},
-		{"log", "-n", "-1"}, {"log", "--lines", "invalid"}, {"log", "-n"},
+		{"status", "extra"},
+		{"status", "--uninstall"},
+		{"status", "-f"},
+		{"log", "extra"},
+		{"log", "--serve"},
+		{"log", "--no-service"},
+		{"log", "-n", "-1"},
+		{"log", "--lines", "invalid"},
+		{"log", "-n"},
 	} {
 		var out bytes.Buffer
 		if err := InitializeCLI(context.Background(), args, &out); err == nil {

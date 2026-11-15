@@ -69,6 +69,7 @@ func TestSudoCleanupProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
 func fakeSudoCommand(t *testing.T, mode string) func(context.Context, string, ...string) *exec.Cmd {
 	t.Helper()
 	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -82,16 +83,20 @@ func fakeSudoCommand(t *testing.T, mode string) func(context.Context, string, ..
 		return exec.CommandContext(ctx, os.Args[0], argv...)
 	}
 }
+
 func TestSudoCleanupOneBatchAndNoSecretPersistence(t *testing.T) {
 	for _, mode := range []string{"password", "nopass", "bad"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			target := filepath.Join(root, "target")
-			os.Mkdir(target, 0700)
-			os.WriteFile(filepath.Join(target, "data"), []byte("temporary"), 0600)
+			os.Mkdir(target, 0o700)
+			os.WriteFile(filepath.Join(target, "data"), []byte("temporary"), 0o600)
 			password := []byte(cleanupTestPassword)
 			rows := []string{}
-			err := runSudoCleanup(context.Background(), password, cleanupHelperRequest{Paths: []string{target}}, func(path, status, message string) error { rows = append(rows, path+status+message); return nil }, fakeSudoCommand(t, mode))
+			err := runSudoCleanup(context.Background(), password, cleanupHelperRequest{Paths: []string{target}}, func(path, status, message string) error {
+				rows = append(rows, path+status+message)
+				return nil
+			}, fakeSudoCommand(t, mode))
 			if !bytes.Equal(password, make([]byte, len(password))) {
 				t.Fatal("password was not wiped")
 			}
@@ -116,6 +121,7 @@ func TestSudoCleanupOneBatchAndNoSecretPersistence(t *testing.T) {
 		})
 	}
 }
+
 func TestSudoCleanupCancellationClearsSecretAndStopsHelper(t *testing.T) {
 	for _, mode := range []string{"waiting", "disconnect"} {
 		t.Run(mode, func(t *testing.T) {
@@ -123,7 +129,10 @@ func TestSudoCleanupCancellationClearsSecretAndStopsHelper(t *testing.T) {
 			defer cancel()
 			password := []byte(cleanupTestPassword)
 			started := time.Now()
-			err := runSudoCleanup(ctx, password, cleanupHelperRequest{Paths: []string{filepath.Join(t.TempDir(), "keep")}}, func(string, string, string) error { t.Error("unexpected result"); return nil }, fakeSudoCommand(t, mode))
+			err := runSudoCleanup(ctx, password, cleanupHelperRequest{Paths: []string{filepath.Join(t.TempDir(), "keep")}}, func(string, string, string) error {
+				t.Error("unexpected result")
+				return nil
+			}, fakeSudoCommand(t, mode))
 			if err == nil || time.Since(started) > 4*time.Second {
 				t.Fatal("cancellation did not stop helper", err)
 			}
@@ -144,17 +153,17 @@ func TestSudoCleanupReportsFailingPathAndReason(t *testing.T) {
 					t.Skip("root bypasses directory permissions")
 				}
 				nested := filepath.Join(target, "nested")
-				if err := os.MkdirAll(nested, 0700); err != nil {
+				if err := os.MkdirAll(nested, 0o700); err != nil {
 					t.Fatal(err)
 				}
 				failedPath, reason = filepath.Join(nested, "keep"), unix.EACCES.Error()
-				if err := os.WriteFile(failedPath, []byte("keep"), 0600); err != nil {
+				if err := os.WriteFile(failedPath, []byte("keep"), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Chmod(nested, 0500); err != nil {
+				if err := os.Chmod(nested, 0o500); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { _ = os.Chmod(nested, 0700) })
+				t.Cleanup(func() { _ = os.Chmod(nested, 0o700) })
 			}
 			count := 0
 			err := runSudoCleanup(context.Background(), []byte(cleanupTestPassword), cleanupHelperRequest{Paths: []string{target}}, func(path, status, message string) error {
@@ -173,14 +182,18 @@ func TestSudoCleanupReportsFailingPathAndReason(t *testing.T) {
 		})
 	}
 }
+
 func TestPrivilegedCleanupRevalidatesWholeBatch(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "keep")
-	os.Mkdir(target, 0700)
+	os.Mkdir(target, 0o700)
 	request := cleanupHelperRequest{Paths: []string{target, "/etc"}}
 	password := []byte(cleanupTestPassword)
 	statuses := []string{}
-	err := runSudoCleanup(context.Background(), password, request, func(path, status, message string) error { statuses = append(statuses, status); return nil }, fakeSudoCommand(t, "password"))
+	err := runSudoCleanup(context.Background(), password, request, func(path, status, message string) error {
+		statuses = append(statuses, status)
+		return nil
+	}, fakeSudoCommand(t, "password"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +204,7 @@ func TestPrivilegedCleanupRevalidatesWholeBatch(t *testing.T) {
 		t.Fatal("partially deleted an invalid batch")
 	}
 }
+
 func TestCleanupHelperStopsOnParentPipeEOF(t *testing.T) {
 	input, writer := io.Pipe()
 	output, reader := io.Pipe()
@@ -220,10 +234,10 @@ func TestSudoCleanupRejectsInvalidContainerMetadataBeforeDeletion(t *testing.T) 
 	upper, host := filepath.Join(root, "diff"), filepath.Join(root, "host-cache")
 	cache := filepath.Join(upper, "root/.cache")
 	for _, path := range []string{cache, host} {
-		if err := os.MkdirAll(path, 0700); err != nil {
+		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("keep"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(path, "keep"), []byte("keep"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +267,7 @@ func TestSudoCleanupRecordsSkippedSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	if err := os.WriteFile(filepath.Join(target, "remove"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(target, "remove"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	count := 0

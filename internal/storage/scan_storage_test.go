@@ -18,7 +18,7 @@ func TestOrdinaryScanStorageDoesNotGrowWithFoldedEntries(t *testing.T) {
 	const count = 2000
 	for i := 0; i < count; i++ {
 		dir := filepath.Join(boundary, fmt.Sprintf("directory-%04d", i))
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(dir, "file.bin"), []byte("allocated data"))
@@ -78,7 +78,7 @@ func TestIncrementalPreservesVisibleSharedClaimWithoutIndex(t *testing.T) {
 	root := t.TempDir()
 	target, other := filepath.Join(root, "a-selected"), filepath.Join(root, "b-outside")
 	for _, dir := range []string{target, other} {
-		if err := os.Mkdir(dir, 0700); err != nil {
+		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

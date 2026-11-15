@@ -17,7 +17,7 @@ func deleteFixture(t *testing.T, p *testPlatform, status, trigger, base string) 
 		t.Fatal(err)
 	}
 	dir := filepath.Join(p.db.Directory, "results", id)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(dir, "snapshot.json"), []byte(`{"saved":true}`))

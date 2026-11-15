@@ -59,15 +59,18 @@ func NewHandler(db *platform.Database) *Handler {
 	h.KeyEditor = h.editMemberKey
 	return h
 }
+
 func IsRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/bastion/") || tailscale.IsRoute(path)
 }
+
 func (h *Handler) Reserve(tx *sql.Tx, m members.Member) error {
 	if _, err := tx.Exec("INSERT INTO member_access(member_id,updated_at) VALUES(?,?)", m.ID, platform.Now()); err != nil {
 		return err
 	}
 	return allocate(tx, m.ID)
 }
+
 func allocate(tx *sql.Tx, id string) error {
 	_, err := tx.Exec(`UPDATE member_access SET tailscale_id=COALESCE(tailscale_id,(SELECT b.id FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id WHERE b.enabled=1 GROUP BY b.id ORDER BY count(a.member_id),b.id LIMIT 1)) WHERE member_id=?`, id)
 	return err
@@ -93,6 +96,7 @@ func (h *Handler) Access(id string) (Access, error) {
 	err := h.DB.SQL.QueryRow(`SELECT a.member_id,m.username,COALESCE(a.tailscale_id,''),a.invite_id,a.invite_url,a.invite_state,a.accepted_by,a.key_state,a.error,COALESCE(b.ssh_host,''),COALESCE(b.ssh_port,0),COALESCE(b.status_port,0) FROM member_access a JOIN members m ON m.id=a.member_id LEFT JOIN bastion_tailscale b ON b.id=a.tailscale_id WHERE a.member_id=?`, id).Scan(&a.MemberID, &a.Username, &a.TailscaleID, &a.InviteID, &a.InviteURL, &a.InviteState, &a.AcceptedBy, &a.KeyState, &a.Error, &a.ShareHost, &a.ShareSSHPort, &a.StatusPort)
 	return a, err
 }
+
 func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -175,6 +179,7 @@ func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error 
 	}
 	return nil
 }
+
 func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, actor string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -260,6 +265,7 @@ func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, 
 	}
 	return httpapi.NewError(409, "未找到对应邀请；请在 Tailscale 控制台核对，不自动重新分享")
 }
+
 func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
 	if u.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")

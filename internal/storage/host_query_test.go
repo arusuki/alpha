@@ -55,7 +55,7 @@ func TestHostCleanupRechecksOwnershipUnderStorageLock(t *testing.T) {
 			p.Login(true, "administrator", "A-test-password-123")
 			p.configure()
 			owned := filepath.Join(p.storage, tc.file)
-			if err := os.WriteFile(owned, tc.content, 0600); err != nil {
+			if err := os.WriteFile(owned, tc.content, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			job := p.Expect(202, "POST", "/api/jobs", nil, nil)
@@ -125,7 +125,7 @@ func TestHostUsageProtectsCanonicalDockerRoot(t *testing.T) {
 	base := t.TempDir()
 	actual := filepath.Join(base, "actual")
 	alias := filepath.Join(base, "docker-link")
-	if err := os.Mkdir(actual, 0700); err != nil {
+	if err := os.Mkdir(actual, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(actual, alias); err != nil {
@@ -141,7 +141,7 @@ func TestHostUsageProtectsCanonicalDockerRoot(t *testing.T) {
 		t.Fatal("canonical Docker data root became a Host cleanup candidate")
 	}
 	other := filepath.Join(base, "other")
-	if err := os.Mkdir(other, 0700); err != nil {
+	if err := os.Mkdir(other, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(alias); err != nil {

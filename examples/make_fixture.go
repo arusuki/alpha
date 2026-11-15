@@ -17,6 +17,7 @@ func leaf(path string, amount float64, files int64) object {
 	parts := strings.Split(path, "/")
 	return object{"name": parts[len(parts)-1], "path": path, "kind": "file", "allocated": int64(amount * gib), "apparent": int64(amount * gib), "files": files, "errors": int64(0), "children": []object{}}
 }
+
 func directory(path string, children []object) object {
 	parts := strings.Split(path, "/")
 	name := parts[len(parts)-1]
@@ -33,6 +34,7 @@ func directory(path string, children []object) object {
 	}
 	return n
 }
+
 func main() {
 	output := flag.String("output", "tests/fixtures/snapshot.json", "Snapshot fixture output")
 	flag.Parse()
@@ -71,7 +73,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err = os.WriteFile(*output, raw, 0600); err != nil {
+	if err = os.WriteFile(*output, raw, 0o600); err != nil {
 		log.Fatal(err)
 	}
 }

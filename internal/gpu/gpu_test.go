@@ -34,6 +34,7 @@ func testMonitor(t *testing.T) *Monitor {
 	t.Cleanup(func() { db.SQL.Close() })
 	return &Monitor{db: db}
 }
+
 func sample(at float64, owners ...string) Snapshot {
 	d := Device{UUID: "GPU-a", Name: "Test GPU", Utilization: ptr(80), Processes: []Process{}}
 	for _, owner := range owners {
@@ -41,6 +42,7 @@ func sample(at float64, owners ...string) Snapshot {
 	}
 	return Snapshot{At: at, Devices: []Device{d}}
 }
+
 func TestHistoryUnionSharedCardsRollingAndGaps(t *testing.T) {
 	m := testMonitor(t)
 	now := float64(300000)
@@ -104,6 +106,7 @@ func TestHistoryUnionSharedCardsRollingAndGaps(t *testing.T) {
 		t.Fatalf("failed samples did not prune: %d", count)
 	}
 }
+
 func TestBucketSplitsAndUnknownUtilization(t *testing.T) {
 	m := testMonitor(t)
 	m.previous = sample(105, "a")
@@ -178,6 +181,7 @@ func TestCollectionFailureAndRecovery(t *testing.T) {
 		t.Fatal("recovery invented history")
 	}
 }
+
 func TestOverviewBoundsAndMethods(t *testing.T) {
 	m := testMonitor(t)
 	for _, query := range []string{"hours=0", "hours=73", "hours=NaN", "step=0", "step=Inf", "end=1"} {
@@ -201,6 +205,7 @@ func TestOverviewBoundsAndMethods(t *testing.T) {
 		t.Fatal("unbounded response")
 	}
 }
+
 func TestSMIParsing(t *testing.T) {
 	raw := `<nvidia_smi_log><attached_gpus>2</attached_gpus><gpu><uuid>GPU-1</uuid><product_name>Test &amp; GPU</product_name><utilization><gpu_util>42 %</gpu_util></utilization><fb_memory_usage><used>123 MiB</used><total>24576 MiB</total></fb_memory_usage><temperature><gpu_temp>58 C</gpu_temp></temperature><compute_mode>Default</compute_mode><processes><process_info><pid>21</pid><type>C</type><process_name>python</process_name><used_memory>123 MiB</used_memory></process_info><process_info><pid>22</pid><type>G</type><process_name>Xorg</process_name><used_memory>N/A</used_memory></process_info></processes></gpu><gpu><uuid>GPU-2</uuid><product_name>MIG GPU</product_name><mig_mode><current_mig>Enabled</current_mig></mig_mode><utilization><gpu_util>N/A</gpu_util></utilization><processes/></gpu></nvidia_smi_log>`
 	d, err := parseSMI([]byte(raw))
@@ -223,20 +228,21 @@ func TestSMIParsing(t *testing.T) {
 		}
 	}
 }
+
 func TestProcAttributionAndUnknown(t *testing.T) {
 	root := t.TempDir()
 	id := strings.Repeat("a", 64)
 	for i, cgroup := range []string{"0::/system.slice/docker-" + id + ".scope\n", "0::/docker/" + id + "\n"} {
 		dir := filepath.Join(root, fmt.Sprint(i+10))
-		os.MkdirAll(dir, 0700)
+		os.MkdirAll(dir, 0o700)
 		fields := make([]string, 20)
 		for j := range fields {
 			fields[j] = "0"
 		}
 		fields[0] = "S"
 		fields[19] = "4500"
-		os.WriteFile(filepath.Join(dir, "stat"), []byte(fmt.Sprintf("%d (python (train)) %s", i+10, strings.Join(fields, " "))), 0600)
-		os.WriteFile(filepath.Join(dir, "cgroup"), []byte(cgroup), 0600)
+		os.WriteFile(filepath.Join(dir, "stat"), []byte(fmt.Sprintf("%d (python (train)) %s", i+10, strings.Join(fields, " "))), 0o600)
+		os.WriteFile(filepath.Join(dir, "cgroup"), []byte(cgroup), 0o600)
 		p := Process{PID: i + 10, Owner: "未识别"}
 		readProcess(root, &p, 1000)
 		if p.ContainerID != id || p.Owner != "未归属容器" || p.StartedAt == nil || *p.StartedAt != 1045 {
@@ -249,13 +255,17 @@ func TestProcAttributionAndUnknown(t *testing.T) {
 		t.Fatal("unreadable PID guessed")
 	}
 }
+
 func TestMonitorStops(t *testing.T) {
 	m := testMonitor(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	live := NewMonitor(ctx, m.db)
 	done := make(chan struct{})
-	go func() { live.Close(); close(done) }()
+	go func() {
+		live.Close()
+		close(done)
+	}()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):

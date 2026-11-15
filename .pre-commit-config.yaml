@@ -1,0 +1,9 @@
+repos:
+  - repo: local
+    hooks:
+      - id: go-format
+        name: Go formatting
+        entry: make fmt-check
+        language: system
+        types: [go]
+        pass_filenames: false

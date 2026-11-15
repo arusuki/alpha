@@ -24,7 +24,7 @@ func TestSnapshotConditionalDownload(t *testing.T) {
 		t.Fatal(err)
 	}
 	file := filepath.Join(p.db.Directory, "results", id, "snapshot.json")
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, file, raw)

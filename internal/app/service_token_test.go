@@ -100,7 +100,7 @@ func testServiceStartupToken(t *testing.T, mode string) {
 					t.Fatalf("saved token differs from startup token: %v", err)
 				}
 				info, err := os.Stat(filepath.Join(directory, mode+"-token"))
-				if err != nil || info.Mode().Perm() != 0600 {
+				if err != nil || info.Mode().Perm() != 0o600 {
 					t.Fatalf("%s token permissions: %v", mode, err)
 				}
 				previousToken = token
@@ -149,18 +149,18 @@ func TestRegistryRejectsInvalidSavedToken(t *testing.T) {
 			var err error
 			switch kind {
 			case "invalid contents":
-				err = os.WriteFile(path, []byte("invalid"), 0600)
+				err = os.WriteFile(path, []byte("invalid"), 0o600)
 			case "insecure permissions":
-				err = os.WriteFile(path, []byte(strings.Repeat("s", 64)), 0600)
+				err = os.WriteFile(path, []byte(strings.Repeat("s", 64)), 0o600)
 				if err == nil {
-					err = os.Chmod(path, 0644)
+					err = os.Chmod(path, 0o644)
 				}
 			case "symlink":
 				target := filepath.Join(t.TempDir(), "target")
 				mustWrite(t, target, []byte(strings.Repeat("s", 64)))
 				err = os.Symlink(target, path)
 			case "directory":
-				err = os.Mkdir(path, 0700)
+				err = os.Mkdir(path, 0o700)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -190,6 +190,7 @@ func TestRegistryRejectsInvalidSavedToken(t *testing.T) {
 func TestWorkerRejectsInvalidExplicitToken(t *testing.T) {
 	testServiceRejectsInvalidExplicitToken(t, "worker")
 }
+
 func TestRegistryRejectsInvalidExplicitToken(t *testing.T) {
 	testServiceRejectsInvalidExplicitToken(t, "registry")
 }
@@ -259,7 +260,7 @@ func TestServiceTokenConcurrentCreationAndInvalidFile(t *testing.T) {
 		}
 	}
 	path := filepath.Join(directory, mode+"-token")
-	if err := os.WriteFile(path, []byte("invalid-saved-token"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("invalid-saved-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadServiceToken(directory, mode); err == nil {

@@ -9,9 +9,10 @@ import (
 	"testing"
 	"time"
 
-	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
 )
 
 // fakeRound is what one stream "delivery" carries: some events, then either an

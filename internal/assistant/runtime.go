@@ -13,26 +13,31 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const runtimeProtocol = 3
-const agnoVersion = "3.1.2"
-const mcpVersion = "2.1.0"
-const openaiVersion = "3.29.0"
-const maxRuntimeFrame = 16 << 20
+const (
+	runtimeProtocol = 3
+	agnoVersion     = "3.1.2"
+	mcpVersion      = "2.1.0"
+	openaiVersion   = "3.29.0"
+	maxRuntimeFrame = 16 << 20
+)
 
-type serviceClient struct{ socket string }
-type runtimeEvent struct {
-	Type          string `json:"type"`
-	Code          string `json:"code"`
-	Protocol      int    `json:"protocol"`
-	Ready         bool   `json:"ready"`
-	AgnoVersion   string `json:"agno_version"`
-	MCPVersion    string `json:"mcp_version"`
-	OpenAIVersion string `json:"openai_version"`
-	ActiveRuns    int    `json:"active_runs"`
-	Capacity      int    `json:"capacity"`
-	ToolCall
-	result
-}
+type (
+	serviceClient struct{ socket string }
+	runtimeEvent  struct {
+		Type          string `json:"type"`
+		Code          string `json:"code"`
+		Protocol      int    `json:"protocol"`
+		Ready         bool   `json:"ready"`
+		AgnoVersion   string `json:"agno_version"`
+		MCPVersion    string `json:"mcp_version"`
+		OpenAIVersion string `json:"openai_version"`
+		ActiveRuns    int    `json:"active_runs"`
+		Capacity      int    `json:"capacity"`
+		ToolCall
+		result
+	}
+)
+
 type Health struct {
 	Status      string  `json:"status"`
 	Detail      string  `json:"detail"`
@@ -49,6 +54,7 @@ func newServiceClient(defaultSocket string) *serviceClient {
 	}
 	return &serviceClient{socket: path}
 }
+
 func runtimeError(code string) error {
 	switch code {
 	case "busy":
@@ -65,9 +71,11 @@ func runtimeError(code string) error {
 		return httpapi.NewError(502, "Agno 模型请求失败，请检查 Agent 设置、模型工具调用能力或网络；本轮未保存，未自动重试")
 	}
 }
+
 func compatible(event runtimeEvent) bool {
 	return event.Protocol == runtimeProtocol && event.MCPVersion == mcpVersion && event.AgnoVersion == agnoVersion && event.OpenAIVersion == openaiVersion && event.Capacity == 4 && event.ActiveRuns >= 0 && event.ActiveRuns <= event.Capacity
 }
+
 func writeFrame(conn net.Conn, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -87,6 +95,7 @@ func writeFrame(conn net.Conn, value any) error {
 	}
 	return nil
 }
+
 func scanEvent(scanner *bufio.Scanner) (runtimeEvent, error) {
 	var event runtimeEvent
 	if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &event) != nil {
@@ -94,6 +103,7 @@ func scanEvent(scanner *bufio.Scanner) (runtimeEvent, error) {
 	}
 	return event, nil
 }
+
 func (c *serviceClient) connect(ctx context.Context, operation string) (net.Conn, *bufio.Scanner, func(), error) {
 	if !filepath.IsAbs(c.socket) {
 		return nil, nil, nil, httpapi.NewError(503, "ALPHA_AGNO_SOCKET 必须为本机 socket 的绝对路径")
@@ -104,7 +114,10 @@ func (c *serviceClient) connect(ctx context.Context, operation string) (net.Conn
 		return nil, nil, nil, runtimeError("unavailable")
 	}
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	closeConn := func() { stop(); conn.Close() }
+	closeConn := func() {
+		stop()
+		conn.Close()
+	}
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	if err = writeFrame(conn, map[string]any{"operation": operation, "protocol": runtimeProtocol}); err != nil {
 		closeConn()
@@ -114,6 +127,7 @@ func (c *serviceClient) connect(ctx context.Context, operation string) (net.Conn
 	scanner.Buffer(make([]byte, 65536), maxRuntimeFrame)
 	return conn, scanner, closeConn, nil
 }
+
 func (c *serviceClient) health(ctx context.Context) Health {
 	health := Health{Status: "unavailable", Detail: "Agno 容器服务不可用，请检查容器及 socket 配置", CheckedAt: platform.Now()}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

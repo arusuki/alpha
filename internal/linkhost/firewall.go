@@ -158,6 +158,7 @@ func (h *host) chain(ch chain, lines []string, remove bool) error {
 	_, err = h.run(nil, "*"+ch.table+"\n"+strings.Join(edits, "\n")+"\nCOMMIT\n", ch.binary+"-restore", "--wait", "5", "--noflush")
 	return err
 }
+
 func (h *host) firewall(allow *firewallPolicy, access bool) error {
 	bridges := make([]string, 0, len(h.state.Endpoints))
 	for _, e := range h.state.Endpoints {

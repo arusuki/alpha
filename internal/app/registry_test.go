@@ -10,7 +10,8 @@ func TestRegistryOptionsRejectInvalidCombinations(t *testing.T) {
 	t.Setenv("PROJECT_ALPHA_REGISTRY_TOKEN", strings.Repeat("s", 64))
 	t.Setenv("REG_PASS", "Abcd1234")
 	for _, args := range [][]string{
-		{"--registry", "--control"}, {"--registry", "--worker"},
+		{"--registry", "--control"},
+		{"--registry", "--worker"},
 		{"--control", "--reg-pass-file", "/unused"},
 		{"--control", "--registry-token-file", "/unused"},
 		{"--worker", "--registry-token-file", "/unused"},

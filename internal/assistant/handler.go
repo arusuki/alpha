@@ -23,11 +23,14 @@ type ToolCall struct {
 	Name   string `json:"name"`
 	NodeID string `json:"node_id"`
 }
-type ToolFunc func(context.Context, platform.User, ToolCall) (any, error)
-type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
+type (
+	ToolFunc func(context.Context, platform.User, ToolCall) (any, error)
+	Message  struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+	}
+)
+
 type input struct {
 	Settings  Settings          `json:"settings"`
 	MCPTokens map[string]string `json:"mcp_tokens"`
@@ -82,8 +85,14 @@ func (h *Handler) acquire(userID string) (func(), error) {
 		return nil, httpapi.NewError(429, "运维助理繁忙，请稍后重试")
 	}
 	h.busy[userID] = true
-	return func() { h.mu.Lock(); delete(h.busy, userID); h.mu.Unlock(); <-h.slots }, nil
+	return func() {
+		h.mu.Lock()
+		delete(h.busy, userID)
+		h.mu.Unlock()
+		<-h.slots
+	}, nil
 }
+
 func (h *Handler) dispatch(w http.ResponseWriter, r *http.Request, a access) (int, any, error) {
 	if err := a.authorize(h.db.SQL); err != nil {
 		return 0, nil, err
@@ -257,6 +266,7 @@ ON CONFLICT(id) DO UPDATE SET data=excluded.data,messages=excluded.messages,upda
 	})
 	return 200, map[string]any{"id": id, "title": title, "messages": messages, "tools": calls}, err
 }
+
 func (h *Handler) session(table, id, userID string) (json.RawMessage, []Message, string, error) {
 	var data, raw, title string
 	err := h.db.SQL.QueryRow("SELECT data,messages,title FROM "+table+" WHERE id=? AND user_id=?", id, userID).Scan(&data, &raw, &title)
@@ -272,6 +282,7 @@ func (h *Handler) session(table, id, userID string) (json.RawMessage, []Message,
 	}
 	return json.RawMessage(data), messages, title, nil
 }
+
 func (h *Handler) memories(table, userID string) (json.RawMessage, error) {
 	var raw string
 	err := h.db.SQL.QueryRow("SELECT data FROM "+table+" WHERE user_id=?", userID).Scan(&raw)

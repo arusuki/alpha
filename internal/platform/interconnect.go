@@ -27,6 +27,7 @@ func InstallInterconnect(tx *sql.Tx, role string) error {
 	_, err := tx.Exec(schema)
 	return err
 }
+
 func upgradeInterconnect(tx *sql.Tx) error {
 	var role string
 	if err := tx.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {

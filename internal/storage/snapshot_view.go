@@ -83,10 +83,14 @@ func snapshotView(s *Snapshot, u *usageIndex, path string) object {
 	}
 	return object{
 		"view_version": 1, "root": s.Tree.Path, "nodes": rows,
-		"metadata": object{"job_id": s.JobID, "revision": s.Revision, "host": s.Host, "finished_at": s.FinishedAt, "updated_at": s.UpdatedAt,
-			"docker": s.Docker, "scan": s.Scan, "containers": s.Containers, "resources": s.Resources, "filesystems": s.Filesystems, "warnings": s.Warnings},
-		"usage": object{"exclusive": u.Exclusive, "shared": u.Shared, "crossOwner": u.CrossOwner, "unrelated": u.Unrelated,
-			"attributionLimited": u.Limited, "containers": u.Containers, "owners": u.Owners},
+		"metadata": object{
+			"job_id": s.JobID, "revision": s.Revision, "host": s.Host, "finished_at": s.FinishedAt, "updated_at": s.UpdatedAt,
+			"docker": s.Docker, "scan": s.Scan, "containers": s.Containers, "resources": s.Resources, "filesystems": s.Filesystems, "warnings": s.Warnings,
+		},
+		"usage": object{
+			"exclusive": u.Exclusive, "shared": u.Shared, "crossOwner": u.CrossOwner, "unrelated": u.Unrelated,
+			"attributionLimited": u.Limited, "containers": u.Containers, "owners": u.Owners,
+		},
 	}
 }
 

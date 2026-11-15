@@ -134,7 +134,7 @@ func TestWritableDetailsSurviveWholeDiskBudget(t *testing.T) {
 	root := t.TempDir()
 	upper := filepath.Join(root, "var", "lib", "docker", "overlay2", "layer", "diff")
 	model := filepath.Join(upper, "root", ".cache", "models")
-	if err := os.MkdirAll(model, 0700); err != nil {
+	if err := os.MkdirAll(model, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(model, "weights"), make([]byte, 8192))
@@ -169,7 +169,7 @@ func TestHelperRefusesWritableHostView(t *testing.T) {
 func TestWritableDetailsReserveShallowDirectories(t *testing.T) {
 	upper := t.TempDir()
 	for _, name := range []string{"root", "usr"} {
-		if err := os.Mkdir(filepath.Join(upper, name), 0700); err != nil {
+		if err := os.Mkdir(filepath.Join(upper, name), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,13 +186,13 @@ func TestWritableDetailsReserveShallowDirectories(t *testing.T) {
 	}
 	for i := 0; i < 600; i++ {
 		p := filepath.Join(upper, names[0], fmt.Sprintf("directory-%04d", i), "nested")
-		if err := os.MkdirAll(p, 0700); err != nil {
+		if err := os.MkdirAll(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(p, "file"), make([]byte, 4096))
 	}
 	last := filepath.Join(upper, names[1], "important")
-	if err := os.Mkdir(last, 0700); err != nil {
+	if err := os.Mkdir(last, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(last, "weights"), make([]byte, 8192))
@@ -258,7 +258,7 @@ container)
 esac
 `, image, dir, dir, mode, frame, dir, id, dir, dir)
 	mustWrite(t, filepath.Join(dir, "docker"), []byte(script))
-	if err := os.Chmod(filepath.Join(dir, "docker"), 0700); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "docker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -412,7 +412,7 @@ func TestHelperMountArguments(t *testing.T) {
 func TestMountedImageViewIsNotCountedAlongsideBackingFile(t *testing.T) {
 	root := t.TempDir()
 	view := filepath.Join(root, "snap", "package", "1")
-	if err := os.MkdirAll(view, 0700); err != nil {
+	if err := os.MkdirAll(view, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(root, "package.snap"), make([]byte, 8192))
@@ -448,7 +448,7 @@ case "$1" in
 esac
 `, calls, pullExit)
 	mustWrite(t, filepath.Join(dir, "docker"), []byte(script))
-	if err := os.Chmod(filepath.Join(dir, "docker"), 0700); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "docker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
@@ -500,7 +500,7 @@ echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the
 exit 1
 `, calls)
 	mustWrite(t, filepath.Join(dir, "docker"), []byte(script))
-	if err := os.Chmod(filepath.Join(dir, "docker"), 0700); err != nil {
+	if err := os.Chmod(filepath.Join(dir, "docker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))

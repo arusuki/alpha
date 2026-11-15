@@ -47,6 +47,7 @@ func TestSSHInstallAndUninstallPreserveOtherAccounts(t *testing.T) {
 		}
 	}
 }
+
 func TestOpenSSHPoliciesForBothNonRootAccounts(t *testing.T) {
 	sshd, err := exec.LookPath("sshd")
 	if err != nil {
@@ -59,7 +60,7 @@ func TestOpenSSHPoliciesForBothNonRootAccounts(t *testing.T) {
 	dir := t.TempDir()
 	raw, _ := configuredSSH([]byte("HostKey " + key + "\nPasswordAuthentication yes\nAllowTcpForwarding yes\nTrustedUserCAKeys " + key + ".pub\nDisableForwarding yes\nPermitOpen 10.0.0.99:22\n"))
 	path := filepath.Join(dir, "sshd_config")
-	if err = os.WriteFile(path, raw, 0600); err != nil {
+	if err = os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{JumpUser, WorkerUser, "operator", "root"} {
@@ -80,7 +81,7 @@ func TestOpenSSHPoliciesForBothNonRootAccounts(t *testing.T) {
 		}
 	}
 	conflicting := append([]byte("HostKey "+key+"\nMatch User alpha-worker\n AllowTcpForwarding yes\n"), []byte(jumpSSHConfig())...)
-	os.WriteFile(path, conflicting, 0600)
+	os.WriteFile(path, conflicting, 0o600)
 	out, err := exec.Command(sshd, "-T", "-f", path, "-C", "user=alpha-worker,host=localhost,addr=127.0.0.1").CombinedOutput()
 	if err != nil {
 		t.Fatal(err)
@@ -90,7 +91,7 @@ func TestOpenSSHPoliciesForBothNonRootAccounts(t *testing.T) {
 	}
 	for _, policy := range []string{"TrustedUserCAKeys " + key + ".pub", "DisableForwarding yes", "PermitOpen none"} {
 		conflicting := []byte("HostKey " + key + "\nMatch User alpha-jump\n " + policy + "\n" + jumpSSHConfig())
-		if err = os.WriteFile(path, conflicting, 0600); err != nil {
+		if err = os.WriteFile(path, conflicting, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		out, err := exec.Command(sshd, "-T", "-f", path, "-C", "user=alpha-jump,host=localhost,addr=127.0.0.1").CombinedOutput()
@@ -105,6 +106,7 @@ func TestOpenSSHPoliciesForBothNonRootAccounts(t *testing.T) {
 		t.Fatal("proxy must run as worker")
 	}
 }
+
 func TestShareCLIRequiresExplicitConfiguration(t *testing.T) {
 	for _, args := range [][]string{{}, {"--uninstall", "--control-url", "http://10.0.0.1"}, {"--control-key-file", "key"}, {"--serve", "--uninstall"}, {"--serve", "--status-port", "9765"}, {"--serve", "--no-service"}, {"--uninstall", "--status-port", "9765"}, {"unexpected"}} {
 		if err := InitializeCLI(context.Background(), args, &bytes.Buffer{}); err == nil {
@@ -143,7 +145,7 @@ func TestUninstallReadsIdentitiesWithoutAcceptingRuntimeFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, raw, 0644); err != nil {
+			if err := os.WriteFile(path, raw, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if r, _, err := s.open(); err == nil {
@@ -201,14 +203,14 @@ func TestUninstallRejectsInvalidOrUnsafeIdentityRecords(t *testing.T) {
 			case "trailing-json":
 				raw = append(raw, []byte(`{}`)...)
 			}
-			if err := os.WriteFile(path, raw, 0644); err != nil {
+			if err := os.WriteFile(path, raw, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			switch kind {
 			case "mode":
-				err = os.Chmod(path, 0666)
+				err = os.Chmod(path, 0o666)
 			case "directory-mode":
-				err = os.Chmod(s.path, 0777)
+				err = os.Chmod(s.path, 0o777)
 			case "symlink":
 				if err = os.Rename(path, path+".original"); err == nil {
 					err = os.Symlink(path+".original", path)
@@ -251,12 +253,12 @@ func TestUninstallKeyFilesIgnoresDataFormatAndChecksFileIdentity(t *testing.T) {
 			if kind == "malformed" {
 				raw = []byte(`{`)
 			}
-			if err := os.WriteFile(path, raw, 0640); err != nil {
+			if err := os.WriteFile(path, raw, 0o640); err != nil {
 				t.Fatal(err)
 			}
 			switch kind {
 			case "unknown-file":
-				err = os.WriteFile(filepath.Join(s.path, "keys", "extra"), raw, 0640)
+				err = os.WriteFile(filepath.Join(s.path, "keys", "extra"), raw, 0o640)
 			case "symlink":
 				if err = os.Remove(path); err == nil {
 					err = os.Symlink(filepath.Join(s.path, "installation.json"), path)
@@ -264,7 +266,7 @@ func TestUninstallKeyFilesIgnoresDataFormatAndChecksFileIdentity(t *testing.T) {
 			case "hardlink":
 				err = os.Link(path, filepath.Join(t.TempDir(), "copy"))
 			case "mode":
-				err = os.Chmod(path, 0666)
+				err = os.Chmod(path, 0o666)
 			}
 			if err != nil {
 				t.Fatal(err)

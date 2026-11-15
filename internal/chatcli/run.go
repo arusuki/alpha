@@ -40,7 +40,10 @@ func readLineContext(ctx context.Context, reader *bufio.Reader) (string, error) 
 		err  error
 	}
 	ready := make(chan line, 1)
-	go func() { text, err := readLine(reader); ready <- line{text, err} }()
+	go func() {
+		text, err := readLine(reader)
+		ready <- line{text, err}
+	}()
 	select {
 	case v := <-ready:
 		return v.text, v.err
@@ -175,7 +178,6 @@ func run(ctx context.Context, args []string, in io.Reader, out, status io.Writer
 			Token string `json:"session_token"`
 		}
 		err = c.request(ctx, "POST", "/api/status/"+*username+"/login", map[string]string{"password": password}, &login)
-		password = ""
 		if err != nil {
 			return fmt.Errorf("登录失败: %w", err)
 		}

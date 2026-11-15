@@ -37,6 +37,7 @@ func TestMemberUnassignmentRollsBackOnOwnershipFailure(t *testing.T) {
 		t.Fatalf("lost retry slot: %v %v", deleted, err)
 	}
 }
+
 func TestMemberRetryAfterCreateStartFailureAndUnassign(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
@@ -79,7 +80,7 @@ func TestMemberRetryAfterCreateStartFailureAndUnassign(t *testing.T) {
 		t.Fatalf("creates=%d keys=%d", creates, keyWrites)
 	}
 	sentinel := filepath.Join(cfg.BaseDir, "data", "shared")
-	os.WriteFile(sentinel, []byte("keep"), 0600)
+	os.WriteFile(sentinel, []byte("keep"), 0o600)
 	callsBeforeDelete := len(f.calls)
 	for range 2 {
 		if status, body := memberCall(h, "DELETE", id); status != 200 {
@@ -115,6 +116,7 @@ func TestMemberRetryAfterCreateStartFailureAndUnassign(t *testing.T) {
 		t.Fatalf("repeat changed later ownership: %+v %v", records, err)
 	}
 }
+
 func TestMemberCreateFailureReusesOnlyMarkedDirectory(t *testing.T) {
 	h, f, _ := fixture(t)
 	f.absent = true
@@ -128,6 +130,7 @@ func TestMemberCreateFailureReusesOnlyMarkedDirectory(t *testing.T) {
 		t.Fatalf("retry %d %s", status, body)
 	}
 }
+
 func TestMemberRecoversDockerSuccessBeforeDatabaseWrite(t *testing.T) {
 	h, f, _ := fixture(t)
 	f.absent = true
@@ -151,6 +154,7 @@ func TestMemberRecoversDockerSuccessBeforeDatabaseWrite(t *testing.T) {
 		t.Fatal("duplicate create")
 	}
 }
+
 func TestMemberDeletePreservesOwnershipWhenDaemonUnavailable(t *testing.T) {
 	h, f, _ := fixture(t)
 	f.absent = true

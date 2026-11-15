@@ -73,7 +73,10 @@ func runSudoCleanup(ctx context.Context, password []byte, request cleanupHelperR
 	prompt := sudoutil.NewInput(input, password, sudoCleanupPrompt)
 	cmd.Stderr = prompt
 	defer prompt.Clear()
-	cmd.Cancel = func() error { _ = input.Close(); return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		_ = input.Close()
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
 	cmd.WaitDelay = 3 * time.Second
 	if err = cmd.Start(); err != nil {
 		return httpapi.NewError(503, "无法启动 sudo，请检查安装和服务账号的 sudo 权限")
@@ -184,6 +187,7 @@ func ServeCleanupHelper(ctx context.Context, input io.Reader, output io.Writer) 
 	}
 	return serveCleanupHelper(ctx, input, output)
 }
+
 func serveCleanupHelper(parent context.Context, input io.Reader, output io.Writer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -204,7 +208,10 @@ func serveCleanupHelper(parent context.Context, input io.Reader, output io.Write
 	}
 	// Losing the service pipe cancels root work even if the service crashes or the
 	// unprivileged process cannot signal its privileged child directly.
-	go func() { _, _ = io.Copy(io.Discard, reader); cancel() }()
+	go func() {
+		_, _ = io.Copy(io.Discard, reader)
+		cancel()
+	}()
 	mountFile, err := os.Open("/proc/self/mountinfo")
 	if err != nil {
 		return fmt.Errorf("无法核对挂载点")

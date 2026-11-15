@@ -145,6 +145,7 @@ func testDB(t *testing.T) *platform.Database {
 	t.Cleanup(func() { db.SQL.Close() })
 	return db
 }
+
 func fakeBundle(t *testing.T) Bundle {
 	t.Helper()
 	t.Setenv("ALPHA_MIHOMO_TEST_CORE", "1")
@@ -164,6 +165,7 @@ func fakeBundle(t *testing.T) Bundle {
 	}
 	return b
 }
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -190,7 +192,7 @@ func TestRuntimeLifecycleReloadSelectionAndRollback(t *testing.T) {
 	}
 	info, err := os.Stat(filepath.Join(db.Directory, "mihomo", "config.yaml"))
 	must(t, err)
-	if info.Mode().Perm() != 0600 {
+	if info.Mode().Perm() != 0o600 {
 		t.Fatal("config permissions")
 	}
 	raw, err := os.ReadFile(filepath.Join(db.Directory, "mihomo", "config.yaml"))

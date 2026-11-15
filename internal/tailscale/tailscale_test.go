@@ -13,10 +13,11 @@ import (
 	"sync"
 	"testing"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	web "project-alpha/dist"
 )
 
 const testToken = "tskey-api-private-test-token"
@@ -49,6 +50,7 @@ func newHarness(t *testing.T) *harness {
 	})
 	return &harness{h: h, server: platform.NewServer(db, h, web.Assets, nil, false)}
 }
+
 func (p *harness) request(t *testing.T, method, path, body string, status int) map[string]any {
 	t.Helper()
 	r := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))
@@ -77,10 +79,12 @@ func (p *harness) request(t *testing.T, method, path, body string, status int) m
 	}
 	return result
 }
+
 func (p *harness) login(t *testing.T) {
 	t.Helper()
 	p.request(t, "POST", "/api/setup", `{"username":"administrator","password":"A-test-password-123"}`, 200)
 }
+
 func fields(raw string) map[string]json.RawMessage {
 	var value map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &value); err != nil {
@@ -88,6 +92,7 @@ func fields(raw string) map[string]json.RawMessage {
 	}
 	return value
 }
+
 func checkError(t *testing.T, err error, status int) {
 	t.Helper()
 	var api *httpapi.Error
@@ -98,6 +103,7 @@ func checkError(t *testing.T, err error, status int) {
 		t.Fatal("credential leaked in error")
 	}
 }
+
 func TestSettingsEncryptionPersistenceAndPermissions(t *testing.T) {
 	p := newHarness(t)
 	for _, endpoint := range []struct{ method, path, body string }{{"GET", "settings", ""}, {"PUT", "settings", "{}"}, {"GET", "devices", ""}, {"POST", "test", "{}"}} {
@@ -122,7 +128,7 @@ func TestSettingsEncryptionPersistenceAndPermissions(t *testing.T) {
 	}
 	keypath := filepath.Join(p.h.db.Directory, tokenKeyFile)
 	info, err := os.Stat(keypath)
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("key permissions: %v", err)
 	}
 	p.request(t, "PUT", "/api/tailscale/settings", body, 409)
@@ -235,12 +241,12 @@ func TestMissingOrDamagedKeyDoesNotOverwriteCredentials(t *testing.T) {
 	if s.Revision != 2 || stillEncrypted != ciphertext {
 		t.Fatal("broken credential was overwritten")
 	}
-	if err = os.WriteFile(keypath, key, 0644); err != nil {
+	if err = os.WriteFile(keypath, key, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.h.decrypt(ciphertext)
 	checkError(t, err, 500)
-	if err = os.Chmod(keypath, 0600); err != nil {
+	if err = os.Chmod(keypath, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.h.decrypt("v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
@@ -299,12 +305,19 @@ func TestUpstreamFailuresAreBoundedAndDoNotLeakCredentials(t *testing.T) {
 		err  error
 		want int
 	}{
-		{"expired", 401, testToken, nil, 502}, {"forbidden", 403, testToken, nil, 502},
-		{"missing", 404, "", nil, 502}, {"rate limit", 429, "", nil, 503}, {"server", 500, testToken, nil, 502},
-		{"bad json", 200, "<html>" + testToken, nil, 502}, {"missing devices", 200, `{}`, nil, 502},
-		{"null devices", 200, `{"devices":null}`, nil, 502}, {"missing node ID", 200, `{"devices":[{}]}`, nil, 502},
-		{"trailing body", 200, `{"devices":[]} {}`, nil, 502}, {"too large", 200, strings.Repeat(" ", maxResponseBytes+1), nil, 502},
-		{"timeout", 0, "", context.DeadlineExceeded, 504}, {"transport", 0, "", errors.New(testToken), 502},
+		{"expired", 401, testToken, nil, 502},
+		{"forbidden", 403, testToken, nil, 502},
+		{"missing", 404, "", nil, 502},
+		{"rate limit", 429, "", nil, 503},
+		{"server", 500, testToken, nil, 502},
+		{"bad json", 200, "<html>" + testToken, nil, 502},
+		{"missing devices", 200, `{}`, nil, 502},
+		{"null devices", 200, `{"devices":null}`, nil, 502},
+		{"missing node ID", 200, `{"devices":[{}]}`, nil, 502},
+		{"trailing body", 200, `{"devices":[]} {}`, nil, 502},
+		{"too large", 200, strings.Repeat(" ", maxResponseBytes+1), nil, 502},
+		{"timeout", 0, "", context.DeadlineExceeded, 504},
+		{"transport", 0, "", errors.New(testToken), 502},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p.h.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {

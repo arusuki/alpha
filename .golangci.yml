@@ -1,0 +1,49 @@
+# Based on Docker CLI's formatter setup and Moby's explicit linter selection.
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    gofumpt:
+      module-path: project-alpha
+    goimports:
+      local-prefixes:
+        - project-alpha
+  exclusions:
+    generated: strict
+    paths:
+      - ^bin/
+      - ^data/
+      - ^snapshots/
+
+linters:
+  default: none
+  enable:
+    - copyloopvar
+    - durationcheck
+    - govet
+    - ineffassign
+    - nilerr
+    - nolintlint
+    - staticcheck
+    - unused
+  settings:
+    staticcheck:
+      # Correctness checks; formatting belongs to the formatters above.
+      checks: ["SA*"]
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    generated: strict
+    presets: []
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

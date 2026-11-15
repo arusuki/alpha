@@ -24,8 +24,10 @@ import (
 
 const auditSocket = runtimeDirectory + "/docker.sock"
 
-var createPath = regexp.MustCompile(`^/(?:v[0-9]+\.[0-9]+/)?containers/create$`)
-var dockerCgroup = regexp.MustCompile(`(?:^|/)(?:docker/|docker-)([a-f0-9]{64})(?:\.scope)?(?:/|$)`)
+var (
+	createPath   = regexp.MustCompile(`^/(?:v[0-9]+\.[0-9]+/)?containers/create$`)
+	dockerCgroup = regexp.MustCompile(`(?:^|/)(?:docker/|docker-)([a-f0-9]{64})(?:\.scope)?(?:/|$)`)
+)
 
 type sourceKey struct{}
 

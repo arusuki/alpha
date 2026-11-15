@@ -11,8 +11,10 @@ import (
 
 const DefaultCommandPath = "/usr/local/bin/alpha-chat"
 
-var username = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
-var commandPath = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
+var (
+	username    = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
+	commandPath = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
+)
 
 type Defaults struct {
 	Server   string `json:"server"`
@@ -32,6 +34,7 @@ func Server(raw string) (string, error) {
 	u.Path = ""
 	return u.String(), nil
 }
+
 func (d Defaults) Validate() error {
 	normalized, err := Server(d.Server)
 	if err != nil || normalized != d.Server {
@@ -42,6 +45,7 @@ func (d Defaults) Validate() error {
 	}
 	return nil
 }
+
 func (s Settings) Validate() error {
 	if s.Server != "" {
 		if normalized, err := Server(s.Server); err != nil || normalized != s.Server {

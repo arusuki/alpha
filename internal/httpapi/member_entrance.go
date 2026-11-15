@@ -5,12 +5,16 @@ import (
 	"regexp"
 )
 
-var memberPage = regexp.MustCompile(`^/status/[a-z][a-z0-9_-]{2,31}/?$`)
-var memberRead = regexp.MustCompile(`^/api/status/[a-z][a-z0-9_-]{2,31}(/gpu|/disk)?$`)
-var memberWrite = regexp.MustCompile(`^/api/status/[a-z][a-z0-9_-]{2,31}/(login|logout|password|keys|containers)$`)
+var (
+	memberPage  = regexp.MustCompile(`^/status/[a-z][a-z0-9_-]{2,31}/?$`)
+	memberRead  = regexp.MustCompile(`^/api/status/[a-z][a-z0-9_-]{2,31}(/gpu|/disk)?$`)
+	memberWrite = regexp.MustCompile(`^/api/status/[a-z][a-z0-9_-]{2,31}/(login|logout|password|keys|containers)$`)
+)
 
-var memberAssistantSession = regexp.MustCompile(`^/api/member-assistant/sessions/[a-f0-9]{32}$`)
-var memberAssistantMessage = regexp.MustCompile(`^/api/member-assistant/sessions/[a-f0-9]{32}/messages$`)
+var (
+	memberAssistantSession = regexp.MustCompile(`^/api/member-assistant/sessions/[a-f0-9]{32}$`)
+	memberAssistantMessage = regexp.MustCompile(`^/api/member-assistant/sessions/[a-f0-9]{32}/messages$`)
+)
 
 func MemberAssistantAllowed(r *http.Request) bool {
 	p := r.URL.Path

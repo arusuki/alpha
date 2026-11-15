@@ -62,11 +62,13 @@ func NewManager(db *Store) (*Manager, error) {
 	go m.loop()
 	return m, nil
 }
+
 func (m *Manager) Start(actor, trigger string) (object, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.startLocked(actor, trigger)
 }
+
 func (m *Manager) startLocked(actor, trigger string) (object, error) {
 	config, err := m.db.config()
 	if err != nil {
@@ -153,10 +155,10 @@ func (m *Manager) startPlanLocked(actor, trigger string, plan scanPlan) (object,
 		}
 		return nil, httpapi.NewError(500, "无法启动扫描进程")
 	}
-	if err = os.MkdirAll(directory, 0700); err != nil {
+	if err = os.MkdirAll(directory, 0o700); err != nil {
 		return fail(err)
 	}
-	m.logfile, err = os.OpenFile(filepath.Join(directory, "worker.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	m.logfile, err = os.OpenFile(filepath.Join(directory, "worker.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fail(err)
 	}
@@ -180,6 +182,7 @@ func (m *Manager) startPlanLocked(actor, trigger string, plan scanPlan) (object,
 	go func() { done <- cmd.Wait() }()
 	return m.db.job(id)
 }
+
 func (m *Manager) reapLocked() error {
 	if m.process == nil {
 		return nil
@@ -191,6 +194,7 @@ func (m *Manager) reapLocked() error {
 		return nil
 	}
 }
+
 func (m *Manager) finishLocked(waitErr error) error {
 	// Reap descendants left by a failed or forcibly terminated worker.
 	if err := syscall.Kill(-m.process.Process.Pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
@@ -242,6 +246,7 @@ func (m *Manager) Cancel(id, actor string) (object, error) {
 	defer m.mu.Unlock()
 	return m.cancelLocked(id, actor)
 }
+
 func (m *Manager) cancelLocked(id, actor string) (object, error) {
 	if err := m.reapLocked(); err != nil {
 		return nil, err
@@ -283,6 +288,7 @@ func (m *Manager) cancelLocked(id, actor string) (object, error) {
 	}
 	return m.db.job(id)
 }
+
 func (m *Manager) tick() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -309,6 +315,7 @@ func (m *Manager) tick() error {
 	}
 	return nil
 }
+
 func (m *Manager) loop() {
 	defer close(m.stopped)
 	ticker := time.NewTicker(time.Second)
@@ -324,6 +331,7 @@ func (m *Manager) loop() {
 		}
 	}
 }
+
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
 		close(m.stop)
@@ -343,6 +351,7 @@ func (m *Manager) Close() {
 		m.lockfile.Close()
 	})
 }
+
 func RunWorker(ctx context.Context, directory, id string, parent int) error {
 	if syscall.Getpgrp() != os.Getpid() {
 		return fmt.Errorf("worker must run in its own process group")

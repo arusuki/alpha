@@ -77,7 +77,7 @@ func (d *Database) BackupDatabase(destination string) error {
 	if _, err := d.SQL.Exec("VACUUM INTO ?", destination); err != nil {
 		return err
 	}
-	if err := os.Chmod(destination, 0600); err != nil {
+	if err := os.Chmod(destination, 0o600); err != nil {
 		return err
 	}
 	f, err := os.Open(destination)

@@ -40,9 +40,11 @@ type Handler struct {
 func NewHandler(db *platform.Database) *Handler {
 	return &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, run: runDocker, serviceRun: runServiceDocker, mountControl: callServiceControl}
 }
+
 func IsRoute(path string) bool {
 	return path == "/api/containers" || strings.HasPrefix(path, "/api/containers/")
 }
+
 func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	fail := func(err error) (int, any, error) { return 0, nil, httpapi.NewError(409, err.Error()) }
 	if r.Method != "GET" && user.Role != "admin" {
@@ -239,6 +241,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
+
 func (h *Handler) removeRecord(r Record, actor, action string) error {
 	return h.db.Transaction(func(tx *sql.Tx) error {
 		if action == "delete" {
@@ -257,6 +260,7 @@ func (h *Handler) removeRecord(r Record, actor, action string) error {
 		return platform.Audit(tx, actor, "container."+action, r.Name+" ("+r.ID+")")
 	})
 }
+
 func (h *Handler) verify(ctx context.Context, r Record) (inspection, error) {
 	daemon, err := h.daemon(ctx, r.Endpoint)
 	if err != nil {
@@ -281,6 +285,7 @@ func (h *Handler) verify(ctx context.Context, r Record) (inspection, error) {
 	}
 	return c, nil
 }
+
 func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
 	records, err := h.records()
 	if err != nil {

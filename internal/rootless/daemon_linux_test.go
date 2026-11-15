@@ -78,13 +78,14 @@ func TestSupervisorStopsOnLeaseEOFAndSignals(t *testing.T) {
 		})
 	}
 }
+
 func TestBindingStoreRejectsCorruptionAndRetainsData(t *testing.T) {
 	file := t.TempDir() + "/bindings.json"
 	if store, err := loadBindings(file); err != nil || store.Version != 1 || store.Bindings == nil || len(store.Bindings) != 0 {
 		t.Fatal("missing file must initialize an empty store", store, err)
 	}
 	for _, text := range []string{`{}`, `null`, `{"version":1}`, `{"bindings":[]}`, `{"version":null,"bindings":[]}`, `{"version":99,"bindings":[]}`, `{"version":1,"bindings":null}`, `{"version":1,"bindings":[{"host":"tcp://remote","container":"c","name":"c","socket_path":"/sock"}]}`, `{"version":1,"bindings":[],"legacy":1}`, `{`} {
-		writeTestFile(t, file, text, 0600)
+		writeTestFile(t, file, text, 0o600)
 		if _, err := loadBindings(file); err == nil {
 			t.Fatal("accepted invalid store", text)
 		}
@@ -104,7 +105,7 @@ func TestBindingStoreRejectsCorruptionAndRetainsData(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	st, _ := os.Stat(file)
-	if st.Mode().Perm() != 0600 {
+	if st.Mode().Perm() != 0o600 {
 		t.Fatal("state permissions", st.Mode())
 	}
 	target := file + ".other"
@@ -118,6 +119,7 @@ func TestBindingStoreRejectsCorruptionAndRetainsData(t *testing.T) {
 		t.Fatal("followed state symlink")
 	}
 }
+
 func TestDetachChecksBootAndContainerIncarnation(t *testing.T) {
 	for _, kind := range []string{"same", "reboot", "restarted", "deleted", "docker-error", "foreign-mount"} {
 		t.Run(kind, func(t *testing.T) {
@@ -221,7 +223,7 @@ func TestControlProtocolAndDockerProxy(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	u.Home = dir
-	if err = os.MkdirAll(layout(u).Run, 0700); err != nil {
+	if err = os.MkdirAll(layout(u).Run, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	backend, err := net.Listen("unix", layout(u).Socket)
@@ -258,6 +260,7 @@ func TestControlProtocolAndDockerProxy(t *testing.T) {
 		t.Fatal("proxy did not target rootless daemon", w.Code, w.Body.String())
 	}
 }
+
 func TestClientProtocolOverUnixSocket(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "rootless-client-")
 	if err != nil {
@@ -297,6 +300,7 @@ func TestClientProtocolOverUnixSocket(t *testing.T) {
 		}
 	}
 }
+
 func TestLeasePeerIdentity(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "rootless-peer-")
 	if err != nil {
@@ -337,7 +341,7 @@ func TestLeasePeerIdentity(t *testing.T) {
 // A filesystem socket inode is enough to exercise identity/replacement checks.
 func socketFile(t *testing.T, path string) {
 	t.Helper()
-	if err := syscall.Mknod(path, syscall.S_IFSOCK|0600, 0); err != nil {
+	if err := syscall.Mknod(path, syscall.S_IFSOCK|0o600, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -350,7 +354,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	defer os.RemoveAll(dir)
 	m, u := testManager(t)
 	u.Home = dir
-	if err = os.MkdirAll(layout(u).Run, 0700); err != nil {
+	if err = os.MkdirAll(layout(u).Run, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	socketFile(t, layout(u).Socket)
@@ -551,11 +555,11 @@ func TestRealUserSupervisorLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	if err = os.Chmod(dir, 0755); err != nil {
+	if err = os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	work := dir + "/work"
-	if err = os.Mkdir(work, 0700); err != nil {
+	if err = os.Mkdir(work, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Chown(work, 65534, 65534); err != nil {
@@ -563,7 +567,7 @@ func TestRealUserSupervisorLease(t *testing.T) {
 	}
 	ready, stopped := work+"/ready", work+"/stopped"
 	launch := dir + "/launch.sh"
-	writeTestFile(t, launch, "#!/bin/sh\ntrap 'touch "+stopped+"; exit 0' TERM\ntouch "+ready+"\nwhile :; do sleep 0.1; done\n", 0755)
+	writeTestFile(t, launch, "#!/bin/sh\ntrap 'touch "+stopped+"; exit 0' TERM\ntouch "+ready+"\nwhile :; do sleep 0.1; done\n", 0o755)
 	lease, err := startLeaseServer(dir+"/lease.sock", 65534)
 	if err != nil {
 		t.Fatal(err)
@@ -609,7 +613,7 @@ func TestRealUserSupervisorLease(t *testing.T) {
 func TestBindingStatusesVerifyLiveIdentity(t *testing.T) {
 	m, u := testManager(t)
 	u.Home = t.TempDir()
-	if err := os.MkdirAll(layout(u).Run, 0700); err != nil {
+	if err := os.MkdirAll(layout(u).Run, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	socketFile(t, layout(u).Socket)

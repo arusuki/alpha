@@ -22,6 +22,7 @@ func confinedOpen(root int, name string, flags int, mode uint32) (int, error) {
 	}
 	return fd, nil
 }
+
 func ensureParent(root int, destination string, beforeMkdir func(int) error) error {
 	current := ""
 	for _, part := range strings.Split(strings.TrimPrefix(path.Dir(destination), "/"), "/") {
@@ -39,7 +40,7 @@ func ensureParent(root int, destination string, beforeMkdir func(int) error) err
 				e = beforeMkdir(parent)
 			}
 			if e == nil {
-				e = unix.Mkdirat(parent, part, 0755)
+				e = unix.Mkdirat(parent, part, 0o755)
 				if errors.Is(e, unix.EEXIST) {
 					e = nil
 				}
@@ -57,6 +58,7 @@ func ensureParent(root int, destination string, beforeMkdir func(int) error) err
 	}
 	return nil
 }
+
 func fdMountID(fd int) (string, error) {
 	data, err := os.ReadFile(fmt.Sprintf("self/fdinfo/%d", fd))
 	if err != nil {
@@ -72,6 +74,7 @@ func fdMountID(fd int) (string, error) {
 	}
 	return "", errors.New("无法确定目标挂载点。")
 }
+
 func rejectSharedMount(fd int, mountinfo string) error {
 	id, err := fdMountID(fd)
 	if err != nil {
@@ -83,6 +86,7 @@ func rejectSharedMount(fd int, mountinfo string) error {
 	}
 	return checkMountInfo(id, string(data))
 }
+
 func checkMountInfo(id, text string) error {
 	for _, line := range strings.Split(text, "\n") {
 		fields := strings.Fields(line)
@@ -194,7 +198,7 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 	}
 	target, err := confinedOpen(root, destination, unix.O_PATH, 0)
 	if errors.Is(err, unix.ENOENT) {
-		created, e := confinedOpen(root, destination, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0600)
+		created, e := confinedOpen(root, destination, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0o600)
 		if e != nil {
 			return e
 		}

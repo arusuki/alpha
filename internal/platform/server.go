@@ -53,6 +53,7 @@ func NewServer(db *Database, module Module, assets fs.ReadFileFS, hosts []string
 	}
 	return s
 }
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -114,6 +115,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		httpapi.WriteJSON(w, status, value)
 	}
 }
+
 func (s *Server) writeError(w http.ResponseWriter, err error) {
 	var api *httpapi.Error
 	if errors.As(err, &api) {
@@ -123,6 +125,7 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		httpapi.WriteJSON(w, 500, object{"error": "服务内部错误，请检查服务日志"})
 	}
 }
+
 func (s *Server) guard(r *http.Request) error {
 	host, err := url.Parse("//" + r.Host)
 	if err != nil || host.Host == "" || host.User != nil || host.Path != "" {
@@ -162,6 +165,7 @@ func (s *Server) guard(r *http.Request) error {
 	}
 	return nil
 }
+
 func (s *Server) checkAttempts(r *http.Request) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,6 +183,7 @@ func (s *Server) checkAttempts(r *http.Request) error {
 	s.attempts[ip] = loginAttempt{a.Count + 1, now}
 	return nil
 }
+
 func (s *Server) cookie(w http.ResponseWriter, token string) {
 	maxAge := 43200
 	if token == "" {
@@ -187,8 +192,10 @@ func (s *Server) cookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{Name: "project_alpha_session", Value: token, Path: "/", MaxAge: maxAge, HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.SecureCookie})
 }
 
-var nodePageRoute = regexp.MustCompile(`^/nodes/[a-f0-9]{32}/$`)
-var statusPageRoute = regexp.MustCompile(`^/status/[a-z][a-z0-9_-]{2,31}/?$`)
+var (
+	nodePageRoute   = regexp.MustCompile(`^/nodes/[a-f0-9]{32}/$`)
+	statusPageRoute = regexp.MustCompile(`^/status/[a-z][a-z0-9_-]{2,31}/?$`)
+)
 
 var userRoute = regexp.MustCompile(`^/api/users/([a-f0-9]{32})$`)
 

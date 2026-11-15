@@ -33,11 +33,11 @@ func TestAuditSourceEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			dir := filepath.Join(root, "123")
-			os.Mkdir(dir, 0700)
+			os.Mkdir(dir, 0o700)
 			stat := "123 (docker (create)) S " + strings.Repeat("0 ", 18) + "4500"
-			writeTestFile(t, dir+"/stat", stat, 0600)
-			writeTestFile(t, dir+"/status", "Uid:\t"+tc.uid+"\t"+tc.uid+"\t"+tc.uid+"\t"+tc.uid+"\n", 0600)
-			writeTestFile(t, dir+"/cgroup", tc.cgroup, 0600)
+			writeTestFile(t, dir+"/stat", stat, 0o600)
+			writeTestFile(t, dir+"/status", "Uid:\t"+tc.uid+"\t"+tc.uid+"\t"+tc.uid+"\t"+tc.uid+"\n", 0o600)
+			writeTestFile(t, dir+"/cgroup", tc.cgroup, 0o600)
 			source := containerorigin.Source{PID: 123, UID: 1000}
 			(&creationAudit{procRoot: root}).readSource(&source)
 			if tc.known {
@@ -152,7 +152,10 @@ func TestCreationAuditRecordsOnlySuccessfulCreate(t *testing.T) {
 
 func TestCreationAuditUsesUnixPeerAndSeparatesManagement(t *testing.T) {
 	id := strings.Repeat("d", 64)
-	upstream := auditBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); fmt.Fprintf(w, `{"Id":%q}`, id) }))
+	upstream := auditBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		fmt.Fprintf(w, `{"Id":%q}`, id)
+	}))
 	audit := &creationAudit{store: originStore{directory: t.TempDir()}, bootID: "boot", procRoot: "/proc"}
 	dir, err := os.MkdirTemp("/tmp", "audit-peer-")
 	if err != nil {
@@ -208,7 +211,10 @@ func TestCreationAuditUsesUnixPeerAndSeparatesManagement(t *testing.T) {
 
 func TestAuditSaveFailureDoesNotClaimSuccess(t *testing.T) {
 	id := strings.Repeat("a", 64)
-	upstream := auditBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(201); fmt.Fprintf(w, `{"Id":%q}`, id) }))
+	upstream := auditBackend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		fmt.Fprintf(w, `{"Id":%q}`, id)
+	}))
 	audit := &creationAudit{store: originStore{directory: t.TempDir() + "/missing"}, bootID: "boot"}
 	w := httptest.NewRecorder()
 	audit.proxy(upstream).ServeHTTP(w, httptest.NewRequest("POST", "/containers/create", strings.NewReader(`{}`)))
@@ -223,7 +229,7 @@ func TestOriginStoreRejectsCorruptionWithoutChangingData(t *testing.T) {
 		t.Run(strconv.Itoa(i), func(t *testing.T) {
 			store := originStore{directory: t.TempDir()}
 			file := filepath.Join(store.directory, id+".json")
-			writeTestFile(t, file, raw, 0600)
+			writeTestFile(t, file, raw, 0o600)
 			if _, err := store.read(id); err == nil {
 				t.Fatal("accepted corrupt record")
 			}
@@ -246,7 +252,7 @@ func TestOriginStoreRejectsCorruptionWithoutChangingData(t *testing.T) {
 		}
 	}
 	target := filepath.Join(store.directory, "other")
-	writeTestFile(t, target, "{}", 0600)
+	writeTestFile(t, target, "{}", 0o600)
 	if err := os.Symlink(target, filepath.Join(store.directory, id+".json")); err != nil {
 		t.Fatal(err)
 	}

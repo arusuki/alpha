@@ -74,7 +74,7 @@ func TestCLIReportsFailureThenSuccessfulRetry(t *testing.T) {
 	}
 	for _, file := range []string{"update-result.json", "update.log"} {
 		info, err := os.Stat(filepath.Join(o.directory, file))
-		if err != nil || info.Mode().Perm() != 0600 {
+		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatal("report permissions", err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestServiceStartupFailuresAreReported(t *testing.T) {
 				writeFile(t, path, []byte("invalid"))
 			}
 			if stage == "log" {
-				if err := os.Mkdir(filepath.Join(dir, "update.log"), 0700); err != nil {
+				if err := os.Mkdir(filepath.Join(dir, "update.log"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

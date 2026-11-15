@@ -201,7 +201,7 @@ func TestHostDockerPreflightEntranceAlias(t *testing.T) {
 	base := t.TempDir()
 	entrance, alias := filepath.Join(base, "partition"), filepath.Join(base, "alias")
 	ordinary := filepath.Join(entrance, "ordinary")
-	if err := os.MkdirAll(ordinary, 0700); err != nil {
+	if err := os.MkdirAll(ordinary, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(entrance, alias); err != nil {
@@ -237,7 +237,7 @@ func TestHostDockerPreflightSocketAndDeadline(t *testing.T) {
 		t.Fatal("Docker snapshot was accepted without a live daemon at the checked socket")
 	}
 	regular := filepath.Join(t.TempDir(), "docker.sock")
-	if err := os.WriteFile(regular, nil, 0600); err != nil {
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	regularEndpoint := "unix://" + regular
@@ -258,7 +258,7 @@ func TestHostDockerPreflightRejectsRetargetedDataRootAlias(t *testing.T) {
 	base := t.TempDir()
 	oldRoot, newRoot, alias := filepath.Join(base, "old"), filepath.Join(base, "new"), filepath.Join(base, "docker-link")
 	for _, path := range []string{oldRoot, newRoot} {
-		if err := os.Mkdir(path, 0700); err != nil {
+		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

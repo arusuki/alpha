@@ -21,9 +21,11 @@ func (s *Service) Job(id string) (map[string]any, error) { return s.DB.job(id) }
 func (s *Service) Cancel(id, actor string) (map[string]any, error) {
 	return s.Manager.Cancel(id, actor)
 }
+
 func (s *Service) Explore(actor, id, path string, revision int64, depth int) (map[string]any, error) {
 	return s.Manager.StartIncremental(actor, id, path, revision, depth)
 }
+
 func (s *Service) StartOverview(actor string) (map[string]any, error) {
 	settings, err := s.DB.config()
 	if err != nil {
@@ -31,6 +33,7 @@ func (s *Service) StartOverview(actor string) (map[string]any, error) {
 	}
 	return s.Manager.startPlan(actor, "agent-full", scanPlan{Config: fullScanConfig(settings.Value)})
 }
+
 func fullScanConfig(c Config) Config {
 	c.Root = appendUnique(append([]string{}, c.Root...), "/")
 	c.IncludeDockerRoot = !c.NoDocker
@@ -53,6 +56,7 @@ func (s *Service) ReadSnapshot(id string) (*Snapshot, error) {
 	ApplyContainerOwners(snapshot.Containers, owners)
 	return snapshot, nil
 }
+
 func (s *Service) Snapshot(id string) (object, error) {
 	snapshot, err := s.DB.readSnapshot(id)
 	if err != nil {
@@ -65,6 +69,7 @@ func (s *Service) Snapshot(id string) (object, error) {
 	}
 	return s.publicSnapshot(result, id, snapshot.Revision)
 }
+
 func (s *Service) publicSnapshot(result object, id string, revision int64) (object, error) {
 	owners, err := s.DB.owners()
 	if err != nil {

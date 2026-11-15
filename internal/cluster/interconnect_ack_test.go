@@ -15,8 +15,9 @@ import (
 
 	"project-alpha/internal/containers"
 	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 func TestInterconnectAcknowledgementRequiresExactPersistedConfig(t *testing.T) {

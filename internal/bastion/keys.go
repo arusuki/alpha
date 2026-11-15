@@ -17,13 +17,15 @@ import (
 	"project-alpha/internal/sshkeys"
 )
 
-const JumpUser = "alpha-jump"
-const WorkerUser = "alpha-worker"
-const installationDirectory = "/var/lib/project-alpha-jump"
-const readerExecutable = "/usr/local/libexec/project-alpha-jump"
-const keyFormat = 2
-const installationFormat = 3
-const maxKeyFile = 4 << 20
+const (
+	JumpUser              = "alpha-jump"
+	WorkerUser            = "alpha-worker"
+	installationDirectory = "/var/lib/project-alpha-jump"
+	readerExecutable      = "/usr/local/libexec/project-alpha-jump"
+	keyFormat             = 2
+	installationFormat    = 3
+	maxKeyFile            = 4 << 20
+)
 
 type installation struct {
 	Version     int      `json:"version"`
@@ -58,6 +60,7 @@ func strictJSON(raw []byte, v any) error {
 	}
 	return nil
 }
+
 func readPrivateFile(r *os.Root, name string, uid, gid int, forbidden os.FileMode, limit int64) ([]byte, error) {
 	f, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -78,6 +81,7 @@ func readPrivateFile(r *os.Root, name string, uid, gid int, forbidden os.FileMod
 	}
 	return raw, err
 }
+
 func (s keyStore) readManifest() (*os.Root, []byte, error) {
 	canonical, err := filepath.EvalSymlinks(s.path)
 	if err != nil {
@@ -97,10 +101,10 @@ func (s keyStore) readManifest() (*os.Root, []byte, error) {
 			return e
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || int(st.Uid) != s.owner || info.Mode().Perm()&0022 != 0 {
+		if !ok || int(st.Uid) != s.owner || info.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("安装目录属主或权限无效")
 		}
-		raw, e = readPrivateFile(r, "installation.json", s.owner, -1, 0022, 16384)
+		raw, e = readPrivateFile(r, "installation.json", s.owner, -1, 0o022, 16384)
 		return e
 	}
 	if err = check(); err != nil {
@@ -109,6 +113,7 @@ func (s keyStore) readManifest() (*os.Root, []byte, error) {
 	}
 	return r, raw, nil
 }
+
 func (s keyStore) open() (*os.Root, installation, error) {
 	var c installation
 	r, raw, err := s.readManifest()
@@ -143,17 +148,19 @@ func (s keyStore) open() (*os.Root, installation, error) {
 	}
 	return r, c, nil
 }
+
 func openKeys(r *os.Root, c installation) (*os.Root, error) {
 	info, err := r.Lstat("keys")
 	if err != nil {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0750 || info.Mode()&os.ModeSetgid == 0 || int(st.Uid) != c.WorkerUID || int(st.Gid) != c.JumpGID {
+	if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm() != 0o750 || info.Mode()&os.ModeSetgid == 0 || int(st.Uid) != c.WorkerUID || int(st.Gid) != c.JumpGID {
 		return nil, fmt.Errorf("公钥目录属主或权限无效")
 	}
 	return r.OpenRoot("keys")
 }
+
 func validateSnapshot(v keySnapshot, controlKeys []string) error {
 	if v.Version != keyFormat || v.Keys == nil {
 		return fmt.Errorf("公钥格式不匹配，请使用新数据目录")
@@ -169,9 +176,10 @@ func validateSnapshot(v keySnapshot, controlKeys []string) error {
 	}
 	return nil
 }
+
 func loadSnapshot(r *os.Root, c installation) (keySnapshot, error) {
 	var v keySnapshot
-	raw, err := readPrivateFile(r, "keys.json", c.WorkerUID, c.JumpGID, 0037, maxKeyFile)
+	raw, err := readPrivateFile(r, "keys.json", c.WorkerUID, c.JumpGID, 0o037, maxKeyFile)
 	if os.IsNotExist(err) {
 		return keySnapshot{Version: keyFormat, Keys: map[string]string{}}, nil
 	}
@@ -183,6 +191,7 @@ func loadSnapshot(r *os.Root, c installation) (keySnapshot, error) {
 	}
 	return v, validateSnapshot(v, c.ControlKeys)
 }
+
 func updateKeys(r *os.Root, c installation, change func(*keySnapshot) error) (keySnapshot, error) {
 	if os.Geteuid() != c.WorkerUID {
 		return keySnapshot{}, fmt.Errorf("公钥管理必须以 alpha-worker 运行")
@@ -221,14 +230,14 @@ func updateKeys(r *os.Root, c installation, change func(*keySnapshot) error) (ke
 		return v, fmt.Errorf("公钥清单已满")
 	}
 	name := ".keys-" + platform.RandomHex(16)
-	f, err := k.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := k.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return v, err
 	}
 	defer k.Remove(name)
 	_, err = f.Write(raw)
 	if err == nil {
-		err = f.Chmod(0640)
+		err = f.Chmod(0o640)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -250,6 +259,7 @@ func updateKeys(r *os.Root, c installation, change func(*keySnapshot) error) (ke
 	defer dir.Close()
 	return v, dir.Sync()
 }
+
 func (s keyStore) authorizedKeys(name, uid string, out io.Writer) error {
 	r, c, err := s.open()
 	if err != nil {

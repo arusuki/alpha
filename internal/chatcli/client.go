@@ -14,9 +14,11 @@ import (
 	"time"
 )
 
-var usernamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
-var sessionPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
-var tokenPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var (
+	usernamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
+	sessionPattern  = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	tokenPattern    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
 
 type client struct {
 	server, token string
@@ -42,7 +44,8 @@ func serverURL(raw string) (string, error) {
 func newClient(server string) *client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil // Credentials must not inherit an ambient HTTP proxy.
-	return &client{server: server, http: &http.Client{Transport: transport, Timeout: 16 * time.Minute,
+	return &client{server: server, http: &http.Client{
+		Transport: transport, Timeout: 16 * time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }

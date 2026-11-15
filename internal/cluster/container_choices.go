@@ -57,6 +57,7 @@ func (h *Control) containerCandidates(ctx context.Context, node Node, username s
 	}
 	return result.Containers, nil
 }
+
 func (h *Control) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
 	nodes, err := h.nodes("worker")
 	if err != nil {
@@ -97,6 +98,7 @@ func (h *Control) registrationOptions(ctx context.Context, username string, perm
 	wg.Wait()
 	return map[string]any{"nodes": out}, nil
 }
+
 func (h *Control) checkAdoption(ctx context.Context, node Node, username, memberID, target string) (string, error) {
 	candidates, err := h.containerCandidates(ctx, node, username)
 	if err != nil {

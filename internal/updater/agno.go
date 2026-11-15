@@ -38,13 +38,13 @@ func buildAgnoImage(ctx context.Context, endpoint, stage, ref string, run docker
 			return err
 		}
 		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, raw, 0600); err != nil {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
 			return err
 		}
-		if err := os.Chmod(path, 0644); err != nil {
+		if err := os.Chmod(path, 0o644); err != nil {
 			return err
 		}
 	}

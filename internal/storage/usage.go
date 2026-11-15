@@ -52,6 +52,7 @@ func ownerName(c Container) string {
 	}
 	return strings.TrimSpace(c.Owner)
 }
+
 func (u *usageIndex) resolve(path string) *Node {
 	n := u.Nodes[path]
 	seen := stringSet{}
@@ -354,6 +355,7 @@ func buildUsage(s *Snapshot) *usageIndex {
 	}
 	return u
 }
+
 func (u *usageIndex) rankedContainers() []*ContainerUsage {
 	rows := []*ContainerUsage{}
 	for _, r := range u.Containers {
@@ -367,6 +369,7 @@ func (u *usageIndex) rankedContainers() []*ContainerUsage {
 	})
 	return rows
 }
+
 func (u *usageIndex) rankedOwners() []*OwnerUsage {
 	rows := []*OwnerUsage{}
 	for _, r := range u.Owners {

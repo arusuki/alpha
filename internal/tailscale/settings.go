@@ -16,10 +16,15 @@ import (
 //go:embed schema.sql
 var schema string
 
-func Initialize(tx *sql.Tx) error { _, err := tx.Exec(schema); return err }
+func Initialize(tx *sql.Tx) error {
+	_, err := tx.Exec(schema)
+	return err
+}
 
-const tokenKeyFile = "tailscale-api-token.key"
-const tokenAAD = "project-alpha/tailscale-settings/api-token/v1"
+const (
+	tokenKeyFile = "tailscale-api-token.key"
+	tokenAAD     = "project-alpha/tailscale-settings/api-token/v1"
+)
 
 type Settings struct {
 	Revision    int64  `json:"revision"`
@@ -43,8 +48,10 @@ func (h *Handler) decrypt(ciphertext string) (string, error) {
 	return token, nil
 }
 
-var tailnetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.@_-]{0,252}$`)
-var tokenPattern = regexp.MustCompile(`^tskey-api-[A-Za-z0-9_-]+$`)
+var (
+	tailnetPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.@_-]{0,252}$`)
+	tokenPattern   = regexp.MustCompile(`^tskey-api-[A-Za-z0-9_-]+$`)
+)
 
 func (h *Handler) saveSettings(fields map[string]json.RawMessage, actor string) (Settings, error) {
 	var req struct {

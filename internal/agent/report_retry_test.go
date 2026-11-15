@@ -10,9 +10,10 @@ import (
 	"testing"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	web "project-alpha/dist"
 )
 
 func TestRetryOnlyLatestFailedGroupRequest(t *testing.T) {

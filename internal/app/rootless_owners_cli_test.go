@@ -23,7 +23,7 @@ func TestRootlessOwnersCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nshift 2\ncase \"$1\" in\ninfo) printf '%s\\n' '[\"name=rootless\"]';;\nps) printf '%s\\n' '" + a + "' '" + b + "';;\n*) exit 1;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))

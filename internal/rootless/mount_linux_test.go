@@ -21,14 +21,14 @@ import (
 func TestConfinedContainerPaths(t *testing.T) {
 	root := t.TempDir()
 	for _, dir := range []string{"var", "run"} {
-		if err := os.Mkdir(root+"/"+dir, 0755); err != nil {
+		if err := os.Mkdir(root+"/"+dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.Symlink("/run", root+"/var/run"); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, root+"/run/docker.sock", "", 0600)
+	writeTestFile(t, root+"/run/docker.sock", "", 0o600)
 	fd, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,10 @@ func TestConfinedContainerPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := false
-	err = ensureParent(fd, "/forbidden/path/socket", func(int) error { called = true; return errors.New("shared mount") })
+	err = ensureParent(fd, "/forbidden/path/socket", func(int) error {
+		called = true
+		return errors.New("shared mount")
+	})
 	if err == nil || !called {
 		t.Fatal("creation guard not called")
 	}
@@ -73,6 +76,7 @@ func TestConfinedContainerPaths(t *testing.T) {
 		t.Fatal("created on rejected mount")
 	}
 }
+
 func TestMountPropagationGuard(t *testing.T) {
 	for _, tt := range []struct {
 		text string
@@ -106,6 +110,7 @@ func TestMountHelperProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
 func mountTarget() error {
 	runtime.LockOSThread()
 	if err := unix.Unshare(unix.CLONE_FS); err != nil {
@@ -138,7 +143,10 @@ func mountTarget() error {
 	var b [1]byte
 	for {
 		if _, err := io.ReadFull(os.Stdin, b[:]); err != nil {
-			return nil
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
 		}
 		if b[0] != 'P' {
 			return errors.New("invalid probe")
@@ -169,6 +177,7 @@ func mountTarget() error {
 		}
 	}
 }
+
 func TestRealSocketMounts(t *testing.T) {
 	if os.Getenv("ROOTLESS_MOUNT_INTEGRATION") != "1" {
 		t.Skip("run explicitly inside unshare; see docs/rootless-docker.md")
@@ -191,7 +200,7 @@ func TestRealSocketMounts(t *testing.T) {
 			}
 			root := dir + "/rootfs"
 			for _, sub := range []string{"run", "var"} {
-				if err := os.MkdirAll(root+"/"+sub, 0755); err != nil {
+				if err := os.MkdirAll(root+"/"+sub, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -207,7 +216,7 @@ func TestRealSocketMounts(t *testing.T) {
 				defer original.Close()
 			}
 			if kind == "nonempty" {
-				writeTestFile(t, root+"/run/docker.sock", "preserve", 0600)
+				writeTestFile(t, root+"/run/docker.sock", "preserve", 0o600)
 			}
 			target := exec.Command(os.Args[0], "-test.run=^TestMountHelperProcess$")
 			target.Env = append(os.Environ(), "ROOTLESS_TEST_HELPER=target", "ROOTLESS_TEST_ROOT="+root)
@@ -228,7 +237,11 @@ func TestRealSocketMounts(t *testing.T) {
 			if err = target.Start(); err != nil {
 				t.Fatal(err)
 			}
-			defer func() { input.Close(); target.Process.Kill(); target.Wait() }()
+			defer func() {
+				input.Close()
+				target.Process.Kill()
+				target.Wait()
+			}()
 			// Pipe deadlines make failures bounded even if the helper cannot become ready.
 			output.(*os.File).SetReadDeadline(time.Now().Add(10 * time.Second))
 			var ready [1]byte
@@ -433,6 +446,7 @@ func TestRealSocketMounts(t *testing.T) {
 		})
 	}
 }
+
 func socketListener(t *testing.T, path string) *net.UnixListener {
 	t.Helper()
 	if len(path) >= 108 {

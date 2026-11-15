@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"project-alpha/internal/httpapi"
 	"testing"
+
+	"project-alpha/internal/httpapi"
 )
 
 type Client struct {

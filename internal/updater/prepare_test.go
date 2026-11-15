@@ -29,7 +29,10 @@ func TestPrepareRunningServiceAndInstallOffline(t *testing.T) {
 			}
 			defer lock.Close()
 			var prepared *PreparedUpdate
-			o := options{role: "registry", directory: db.Directory, binDir: bin, prepare: func(p *PreparedUpdate) error { prepared = p; return nil }}
+			o := options{role: "registry", directory: db.Directory, binDir: bin, prepare: func(p *PreparedUpdate) error {
+				prepared = p
+				return nil
+			}}
 			if err := run(context.Background(), o, releaseServer(t, target, false), io.Discard); err != nil {
 				t.Fatal(err)
 			}

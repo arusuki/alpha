@@ -39,6 +39,7 @@ func TestHostLoopbackHelperProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
 func TestRealHostLoopback(t *testing.T) {
 	if os.Getenv("ROOTLESS_NETWORK_INTEGRATION") != "1" {
 		t.Skip("set ROOTLESS_NETWORK_INTEGRATION=1 for real rootlesskit/slirp4netns network checks")

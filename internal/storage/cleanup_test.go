@@ -13,7 +13,7 @@ import (
 func TestCleanupPreservesSocketAndContainingDirectories(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "tmp")
 	nested := filepath.Join(target, "tmux", "user")
-	if err := os.MkdirAll(nested, 0700); err != nil {
+	if err := os.MkdirAll(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	socket := filepath.Join(nested, "default")
@@ -23,11 +23,11 @@ func TestCleanupPreservesSocketAndContainingDirectories(t *testing.T) {
 	}
 	defer listener.Close()
 	for _, p := range []string{filepath.Join(target, "data"), filepath.Join(nested, "data")} {
-		if err := os.WriteFile(p, []byte("data"), 0600); err != nil {
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(target, "empty"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(target, "empty"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stats := new(cleanupStats)
@@ -47,7 +47,7 @@ func TestCleanupPreservesSocketAndContainingDirectories(t *testing.T) {
 		t.Fatal("socket no longer connectable", err)
 	}
 	conn.Close()
-	if err := os.WriteFile(filepath.Join(nested, "new"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(nested, "new"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -57,16 +57,16 @@ func TestCleanupSkipsCharDevicesAndRemovesFIFO(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			target := filepath.Join(t.TempDir(), "cache")
 			nested := filepath.Join(target, "child")
-			if err := os.MkdirAll(nested, 0700); err != nil {
+			if err := os.MkdirAll(nested, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			p := filepath.Join(nested, "special")
 			if kind == "fifo" {
-				if err := unix.Mkfifo(p, 0600); err != nil {
+				if err := unix.Mkfifo(p, 0o600); err != nil {
 					t.Fatal(err)
 				}
 			} else {
-				if err := unix.Mknod(p, unix.S_IFCHR|0600, int(unix.Mkdev(1, 3))); err != nil {
+				if err := unix.Mknod(p, unix.S_IFCHR|0o600, int(unix.Mkdev(1, 3))); err != nil {
 					if err == unix.EPERM {
 						t.Skip("requires CAP_MKNOD; covered by Docker test")
 					}
@@ -91,10 +91,10 @@ func TestCleanupSkipsCharDevicesAndRemovesFIFO(t *testing.T) {
 
 func TestCleanupPreservesDirectoryIdentityPermissionsAndOpenFD(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "tmp")
-	if err := os.Mkdir(target, 0700); err != nil {
+	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(target, os.ModeSticky|0777); err != nil {
+	if err := os.Chmod(target, os.ModeSticky|0o777); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(target)
@@ -106,10 +106,10 @@ func TestCleanupPreservesDirectoryIdentityPermissionsAndOpenFD(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer fd.Close()
-	if err := os.Mkdir(filepath.Join(target, "child"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(target, "child"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target, "child", "data"), []byte("data"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(target, "child", "data"), []byte("data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -124,7 +124,7 @@ func TestCleanupPreservesDirectoryIdentityPermissionsAndOpenFD(t *testing.T) {
 	if !os.SameFile(before, after) || before.Mode() != after.Mode() {
 		t.Fatalf("directory identity or permissions changed: %v -> %v", before, after)
 	}
-	child, err := unix.Openat(int(fd.Fd()), "new-file", unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0600)
+	child, err := unix.Openat(int(fd.Fd()), "new-file", unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal("preexisting directory descriptor cannot create files", err)
 	}
@@ -139,11 +139,11 @@ func TestCleanupDeletionDoesNotFollowLinks(t *testing.T) {
 	outside := filepath.Join(root, "outside")
 	target := filepath.Join(root, "target")
 	for _, p := range []string{outside, target} {
-		if err := os.Mkdir(p, 0700); err != nil {
+		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(target, "link")); err != nil {

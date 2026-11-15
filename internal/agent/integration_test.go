@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/storage"
 	"project-alpha/internal/testutil"
+
+	web "project-alpha/dist"
 )
 
 type testModules struct{ storage, agent platform.Module }
@@ -50,12 +51,14 @@ func (r *testRecords) StartOverview(actor string) (object, error) {
 	}
 	return r.Manager.Start(actor, "agent-full")
 }
+
 func mustWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && (os.Args[1] == "worker" || os.Args[1] == "scan-helper") {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -124,11 +127,16 @@ func newTestPlatform(t *testing.T) *testPlatform {
 	modules := testModules{handler, NewHandler(am.db, am)}
 	p := &testPlatform{t: t, db: db, m: m, agent: am, records: records, s: platform.NewServer(db, modules, web.Assets, nil, false), api: handler, storage: filepath.Join(root, "storage")}
 	p.Client = &testutil.Client{T: t, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { p.s.ServeHTTP(w, r) })}
-	os.Mkdir(p.storage, 0700)
+	os.Mkdir(p.storage, 0o700)
 	mustWrite(t, filepath.Join(p.storage, "model.bin"), make([]byte, 8192))
-	t.Cleanup(func() { am.Close(); m.Close(); db.SQL.Close() })
+	t.Cleanup(func() {
+		am.Close()
+		m.Close()
+		db.SQL.Close()
+	})
 	return p
 }
+
 func (p *testPlatform) configure() storage.Config {
 	p.t.Helper()
 	var c storage.Config
@@ -144,6 +152,7 @@ func (p *testPlatform) configure() storage.Config {
 	p.Expect(200, "PUT", "/api/settings", object{"revision": 1, "value": c}, nil)
 	return c
 }
+
 func waitJob(t *testing.T, db *testRecords, id string) object {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)

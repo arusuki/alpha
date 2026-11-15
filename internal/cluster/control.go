@@ -20,12 +20,13 @@ import (
 	"project-alpha/internal/assistant"
 	"project-alpha/internal/bastion"
 	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 	"project-alpha/internal/updates"
+
+	link "project-alpha/internal/interconnect"
 )
 
 type Control struct {
@@ -74,8 +75,10 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	transport := &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 50 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 8}
+	transport := &http.Transport{
+		DialContext:         (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 3 * time.Second, ResponseHeaderTimeout: 50 * time.Second, IdleConnTimeout: 60 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 8,
+	}
 	identity, err := db.CheckMode("control")
 	if err != nil {
 		transport.CloseIdleConnections()
@@ -88,8 +91,10 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, agents: map[string]*agent.Handler{}, gates: map[string]*sync.Mutex{}, Members: members.NewHandler(db), transport: transport, client: &http.Client{Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, agents: map[string]*agent.Handler{}, gates: map[string]*sync.Mutex{}, Members: members.NewHandler(db), transport: transport, client: &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 	h.Assistant = assistant.New(db, h.assistantTool)
 	if err := h.initProvision(); err != nil {
 		transport.CloseIdleConnections()
@@ -129,6 +134,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 	h.initScheduledAnalysis()
 	return h, nil
 }
+
 func (h *Control) Close() {
 	if h.linkCancel != nil {
 		h.linkCancel()
@@ -183,6 +189,7 @@ func authenticate(r *http.Request, n Node, user platform.User) {
 	raw, _ := json.Marshal(user)
 	r.Header.Set("X-Alpha-User", string(raw))
 }
+
 func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -201,6 +208,7 @@ func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
 	}
 	return info, err
 }
+
 func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	if status, v, e := h.memberAssistant(w, r); status != 0 || e != nil {
 		return status, v, e
@@ -557,7 +565,8 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 		transport.ResponseHeaderTimeout = 5*time.Minute + 10*time.Second
 		defer transport.CloseIdleConnections()
 	}
-	proxy := httputil.ReverseProxy{Transport: transport, FlushInterval: -1,
+	proxy := httputil.ReverseProxy{
+		Transport: transport, FlushInterval: -1,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme = target.Scheme
 			p.Out.URL.Host = target.Host

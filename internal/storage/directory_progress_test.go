@@ -13,7 +13,7 @@ func directoryProgressFixture(t *testing.T) (*Snapshot, Config, string) {
 	t.Helper()
 	root := t.TempDir()
 	folded := filepath.Join(root, "folded")
-	if err := os.Mkdir(folded, 0700); err != nil {
+	if err := os.Mkdir(folded, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 512; i++ {

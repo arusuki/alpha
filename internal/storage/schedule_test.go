@@ -53,8 +53,11 @@ func TestCalendarSchedule(t *testing.T) {
 
 func TestScheduleValidation(t *testing.T) {
 	for name, edit := range map[string]func(*Config){
-		"mode":                func(c *Config) { c.ScheduleMode = "invalid" },
-		"interval":            func(c *Config) { c.ScheduleMode = "interval"; c.IntervalMinutes = 0 },
+		"mode": func(c *Config) { c.ScheduleMode = "invalid" },
+		"interval": func(c *Config) {
+			c.ScheduleMode = "interval"
+			c.IntervalMinutes = 0
+		},
 		"timezone":            func(c *Config) { c.ScheduleTimezone = "Mars/Base" },
 		"local timezone":      func(c *Config) { c.ScheduleTimezone = "Local" },
 		"missing time":        func(c *Config) { c.ScheduleMode = "calendar" },
@@ -151,7 +154,6 @@ func TestRetentionPrunesWholeRecordsAndDefersActiveChildren(t *testing.T) {
 		if err := p.m.pruneLocked(1); err != nil {
 			t.Fatal(err)
 		}
-
 	}()
 	for _, id := range []string{old, child} {
 		if _, err := p.db.job(id); err == nil {

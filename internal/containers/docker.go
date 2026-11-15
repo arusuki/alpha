@@ -47,20 +47,25 @@ func runServiceDocker(ctx context.Context, endpoint string, args []string, input
 	return string(out), nil
 }
 
-var fullID = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+var (
+	fullID    = regexp.MustCompile(`^[a-f0-9]{64}$`)
+	validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+)
 
 type mount struct {
 	Type, Source, Destination string
 	RW                        bool
 }
-type binding struct{ HostIP, HostPort string }
-type device struct {
-	Driver       string
-	Count        int
-	DeviceIDs    []string
-	Capabilities [][]string
-}
+type (
+	binding struct{ HostIP, HostPort string }
+	device  struct {
+		Driver       string
+		Count        int
+		DeviceIDs    []string
+		Capabilities [][]string
+	}
+)
+
 type inspection struct {
 	ID     string `json:"Id"`
 	Name   string
@@ -101,6 +106,7 @@ func (h *Handler) daemon(ctx context.Context, endpoint string) (string, error) {
 	}
 	return info.ID, nil
 }
+
 func (h *Handler) inspect(ctx context.Context, endpoint, ref string) (inspection, error) {
 	var c inspection
 	if !validName.MatchString(ref) && !fullID.MatchString(ref) {
@@ -112,6 +118,7 @@ func (h *Handler) inspect(ctx context.Context, endpoint, ref string) (inspection
 	}
 	return parseInspection(out, ref)
 }
+
 func parseInspection(out, ref string) (inspection, error) {
 	var c inspection
 	var err error
@@ -133,6 +140,7 @@ func parseInspection(out, ref string) (inspection, error) {
 	}
 	return c, nil
 }
+
 func fingerprint(c inspection) string {
 	// Hash immutable config (including old embedded passwords) without storing or
 	// returning it. Runtime state, network addresses and log paths are excluded.

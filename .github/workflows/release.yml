@@ -50,6 +50,8 @@ jobs:
         run: |
           python3 scripts/test_upgrade_history.py
           go generate ./internal/platform
+      - name: Go formatting and lint
+        run: make lint
       - name: Agno runtime dependencies and tests
         run: |
           python3 -m venv .agno-venv

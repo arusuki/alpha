@@ -19,10 +19,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const runtimeDirectory = "/run/rootless-docker"
-const stateDirectory = "/var/lib/rootless-docker"
-const supervisorDirectory = "/usr/local/libexec/rootless-docker"
-const supervisorPath = supervisorDirectory + "/supervisor"
+const (
+	runtimeDirectory    = "/run/rootless-docker"
+	stateDirectory      = "/var/lib/rootless-docker"
+	supervisorDirectory = "/usr/local/libexec/rootless-docker"
+	supervisorPath      = supervisorDirectory + "/supervisor"
+)
 
 // Enter the host filesystem and network on one disposable OS thread, then exec
 // a fresh Go runtime. Keep the container cgroup: only the user service belongs
@@ -121,7 +123,10 @@ func superviseProcess(ctx context.Context, lease io.Reader, cmd *exec.Cmd, grace
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	lost := make(chan struct{})
-	go func() { _, _ = io.Copy(io.Discard, lease); close(lost) }()
+	go func() {
+		_, _ = io.Copy(io.Discard, lease)
+		close(lost)
+	}()
 	select {
 	case err := <-done:
 		return err
@@ -162,7 +167,7 @@ func startLeaseServer(path string, uid uint32) (*leaseServer, error) {
 		return nil, err
 	}
 	if err = os.Chown(path, int(uid), -1); err == nil {
-		err = os.Chmod(path, 0600)
+		err = os.Chmod(path, 0o600)
 	}
 	if err != nil {
 		l.Close()
@@ -203,6 +208,7 @@ func startLeaseServer(path string, uid uint32) (*leaseServer, error) {
 	}()
 	return s, nil
 }
+
 func (s *leaseServer) Close() {
 	s.listener.Close()
 	s.mu.Lock()
@@ -230,12 +236,13 @@ func rootDirectory(path string, mode os.FileMode) error {
 		if err != nil {
 			return err
 		}
-		if !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		if !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("管理目录及祖先必须属于 root 且不能由组/其他用户写入：%s", current)
 		}
 	}
 	return os.Chmod(path, mode)
 }
+
 func removeStaleSocket(path string) error {
 	st, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -257,8 +264,9 @@ func removeStaleSocket(path string) error {
 	}
 	return os.Remove(path)
 }
+
 func installSupervisor() error {
-	if err := rootDirectory(supervisorDirectory, 0755); err != nil {
+	if err := rootDirectory(supervisorDirectory, 0o755); err != nil {
 		return err
 	}
 	source, err := os.Open("/proc/self/exe")
@@ -272,7 +280,7 @@ func installSupervisor() error {
 	}
 	defer os.Remove(f.Name())
 	if _, err = io.Copy(f, source); err == nil {
-		err = f.Chmod(0755)
+		err = f.Chmod(0o755)
 	}
 	if err == nil {
 		err = f.Sync()

@@ -12,10 +12,12 @@ import (
 	"unicode"
 )
 
-const accountName = "docker-rootless"
-const serviceName = "docker-rootless.service"
-const managed = "# Managed by rootless-docker\n"
-const systemPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+const (
+	accountName = "docker-rootless"
+	serviceName = "docker-rootless.service"
+	managed     = "# Managed by rootless-docker\n"
+	systemPath  = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
 
 var proxyKeys = []string{"http-proxy", "https-proxy", "no-proxy"}
 
@@ -239,6 +241,7 @@ func validateProxyURL(value string) error {
 	}
 	return nil
 }
+
 func validateNoProxy(value string) error {
 	for _, c := range value {
 		if c < 32 || c == 127 {
@@ -247,12 +250,14 @@ func validateNoProxy(value string) error {
 	}
 	return nil
 }
+
 func validateHost(value string) error {
 	if !strings.HasPrefix(value, "unix:///") || strings.ContainsRune(value, 0) {
 		return errors.New("只支持本机 unix:///绝对路径 socket")
 	}
 	return nil
 }
+
 func validateContainerPath(value string) error {
 	if !strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") || strings.ContainsRune(value, 0) {
 		return errors.New("容器 socket 路径必须是无 .. 的绝对文件路径")
@@ -264,6 +269,7 @@ func validateContainerPath(value string) error {
 	}
 	return nil
 }
+
 func validContainerName(s string) bool {
 	for i, c := range s {
 		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {

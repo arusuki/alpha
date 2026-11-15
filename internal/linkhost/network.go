@@ -62,8 +62,10 @@ func (h *host) networks() ([]network, error) {
 	return list, err
 }
 
-const ownerLabel = "org.project-alpha.interconnect.worker"
-const idLabel = "org.project-alpha.interconnect.container"
+const (
+	ownerLabel = "org.project-alpha.interconnect.worker"
+	idLabel    = "org.project-alpha.interconnect.container"
+)
 
 func (h *host) owned(n network, e link.Endpoint) bool {
 	if id := h.state.NetworkIDs[e.Container]; id != "" && n.ID != id {
@@ -80,12 +82,14 @@ func (h *host) owned(n network, e link.Endpoint) bool {
 		n.IPAM.Config[0].Subnet == e.Subnet().String() &&
 		n.IPAM.Config[0].Gateway == e.Subnet().Addr().Next().String()
 }
+
 func routePrefix(s string) (netip.Prefix, error) {
 	if a, e := netip.ParseAddr(s); e == nil {
 		return netip.PrefixFrom(a, 32), nil
 	}
 	return netip.ParsePrefix(s)
 }
+
 func (h *host) conflicts(pool netip.Prefix) error {
 	nets, err := h.networks()
 	if err != nil {
@@ -194,6 +198,7 @@ func (h *host) runningNamespace(id string) (*os.File, inspect, error) {
 	}
 	return ns, c, nil
 }
+
 func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 	nets, err := h.networks()
 	if err != nil {
@@ -238,6 +243,7 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 				}
 			}
 			_, err = h.docker("network", "rm", n.ID)
+			return n, err
 		}
 		if !remove && h.state.NetworkIDs[e.Container] == "" {
 			if h.state.NetworkIDs == nil {
@@ -268,6 +274,7 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 	h.state.NetworkIDs[e.Container] = n.ID
 	return n, h.save()
 }
+
 func gatewayPriority(c inspect, e link.Endpoint) (int, error) {
 	original, ok := c.NetworkSettings.Networks["bridge"]
 	if !ok || original.IPAddress == "" {
@@ -284,12 +291,16 @@ func gatewayPriority(c inspect, e link.Endpoint) (int, error) {
 	}
 	return lowest - 1, nil
 }
+
 func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, error) {
 	ns, c, err := h.runningNamespace(e.Container)
 	if err != nil || ns == nil {
 		return nil, "", err
 	}
-	fail := func(err error) (*os.File, string, error) { ns.Close(); return nil, "", err }
+	fail := func(err error) (*os.File, string, error) {
+		ns.Close()
+		return nil, "", err
+	}
 	priority, err := gatewayPriority(c, e)
 	if err != nil {
 		return fail(err)
@@ -352,6 +363,7 @@ func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, err
 	}
 	return ns, dev, nil
 }
+
 func (h *host) namespaceConflicts(ns *os.File, e link.Endpoint, pool netip.Prefix, dev string) error {
 	rs, err := h.routes(ns, "table", "all")
 	if err != nil {
@@ -372,6 +384,7 @@ func (h *host) namespaceConflicts(ns *os.File, e link.Endpoint, pool netip.Prefi
 	}
 	return nil
 }
+
 func (h *host) direct(nic string, peer netip.Addr) error {
 	s, err := h.run(nil, "", "ip", "-j", "-4", "route", "get", peer.String())
 	if err != nil {
@@ -383,6 +396,7 @@ func (h *host) direct(nic string, peer netip.Addr) error {
 	}
 	return nil
 }
+
 func (h *host) sourceMACs(c link.Config, nic string) (map[link.Ref]string, error) {
 	result := map[link.Ref]string{}
 	peers := map[netip.Addr]string{}
@@ -427,6 +441,7 @@ func (h *host) sourceMACs(c link.Config, nic string) (map[link.Ref]string, error
 	}
 	return result, nil
 }
+
 func (h *host) route(ns *os.File, r ownedRoute, remove bool) error {
 	rows, err := h.routes(ns, "exact", r.Dest+"/32")
 	if err != nil {
@@ -671,6 +686,7 @@ func liveConfig(c link.Config, running func(link.Endpoint) bool) link.Config {
 	}
 	return live
 }
+
 func (h *host) probe(p link.Probe, c link.Config) error {
 	if c.Revision != h.state.Revision || p.Port == 0 || p.From.Node != h.install.Worker {
 		return fmt.Errorf("请先应用当前配置，再指定 TCP 目的端口诊断")

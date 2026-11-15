@@ -19,27 +19,33 @@ import (
 	"syscall"
 
 	"project-alpha/internal/containers"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
-const stateDir = "/var/lib/project-alpha-interconnect"
-const ledgerFormat = 1
+const (
+	stateDir     = "/var/lib/project-alpha-interconnect"
+	ledgerFormat = 1
+)
 
-type installation struct{ Worker, Daemon, Directory, User, Socket, Digest, PreviousDigest string }
-type ownedRoute struct{ Container, Dest, Gateway, Dev, Source string }
-type ledger struct {
-	Format       int
-	FirewallHash string
-	Sources      map[string]string
-	Guarded      bool
-	NetworkIDs   map[string]string
-	Pending      link.Config
-	Endpoints    []link.Endpoint
-	Routes       []ownedRoute
-	Revision     int64
-	Config       link.Config
-}
+type (
+	installation struct{ Worker, Daemon, Directory, User, Socket, Digest, PreviousDigest string }
+	ownedRoute   struct{ Container, Dest, Gateway, Dev, Source string }
+	ledger       struct {
+		Format       int
+		FirewallHash string
+		Sources      map[string]string
+		Guarded      bool
+		NetworkIDs   map[string]string
+		Pending      link.Config
+		Endpoints    []link.Endpoint
+		Routes       []ownedRoute
+		Revision     int64
+		Config       link.Config
+	}
+)
+
 type host struct {
 	ctx     context.Context
 	install installation
@@ -76,13 +82,15 @@ func atomicFile(path string, b []byte, mode os.FileMode) error {
 	defer d.Close()
 	return d.Sync()
 }
+
 func (h *host) save() error {
 	b, err := json.Marshal(h.state)
 	if err != nil {
 		return err
 	}
-	return atomicFile(stateDir+"/ledger.json", b, 0600)
+	return atomicFile(stateDir+"/ledger.json", b, 0o600)
 }
+
 func read(path string, v any) error {
 	b, e := os.ReadFile(path)
 	if e != nil {
@@ -90,6 +98,7 @@ func read(path string, v any) error {
 	}
 	return json.Unmarshal(b, v)
 }
+
 func load(ctx context.Context) (*host, *os.File, error) {
 	h := &host{ctx: ctx}
 	if os.Geteuid() != 0 {
@@ -114,6 +123,7 @@ func load(ctx context.Context) (*host, *os.File, error) {
 	}
 	return h, lock, nil
 }
+
 func (h *host) run(ns *os.File, input, tool string, args ...string) (string, error) {
 	// Use only host binaries, a clean environment and the pinned network namespace.
 	path := ""
@@ -145,9 +155,11 @@ func (h *host) run(ns *os.File, input, tool string, args ...string) (string, err
 	}
 	return string(b), nil
 }
+
 func (h *host) docker(args ...string) (string, error) {
 	return h.run(nil, "", "docker", append([]string{"--host", "unix://" + h.install.Socket}, args...)...)
 }
+
 func (h *host) info() (string, error) {
 	path, err := trustedSocket("unix://" + h.install.Socket)
 	if err != nil {
@@ -185,6 +197,7 @@ func (h *host) info() (string, error) {
 
 	return v.ID, nil
 }
+
 func (h *host) nic(addr netip.Addr) (string, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -391,7 +404,7 @@ func (h *host) guard(keep *firewallPolicy) error {
 }
 
 func lockState() (*os.File, error) {
-	f, err := os.OpenFile(stateDir+"/lock", os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(stateDir+"/lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -411,6 +424,7 @@ func configuredSocket(db *platform.Database) (string, error) {
 	}
 	return trustedSocket(endpoint)
 }
+
 func trustedSocket(endpoint string) (string, error) {
 	path, ok := strings.CutPrefix(endpoint, "unix://")
 	if !ok || !filepath.IsAbs(path) || filepath.Clean(path) != path {
@@ -432,7 +446,7 @@ func trustedSocket(endpoint string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0022 != 0 {
+		if st.Sys().(*syscall.Stat_t).Uid != 0 || st.Mode().Perm()&0o022 != 0 {
 			return "", fmt.Errorf("Docker 套接字目录必须由 root 管理: %s", parent)
 		}
 		if parent == "/" {

@@ -10,7 +10,7 @@ import (
 func TestApparentSizeExcludesDirectoryMetadata(t *testing.T) {
 	root := t.TempDir()
 	nested := filepath.Join(root, "nested")
-	if err := os.Mkdir(nested, 0700); err != nil {
+	if err := os.Mkdir(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
 

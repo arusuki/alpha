@@ -21,8 +21,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const servicesPath = "/api/containers/services"
-const rootlessService = "rootless-docker"
+const (
+	servicesPath    = "/api/containers/services"
+	rootlessService = "rootless-docker"
+)
 
 type DRAMConfig struct {
 	Backend    string  `json:"backend"`
@@ -60,9 +62,11 @@ func (c ServiceConfig) mountService() string {
 	}
 	return rootlessService
 }
+
 func serviceName(name string) bool {
 	return name == "tetragon" || name == "dram-bw" || name == rootlessService
 }
+
 func (c ServiceConfig) validate(name string) error {
 	if name == "dram-bw" {
 		if c.DRAM == nil || !slices.Contains([]string{"auto", "amd-rome", "mock"}, c.DRAM.Backend) {
@@ -111,6 +115,7 @@ func (c ServiceConfig) validate(name string) error {
 	}
 	return nil
 }
+
 func (h *Handler) serviceConfig(name string) (ServiceConfig, error) {
 	c := serviceConfigDefault(name)
 	var raw string
@@ -129,6 +134,7 @@ func (h *Handler) serviceConfig(name string) (ServiceConfig, error) {
 	}
 	return c, c.validate(name)
 }
+
 func (h *Handler) saveServiceConfig(name string, c ServiceConfig, actor string) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -213,6 +219,7 @@ func callServiceControl(ctx context.Context, c ServiceConfig, args []string) (st
 	}
 	return result.Output, nil
 }
+
 func (h *Handler) waitServiceSocket(ctx context.Context, c ServiceConfig) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -241,7 +248,7 @@ func (h *Handler) applyDRAMConfig(ctx context.Context, endpoint string, service 
 	payload := fmt.Sprintf("%s %d %s\n", c.DRAM.Backend, c.DRAM.IntervalUS, strconv.FormatFloat(c.DRAM.PeakGBPS, 'g', -1, 64))
 	var archive bytes.Buffer
 	writer := tar.NewWriter(&archive)
-	if err := writer.WriteHeader(&tar.Header{Name: "service-settings", Mode: 0644, Size: int64(len(payload))}); err != nil {
+	if err := writer.WriteHeader(&tar.Header{Name: "service-settings", Mode: 0o644, Size: int64(len(payload))}); err != nil {
 		return err
 	}
 	if _, err := io.WriteString(writer, payload); err != nil {

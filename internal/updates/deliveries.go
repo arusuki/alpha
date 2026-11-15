@@ -46,12 +46,14 @@ func (m *Manager) loadDeliveries() error {
 	m.deliveries = saved
 	return nil
 }
+
 func releaseChannel(r Release) string {
 	if r.Prerelease {
 		return "prerelease"
 	}
 	return "stable"
 }
+
 func (m *Manager) commitDeliveries(s deliveryJournal) error {
 	if err := updater.WriteJSON(filepath.Join(m.directory, "update-deliveries.json"), s); err != nil {
 		return err
@@ -93,6 +95,7 @@ func (m *Manager) QueueDeliveries(r Release, ids []string) error {
 	}
 	return m.commitDeliveries(s)
 }
+
 func (m *Manager) PendingForNode(id string) []Release {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -105,6 +108,7 @@ func (m *Manager) PendingForNode(id string) []Release {
 	sort.Slice(releases, func(i, j int) bool { return releases[i].Published.Before(releases[j].Published) })
 	return releases
 }
+
 func (m *Manager) DeliveredToNode(id string, r Release) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

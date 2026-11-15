@@ -96,10 +96,10 @@ func TestExternalUpdaterServiceHandoff(t *testing.T) {
 				if os.Geteuid() == 0 {
 					t.Skip("permission denial requires an ordinary service account")
 				}
-				if err := os.Chmod(external, 0500); err != nil {
+				if err := os.Chmod(external, 0o500); err != nil {
 					t.Fatal(err)
 				}
-				defer os.Chmod(external, 0700)
+				defer os.Chmod(external, 0o700)
 			}
 			o := p.options()
 			o.bootstrap, o.servicePlan = true, path
@@ -216,7 +216,7 @@ func TestConfiguredUpdaterDestinationsAndRollback(t *testing.T) {
 				if err := os.Remove(command); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Mkdir(command, 0700); err != nil {
+				if err := os.Mkdir(command, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -49,7 +49,12 @@ func NewControl(db *platform.Database, local *Manager, targets func() ([]Target,
 	}()
 	return c
 }
-func (c *Control) Close() { c.cancel(); <-c.done }
+
+func (c *Control) Close() {
+	c.cancel()
+	<-c.done
+}
+
 func (c *Control) Wake(target string, force bool) {
 	c.mu.Lock()
 	if force {
@@ -61,6 +66,7 @@ func (c *Control) Wake(target string, force bool) {
 	default:
 	}
 }
+
 func sourceVersion(s Settings, t Target) string {
 	version := fmt.Sprintf("%s:%d", t.ID, s.Revision)
 	if s.Inherited {

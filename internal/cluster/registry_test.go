@@ -15,7 +15,6 @@ import (
 
 	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
-
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
@@ -31,6 +30,7 @@ func (n registryNetwork) Devices(context.Context) ([]tailscale.Device, error) { 
 func (n registryNetwork) Invites(context.Context, string) ([]tailscale.Invite, error) {
 	return []tailscale.Invite{}, nil
 }
+
 func (n registryNetwork) CreateInvite(ctx context.Context, _ string) (tailscale.Invite, error) {
 	select {
 	case <-ctx.Done():
@@ -66,6 +66,7 @@ func registryFixture(t *testing.T, f *fixture) (*registry.Server, *httptest.Serv
 	jar, _ := cookiejar.New(nil)
 	return h, s, &http.Client{Jar: jar, Timeout: 5 * time.Second}
 }
+
 func registryHTTP(t *testing.T, client *http.Client, method, address, origin, csrf string, body any) (int, []byte) {
 	t.Helper()
 	var raw []byte
@@ -89,6 +90,7 @@ func registryHTTP(t *testing.T, client *http.Client, method, address, origin, cs
 	}
 	return resp.StatusCode, raw
 }
+
 func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 	f := setup(t)
 	release := make(chan struct{})

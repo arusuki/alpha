@@ -30,7 +30,7 @@ func (d *Database) CheckMode(mode string) (string, error) {
 
 // LockService prevents two services from recovering or scheduling the same work.
 func (d *Database) LockService() (*os.File, error) {
-	lock, err := os.OpenFile(filepath.Join(d.Directory, "service.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(filepath.Join(d.Directory, "service.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}

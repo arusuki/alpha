@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
-const testLabel = "io.rootless-docker.cli-test"
-const testHost = "unix:///var/run/docker.sock"
+const (
+	testLabel = "io.rootless-docker.cli-test"
+	testHost  = "unix:///var/run/docker.sock"
+)
 
 func (m *manager) testLookup(name string) (string, error) {
 	r, err := m.testDocker("container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}")
@@ -34,6 +36,7 @@ func (m *manager) testLookup(name string) (string, error) {
 	}
 	return "", nil
 }
+
 func (d *daemon) testUp(name string) (string, error) {
 	m, u := d.manager, d.user
 	r, err := m.docker(u, "", "info", "--format", "{{.ID}}")
@@ -88,6 +91,7 @@ func (d *daemon) testUp(name string) (string, error) {
 	fmt.Fprint(m.out, r.Out)
 	return cid, nil
 }
+
 func (d *daemon) testContainer(args []string) error {
 	m := d.manager
 	name := "rootless-cli-test"

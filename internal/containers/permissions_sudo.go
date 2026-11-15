@@ -70,7 +70,10 @@ func runSudoPermissions(ctx context.Context, password []byte, request permission
 	prompt := sudoutil.NewInput(input, password, permissionPrompt)
 	defer prompt.Clear()
 	cmd.Stderr = prompt
-	cmd.Cancel = func() error { _ = input.Close(); return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.Cancel = func() error {
+		_ = input.Close()
+		return cmd.Process.Signal(syscall.SIGTERM)
+	}
 	cmd.WaitDelay = time.Second
 	if err := cmd.Start(); err != nil {
 		return httpapi.NewError(503, "无法启动 sudo，请检查节点安装及服务配置")
@@ -140,7 +143,10 @@ func ServePermissionsHelper(parent context.Context, input io.Reader, output io.W
 	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF || !validPermissionRepair(req, os.Getenv("SUDO_UID")) {
 		return encoder.Encode(permissionEvent{Type: "result", Code: "invalid"})
 	}
-	go func() { _, _ = io.Copy(io.Discard, reader); cancel() }()
+	go func() {
+		_, _ = io.Copy(io.Discard, reader)
+		cancel()
+	}()
 	code := applyPermissionRepair(ctx, req, exec.CommandContext)
 	return encoder.Encode(permissionEvent{Type: "result", Code: code})
 }

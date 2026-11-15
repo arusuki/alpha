@@ -51,7 +51,7 @@ func prepareConfiguredUpdater(command, binDir, role string) (*configuredUpdater,
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return nil, fmt.Errorf("expected a regular executable: %s", path)
 	}
 	parent, err := os.Stat(filepath.Dir(path))
@@ -92,7 +92,7 @@ func (p *configuredUpdater) lock(binDir string) (func(), error) {
 	if filepath.Dir(p.Path) == dir {
 		return func() {}, nil // Already held by the binary installer.
 	}
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(p.Path), ".alpha-updater.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	f, err := os.OpenFile(filepath.Join(filepath.Dir(p.Path), ".alpha-updater.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func (p *configuredUpdater) apply(binDir string, out io.Writer) (func() error, e
 	if err := syncDirectory(filepath.Dir(p.Path)); err != nil {
 		return nil, err
 	}
-	journal, err := os.OpenFile(filepath.Join(binDir, ".alpha-update-pending"), os.O_APPEND|os.O_WRONLY, 0600)
+	journal, err := os.OpenFile(filepath.Join(binDir, ".alpha-update-pending"), os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}

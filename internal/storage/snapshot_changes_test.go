@@ -96,7 +96,7 @@ func TestSnapshotChangesWorkerExpansionAndSkippedRevisions(t *testing.T) {
 	other := filepath.Join(p.storage, "other")
 	unrelated := filepath.Join(p.storage, "untouched")
 	for _, dir := range []string{deeper, other, filepath.Join(unrelated, "hidden")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(dir, "data.bin"), make([]byte, 8192))

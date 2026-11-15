@@ -14,17 +14,19 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/net/websocket"
-
 	"project-alpha/internal/buildinfo"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/updates"
+
+	"golang.org/x/net/websocket"
 )
 
-const LinkPath = "/api/registry/connect"
-const InfoPath = "/api/registry/info"
-const Protocol = 4
+const (
+	LinkPath = "/api/registry/connect"
+	InfoPath = "/api/registry/info"
+	Protocol = 4
+)
 
 // Stable transport: never couple this identifier to the business protocol.
 const protocol = "alpha-management-v1"
@@ -190,10 +192,17 @@ type peer struct {
 	once sync.Once
 }
 
-func (p *peer) close() { p.once.Do(func() { close(p.done); p.conn.Close() }) }
+func (p *peer) close() {
+	p.once.Do(func() {
+		close(p.done)
+		p.conn.Close()
+	})
+}
+
 func unavailable() error {
 	return httpapi.NewError(503, "control 连接暂时不可用，正在等待重连")
 }
+
 func (p *peer) call(ctx context.Context, req Request) (json.RawMessage, error) {
 	select {
 	case p.gate <- struct{}{}:
@@ -252,6 +261,7 @@ func (h *Hub) Close() {
 		h.peer.close()
 	}
 }
+
 func (h *Hub) Call(ctx context.Context, req Request) (json.RawMessage, error) {
 	h.mu.Lock()
 	p := h.peer
@@ -261,6 +271,7 @@ func (h *Hub) Call(ctx context.Context, req Request) (json.RawMessage, error) {
 	}
 	return p.call(ctx, req)
 }
+
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Alpha-Control")
 	if r.Method != "GET" || h.Token == "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+h.Token)) || !identityPattern.MatchString(id) {

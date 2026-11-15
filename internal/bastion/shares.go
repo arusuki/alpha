@@ -33,6 +33,7 @@ func (s ShareNode) validateSSH() error {
 	}
 	return nil
 }
+
 func (s ShareNode) validate() error {
 	if err := s.validateSSH(); err != nil {
 		return err
@@ -42,11 +43,13 @@ func (s ShareNode) validate() error {
 	}
 	return nil
 }
+
 func (h *Handler) share(id string) (ShareNode, error) {
 	var s ShareNode
 	err := h.DB.SQL.QueryRow("SELECT id,name,enabled,ssh_host,ssh_port,status_port,control_url FROM bastion_tailscale WHERE id=?", id).Scan(&s.ID, &s.Name, &s.Enabled, &s.SSHHost, &s.SSHPort, &s.StatusPort, &s.ControlURL)
 	return s, err
 }
+
 func (h *Handler) shares() ([]ShareNode, error) {
 	rows, err := h.DB.SQL.Query("SELECT id,name,enabled,ssh_host,ssh_port,status_port,control_url FROM bastion_tailscale ORDER BY id")
 	if err != nil {

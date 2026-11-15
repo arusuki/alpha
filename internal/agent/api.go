@@ -18,9 +18,11 @@ type Handler struct {
 
 func NewHandler(db *Store, manager *Manager) *Handler { return &Handler{db, manager} }
 
-var agentSessionRoute = regexp.MustCompile(`^/api/agent/sessions/([a-f0-9]{32})(/messages|/cancel|/events|/retry)?$`)
-var recordIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
-var cleanupRoute = regexp.MustCompile(`^/api/agent/cleanups/([a-f0-9]{32})(/delete|/cancel)?$`)
+var (
+	agentSessionRoute = regexp.MustCompile(`^/api/agent/sessions/([a-f0-9]{32})(/messages|/cancel|/events|/retry)?$`)
+	recordIDPattern   = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	cleanupRoute      = regexp.MustCompile(`^/api/agent/cleanups/([a-f0-9]{32})(/delete|/cancel)?$`)
+)
 
 func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {

@@ -36,8 +36,10 @@ func defaultConfig() Config {
 	return Config{Root: []string{}, Exclude: []string{}, MaxDepth: 5, MaxNodes: 50000, OwnerLabel: "project-alpha.owner", DockerTimeout: 120, ScanBackend: "auto", ScanMode: "normal", ScheduleMode: "off", ScheduleTimes: []string{}, ScheduleWeekdays: []int{0, 1, 2, 3, 4, 5, 6}, ScheduleTimezone: "UTC"}
 }
 
-var labelPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
-var containerPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var (
+	labelPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+	containerPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+)
 
 func parseConfig(raw json.RawMessage) (Config, error) {
 	var fields map[string]json.RawMessage

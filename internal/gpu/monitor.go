@@ -13,8 +13,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const retention = 72 * time.Hour
-const samplePeriod = 15 * time.Second
+const (
+	retention    = 72 * time.Hour
+	samplePeriod = 15 * time.Second
+)
 
 type Snapshot struct {
 	At      float64  `json:"at"`
@@ -51,7 +53,12 @@ func NewMonitor(parent context.Context, db *platform.Database) *Monitor {
 	}()
 	return m
 }
-func (m *Monitor) Close() { m.cancel(); <-m.done }
+
+func (m *Monitor) Close() {
+	m.cancel()
+	<-m.done
+}
+
 func (m *Monitor) sample(ctx context.Context) {
 	devices, warning, err := m.collect(ctx, m.db)
 	now := platform.Now()
@@ -105,6 +112,7 @@ func (m *Monitor) persist(next Snapshot) error {
 		return nil
 	})
 }
+
 func deviceOwners(d Device) []string {
 	set := map[string]bool{}
 	for _, p := range d.Processes {

@@ -15,8 +15,12 @@ import (
 
 type stringFlags []string
 
-func (s *stringFlags) String() string     { return fmt.Sprint([]string(*s)) }
-func (s *stringFlags) Set(v string) error { *s = append(*s, v); return nil }
+func (s *stringFlags) String() string { return fmt.Sprint([]string(*s)) }
+func (s *stringFlags) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
 func ScanCLI(ctx context.Context, args []string) error {
 	c := defaultConfig()
 	p := flag.NewFlagSet("project-alpha scan", flag.ContinueOnError)

@@ -56,6 +56,7 @@ func poolMembers(q platform.Queryer, node string) ([]poolMember, error) {
 	}
 	return out, rows.Err()
 }
+
 func keyReferences(members []poolMember, key string) []poolMember {
 	out := []poolMember{}
 	for _, m := range members {
@@ -65,6 +66,7 @@ func keyReferences(members []poolMember, key string) []poolMember {
 	}
 	return out
 }
+
 func indexPool(s ShareNode, v keySnapshot, members []poolMember) []poolKey {
 	index := map[string][]poolMember{}
 	for _, member := range members {
@@ -87,6 +89,7 @@ func indexPool(s ShareNode, v keySnapshot, members []poolMember) []poolKey {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
+
 func ensurePoolKeys(v *keySnapshot, keys ...string) {
 	present := map[string]bool{}
 	for _, key := range v.Keys {
@@ -106,6 +109,7 @@ func ensurePoolKeys(v *keySnapshot, keys ...string) {
 		}
 	}
 }
+
 func (h *Handler) keyPool(ctx context.Context) ([]poolKey, string, error) {
 	shares, err := h.shares()
 	if err != nil {
@@ -334,6 +338,7 @@ func (h *Handler) SyncKeys(ctx context.Context) error {
 	}
 	return nil
 }
+
 func (h *Handler) cleanFreeKey(ctx context.Context, node, entry, actor string) error {
 	if !sshkeys.ID.MatchString(entry) {
 		return httpapi.NewError(400, "公钥池条目标识无效")

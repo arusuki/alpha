@@ -33,7 +33,10 @@ func terminalPassword(ctx context.Context) (string, error) {
 		err  error
 	}
 	done := make(chan answer, 1)
-	go func() { s, err := readLine(bufio.NewReader(tty)); done <- answer{s, err} }()
+	go func() {
+		s, err := readLine(bufio.NewReader(tty))
+		done <- answer{s, err}
+	}()
 	select {
 	case a := <-done:
 		return a.text, a.err

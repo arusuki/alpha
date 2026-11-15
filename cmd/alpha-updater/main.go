@@ -11,7 +11,7 @@ import (
 )
 
 func main() {
-	syscall.Umask(0077)
+	syscall.Umask(0o077)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := updater.Run(ctx, os.Args[1:], os.Stdout); err != nil {

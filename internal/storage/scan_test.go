@@ -17,10 +17,11 @@ import (
 
 func mustWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func scanForTest(t *testing.T, c Config, paths []string) *Node {
 	t.Helper()
 	n, err := newScanner(c, []MountInfo{}, nil).Scan(context.Background(), paths)
@@ -29,10 +30,11 @@ func scanForTest(t *testing.T, c Config, paths []string) *Node {
 	}
 	return n
 }
+
 func TestAccountingMatchesDU(t *testing.T) {
 	root := t.TempDir()
 	nested := filepath.Join(root, "models")
-	if err := os.Mkdir(nested, 0700); err != nil {
+	if err := os.Mkdir(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f := filepath.Join(nested, "weights")
@@ -83,12 +85,13 @@ func TestAccountingMatchesDU(t *testing.T) {
 		t.Fatal("hardlink or symlink semantics failed")
 	}
 }
+
 func TestDepthBudgetAndRequiredResources(t *testing.T) {
 	root := t.TempDir()
 	dir := root
 	for i := 0; i < 12; i++ {
 		dir = filepath.Join(dir, strconv.Itoa(i))
-		os.Mkdir(dir, 0700)
+		os.Mkdir(dir, 0o700)
 		mustWrite(t, filepath.Join(dir, "file"), []byte(strings.Repeat("x", 2000)))
 	}
 	c := defaultConfig()
@@ -105,10 +108,11 @@ func TestDepthBudgetAndRequiredResources(t *testing.T) {
 		t.Fatal("resource path was dropped")
 	}
 }
+
 func TestExcludesMountsAndMissingPaths(t *testing.T) {
 	root := t.TempDir()
 	for _, n := range []string{"data", "merged", "skip"} {
-		os.Mkdir(filepath.Join(root, n), 0700)
+		os.Mkdir(filepath.Join(root, n), 0o700)
 		mustWrite(t, filepath.Join(root, n, "x"), make([]byte, 4096))
 	}
 	c := defaultConfig()
@@ -126,6 +130,7 @@ func TestExcludesMountsAndMissingPaths(t *testing.T) {
 		t.Fatal("missing warning")
 	}
 }
+
 func TestSnapshotAtomicAndCancellation(t *testing.T) {
 	root := t.TempDir()
 	mustWrite(t, filepath.Join(root, "x"), []byte("data"))
@@ -141,7 +146,7 @@ func TestSnapshotAtomicAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(out)
-	if info.Mode().Perm() != 0600 || snapshot.Tree.Files != 1 || snapshot.SchemaVersion != snapshotVersion {
+	if info.Mode().Perm() != 0o600 || snapshot.Tree.Files != 1 || snapshot.SchemaVersion != snapshotVersion {
 		t.Fatal("invalid snapshot")
 	}
 	raw, _ := os.ReadFile(out)
@@ -154,6 +159,7 @@ func TestSnapshotAtomicAndCancellation(t *testing.T) {
 		t.Fatal("cancelled scan succeeded")
 	}
 }
+
 func dockerFixture(t *testing.T, upper bool) dockerCommand {
 	t.Helper()
 	return func(ctx context.Context, args []string, timeout int) (string, error) {
@@ -185,6 +191,7 @@ func dockerFixture(t *testing.T, upper bool) dockerCommand {
 		return "", fmt.Errorf("unexpected Docker args %v", args)
 	}
 }
+
 func TestDockerDiscovery(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "")
 	t.Setenv("DOCKER_CONTEXT", "")
@@ -238,10 +245,11 @@ func TestDockerSnapshotIdentityValidation(t *testing.T) {
 		}
 	}
 }
+
 func TestDockerCancellation(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "docker"), []byte("#!/bin/sh\nsleep 60\n"))
-	os.Chmod(filepath.Join(dir, "docker"), 0700)
+	os.Chmod(filepath.Join(dir, "docker"), 0o700)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -260,7 +268,7 @@ func TestIncludeDockerRoot(t *testing.T) {
 	cli := t.TempDir()
 	script := "#!/bin/sh\nif [ \"$1\" = \"--host\" ]; then shift 2; fi\ncase \"$1\" in\ninfo) echo '" + httpapi.JSONText(object{"ID": "fixture-daemon", "DockerRootDir": storage, "Driver": "overlay2", "ServerVersion": "28"}) + "' ;;\nps|volume) ;;\n*) exit 1 ;;\nesac\n"
 	mustWrite(t, filepath.Join(cli, "docker"), []byte(script))
-	os.Chmod(filepath.Join(cli, "docker"), 0700)
+	os.Chmod(filepath.Join(cli, "docker"), 0o700)
 	t.Setenv("PATH", cli+":"+os.Getenv("PATH"))
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
 	t.Setenv("DOCKER_CONTEXT", "")

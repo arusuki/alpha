@@ -22,9 +22,13 @@ func TestDiskReportValidatesSourceBeforeCallingModel(t *testing.T) {
 	defer mock.Close()
 	configureTestAgent(t, p, "completions", mock.URL)
 	for _, body := range []object{
-		{}, {"snapshot_id": id}, {"snapshot_id": id, "revision": nil},
-		{"snapshot_id": id, "revision": -1}, {"snapshot_id": id, "revision": "0"},
-		{"snapshot_id": id, "revision": 0.5}, {"snapshot_id": "../bad", "revision": 0},
+		{},
+		{"snapshot_id": id},
+		{"snapshot_id": id, "revision": nil},
+		{"snapshot_id": id, "revision": -1},
+		{"snapshot_id": id, "revision": "0"},
+		{"snapshot_id": id, "revision": 0.5},
+		{"snapshot_id": "../bad", "revision": 0},
 		{"snapshot_id": id, "revision": 0, "message": "override report"},
 	} {
 		body["concurrency"] = 1

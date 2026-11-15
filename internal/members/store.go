@@ -32,14 +32,17 @@ func Initialize(tx *sql.Tx) error {
 	return platform.InstallMemberNodePermissions(tx)
 }
 
-type Store struct{ *platform.Database }
-type Field struct {
-	Key      string   `json:"key"`
-	Label    string   `json:"label"`
-	Type     string   `json:"type"`
-	Required bool     `json:"required"`
-	Options  []string `json:"options,omitempty"`
-}
+type (
+	Store struct{ *platform.Database }
+	Field struct {
+		Key      string   `json:"key"`
+		Label    string   `json:"label"`
+		Type     string   `json:"type"`
+		Required bool     `json:"required"`
+		Options  []string `json:"options,omitempty"`
+	}
+)
+
 type Schema struct {
 	Revision int     `json:"revision"`
 	Fields   []Field `json:"fields"`
@@ -84,9 +87,11 @@ func readSchema(q queryRower) (Schema, error) {
 }
 func (s *Store) Schema() (Schema, error) { return readSchema(s.SQL) }
 
-var fieldKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
-var username = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
-var codePattern = regexp.MustCompile(`^[a-f0-9]{48}$`)
+var (
+	fieldKey    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
+	username    = regexp.MustCompile(`^[a-z][a-z0-9_-]{2,31}$`)
+	codePattern = regexp.MustCompile(`^[a-f0-9]{48}$`)
+)
 
 func (s *Store) SaveSchema(next Schema, actor string) (Schema, error) {
 	if next.Revision < 1 || next.Fields == nil || len(next.Fields) > 32 {
@@ -135,7 +140,10 @@ func (s *Store) SaveSchema(next Schema, actor string) (Schema, error) {
 	return next, err
 }
 
-func hashCode(code string) string { h := sha256.Sum256([]byte(code)); return hex.EncodeToString(h[:]) }
+func hashCode(code string) string {
+	h := sha256.Sum256([]byte(code))
+	return hex.EncodeToString(h[:])
+}
 
 const invitationKeyFile = "invitation-code.key"
 
@@ -182,6 +190,7 @@ func (s *Store) CheckInvitation(code string) error {
 	}
 	return err
 }
+
 func (s *Store) CreateInvitation(label string, quota int, actor string, permissions NodePermissions) (Invitation, error) {
 	label = strings.TrimSpace(label)
 	i := Invitation{NodePermissions: permissions, ID: platform.RandomHex(16), Label: label, Quota: quota, Remaining: quota, Status: "active", CreatedBy: actor, CreatedAt: platform.Now(), Code: platform.RandomHex(24)}
@@ -214,6 +223,7 @@ func (s *Store) CreateInvitation(label string, quota int, actor string, permissi
 	})
 	return i, err
 }
+
 func (s *Store) Invitations() ([]Invitation, error) {
 	rows, err := s.SQL.Query("SELECT i.id,i.label,i.quota,i.used,i.revoked,i.created_by,i.created_at,p.permissions FROM member_invitations i LEFT JOIN invitation_node_permissions p ON p.invitation_id=i.id ORDER BY i.created_at DESC,i.id")
 	if err != nil {
@@ -243,6 +253,7 @@ func (s *Store) Invitations() ([]Invitation, error) {
 	}
 	return out, rows.Err()
 }
+
 func (s *Store) UpdateInvitationLabel(id, label, actor string) error {
 	label = strings.TrimSpace(label)
 	if utf8.RuneCountInString(label) > 100 {
@@ -372,6 +383,7 @@ func validateProfile(fields []Field, values map[string]json.RawMessage) (map[str
 	}
 	return out, nil
 }
+
 func (s *Store) RegisterWith(req Registration, reserve func(*sql.Tx, Member) error) (Member, error) {
 	return s.registerWithToken(req, reserve, "")
 }
@@ -509,6 +521,7 @@ func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member
 	})
 	return m, err
 }
+
 func (s *Store) Members() ([]Member, error) {
 	rows, err := s.SQL.Query("SELECT m.id,m.username,m.profile,m.registration_schema,m.invitation_id,m.created_at,m.ssh_public_key,m.status,p.permissions FROM members m LEFT JOIN member_node_permissions p ON p.member_id=m.id ORDER BY m.created_at DESC,m.id")
 	if err != nil {

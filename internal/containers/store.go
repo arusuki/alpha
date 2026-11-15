@@ -26,8 +26,10 @@ func defaults() Config {
 	return Config{Endpoint: "unix:///var/run/docker.sock", BaseDir: "/docker", StartPort: 2222}
 }
 
-var sshHostPattern = regexp.MustCompile(`^[A-Za-z0-9.:[\]-]*$`)
-var sshJumpPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@,[\]%-]*$`)
+var (
+	sshHostPattern = regexp.MustCompile(`^[A-Za-z0-9.:[\]-]*$`)
+	sshJumpPattern = regexp.MustCompile(`^[A-Za-z0-9_.:@,[\]%-]*$`)
+)
 
 func (c Config) validate() error {
 	path := strings.TrimPrefix(c.Endpoint, "unix://")
@@ -53,6 +55,7 @@ func (c Config) validate() error {
 	}
 	return nil
 }
+
 func cleanPath(s string) bool {
 	return filepath.IsAbs(s) && filepath.Clean(s) == s && !strings.ContainsAny(s, "\x00\n\r?#%")
 }
@@ -115,6 +118,7 @@ func (h *Handler) config() (Config, error) {
 	}
 	return c, c.validate()
 }
+
 func (h *Handler) records() ([]Record, error) {
 	rows, err := h.db.SQL.Query("SELECT id,endpoint,daemon,name,owner,spec,fingerprint,origin,gate,initialized,created_at FROM managed_containers ORDER BY name")
 	if err != nil {
@@ -135,6 +139,7 @@ func (h *Handler) records() ([]Record, error) {
 	}
 	return out, rows.Err()
 }
+
 func (h *Handler) save(r Record, actor string) error {
 	return h.db.Transaction(func(tx *sql.Tx) error { return h.saveTx(tx, r, actor) })
 }

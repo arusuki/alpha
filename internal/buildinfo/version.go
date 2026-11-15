@@ -8,8 +8,10 @@ import (
 )
 
 // Release builds set these values with -ldflags -X.
-var Version = "dev"
-var Revision string
+var (
+	Version  = "dev"
+	Revision string
+)
 
 func String(name string) string {
 	revision, dirty := Revision, false

@@ -16,10 +16,11 @@ import (
 
 func mustWrite(t *testing.T, path string, data []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestServiceCrashStopsWorkerAndDocker(t *testing.T) {
 	root := t.TempDir()
 	directory := filepath.Join(root, "platform")
@@ -34,10 +35,10 @@ func TestServiceCrashStopsWorkerAndDocker(t *testing.T) {
 	db.SQL.Close()
 	pidfile := filepath.Join(root, "pids")
 	mustWrite(t, filepath.Join(root, "docker"), []byte("#!/bin/sh\nsleep 60 &\necho $PPID $! > '"+pidfile+"'\nwait\n"))
-	os.Chmod(filepath.Join(root, "docker"), 0700)
+	os.Chmod(filepath.Join(root, "docker"), 0o700)
 	// Keep host GPU discovery from invoking the Docker stub before the scanner.
 	mustWrite(t, filepath.Join(root, "nvidia-smi"), []byte("#!/bin/sh\nexit 1\n"))
-	if err := os.Chmod(filepath.Join(root, "nvidia-smi"), 0700); err != nil {
+	if err := os.Chmod(filepath.Join(root, "nvidia-smi"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", root+":"+os.Getenv("PATH"))
@@ -61,7 +62,10 @@ func TestServiceCrashStopsWorkerAndDocker(t *testing.T) {
 	if err = server.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { server.Process.Kill(); server.Wait() }()
+	defer func() {
+		server.Process.Kill()
+		server.Wait()
+	}()
 	var worker, child int
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {

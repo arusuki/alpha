@@ -3,7 +3,6 @@ package rootless
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestMain(m *testing.M) {
@@ -21,6 +22,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(m.Run())
 }
+
 func TestConfigurationWorkerReexec(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("configuration workers must run as a non-root account")
@@ -73,11 +75,11 @@ func TestWorkerPrivilegeIntegration(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	if err := os.Chmod(base, 0711); err != nil {
+	if err := os.Chmod(base, 0o711); err != nil {
 		t.Fatal(err)
 	}
 	private := filepath.Join(base, "private")
-	if err := os.Mkdir(private, 0700); err != nil {
+	if err := os.Mkdir(private, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(private, "rootless-worker.test")
@@ -86,7 +88,7 @@ func TestWorkerPrivilegeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Close()
-	target, err := os.OpenFile(binary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	target, err := os.OpenFile(binary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o700)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,14 +101,14 @@ func TestWorkerPrivilegeIntegration(t *testing.T) {
 		t.Fatal(closeErr)
 	}
 	home := filepath.Join(base, "home")
-	if err = os.Mkdir(home, 0700); err != nil {
+	if err = os.Mkdir(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Chown(home, 1000, 1000); err != nil {
 		t.Fatal(err)
 	}
 	secret := filepath.Join(base, "secret")
-	writeTestFile(t, secret, "root only", 0600)
+	writeTestFile(t, secret, "root only", 0o600)
 	for _, test := range []string{"TestWorkerPrivateExecutableHelper", "TestWorkerCredentialThreadsHelper"} {
 		cmd := exec.Command(binary, "-test.run=^"+test+"$", "-test.v")
 		cmd.Env = append(os.Environ(), "ROOTLESS_WORKER_HOME="+home, "ROOTLESS_WORKER_SECRET="+secret)

@@ -69,6 +69,7 @@ func loadBindings(file string) (bindingStore, error) {
 	}
 	return store, nil
 }
+
 func saveBindings(file string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(file), ".bindings-")
 	if err != nil {
@@ -95,10 +96,12 @@ func saveBindings(file string, data []byte) error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
 func hostBootID() (string, error) {
 	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(b)), err
 }
+
 func runningTarget(state containerState) bool {
 	return state.Running && !state.Paused && !state.Restarting && state.Pid > 1
 }
@@ -142,6 +145,7 @@ func (d *daemon) detach(b *binding) error {
 	b.Receipt = nil
 	return nil
 }
+
 func (d *daemon) findContainer(host, id string) (containerInfo, bool, error) {
 	// Listing distinguishes absence from Docker/transport/permission failures;
 	// an unavailable daemon must never be mistaken for a removed container.
@@ -162,6 +166,7 @@ func (d *daemon) findContainer(host, id string) (containerInfo, bool, error) {
 	c, err := d.manager.inspect(d.user, host, "--", id)
 	return c, true, err
 }
+
 func (d *daemon) attach(b *binding, item containerInfo) error {
 	if !runningTarget(item.State) {
 		return errors.New("目标容器尚未运行或已暂停，等待启动事件")
@@ -208,6 +213,7 @@ func (d *daemon) attach(b *binding, item containerInfo) error {
 	b.Receipt = &receipt
 	return nil
 }
+
 func (d *daemon) mount(b *binding, item containerInfo, before syscall.Stat_t) (mountReceipt, error) {
 	m, u := d.manager, d.user
 	var receipt mountReceipt
@@ -298,6 +304,7 @@ func (d *daemon) add(o options) error {
 	fmt.Fprintf(d.manager.out, "已挂载并保存关联：%s:%s。\n", o.Container, o.SocketPath)
 	return nil
 }
+
 func (d *daemon) remove(o options) error {
 	resolved := o.Container
 	for _, b := range d.store.Bindings {
@@ -337,6 +344,7 @@ func (d *daemon) remove(o options) error {
 	}
 	return errors.New("没有匹配的受管理挂载，未修改目标容器")
 }
+
 func (d *daemon) reconcile(host, id string) error {
 	return d.reconcileBindings(func(b binding) bool {
 		return (host == "" || b.Host == host) && (id == "" || b.Container == id)
@@ -373,6 +381,7 @@ func (d *daemon) reconcileBindings(matches func(binding) bool) error {
 	}
 	return errors.Join(errs...)
 }
+
 func (d *daemon) detachAll() error {
 	var errs []error
 	for i := range d.store.Bindings {

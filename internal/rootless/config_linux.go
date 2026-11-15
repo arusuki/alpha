@@ -18,6 +18,7 @@ func daemonConfig(u account) map[string]any {
 	p := layout(u)
 	return map[string]any{"data-root": p.Data, "exec-root": p.Run + "/exec", "pidfile": p.Run + "/docker.pid", "hosts": []any{"unix://" + p.Socket}, "rootless": true, "group": "0", "log-driver": "local"}
 }
+
 func readObject(path string, missingOK bool) (map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) && missingOK {
@@ -32,6 +33,7 @@ func readObject(path string, missingOK bool) (map[string]any, error) {
 	}
 	return obj, nil
 }
+
 func networkSettings(u account) (bool, error) {
 	obj, err := readObject(layout(u).Config+"/rootlesskit.json", true)
 	if err != nil {
@@ -47,6 +49,7 @@ func networkSettings(u account) (bool, error) {
 	}
 	return b, nil
 }
+
 func showProxy(u account, out io.Writer) error {
 	obj, err := readObject(layout(u).Config+"/daemon.json", false)
 	if err != nil {
@@ -96,6 +99,7 @@ func showProxy(u account, out io.Writer) error {
 	enc.SetEscapeHTML(false)
 	return enc.Encode(display)
 }
+
 func launchText(u account, allow bool, wrapper string) string {
 	p := layout(u)
 	disable := "true"
@@ -111,6 +115,7 @@ func launchText(u account, allow bool, wrapper string) string {
 	b.WriteString("# Keep a lock across exec; never remove another live daemon's socket.\nexec 9>" + shellQuote(p.Base+"/daemon.lock") + "\nflock -n 9 || { echo 'rootless daemon is already running' >&2; exit 1; }\n# Recreate ephemeral state, including files owned by mapped UIDs.\n# systemd has stopped the preceding process group before this runs.\nrootlesskit rm -rf -- " + shellQuote(p.Run) + "\nmkdir -m 700 -- " + shellQuote(p.Run) + "\n\nexec " + shellQuote(wrapper) + " --config-file " + shellQuote(p.Config+"/daemon.json") + "\n")
 	return b.String()
 }
+
 func unitText(u account) string {
 	p := layout(u)
 	return managed + fmt.Sprintf(`[Unit]
@@ -164,6 +169,7 @@ func atomicWrite(path string, data []byte, mode os.FileMode, validate func(strin
 	}
 	return os.Rename(temp, path)
 }
+
 func writeManaged(path, content string, mode os.FileMode) error {
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -174,10 +180,12 @@ func writeManaged(path, content string, mode os.FileMode) error {
 	}
 	return atomicWrite(path, []byte(content), mode, nil)
 }
+
 func jsonBytes(obj any) ([]byte, error) {
 	data, err := json.MarshalIndent(obj, "", "  ")
 	return append(data, '\n'), err
 }
+
 func ensurePrivateDirectory(path string) error {
 	// Check existing ancestors before MkdirAll, including broken symlinks.
 	current := "/"
@@ -191,11 +199,12 @@ func ensurePrivateDirectory(path string) error {
 			return fmt.Errorf("管理目录不能是符号链接：%s", path)
 		}
 	}
-	if err := os.MkdirAll(path, 0700); err != nil {
+	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
 	}
-	return os.Chmod(path, 0700)
+	return os.Chmod(path, 0o700)
 }
+
 func (m *manager) prepareFiles(u account, o options) error {
 	p := layout(u)
 	for _, path := range []string{p.Base, p.Data, p.Run, p.Tmp, p.Log, p.Config, p.Client, p.Cache, filepath.Dir(p.Unit)} {
@@ -256,22 +265,22 @@ func (m *manager) prepareFiles(u account, o options) error {
 			return nil
 		}
 	}
-	if err = atomicWrite(p.Config+"/daemon.json", data, 0600, validate); err != nil {
+	if err = atomicWrite(p.Config+"/daemon.json", data, 0o600, validate); err != nil {
 		return err
 	}
 	data, err = jsonBytes(map[string]bool{"allow-host-loopback": allow})
 	if err != nil {
 		return err
 	}
-	if err = atomicWrite(p.Config+"/rootlesskit.json", data, 0600, nil); err != nil {
+	if err = atomicWrite(p.Config+"/rootlesskit.json", data, 0o600, nil); err != nil {
 		return err
 	}
 	wrapper, err := exec.LookPath("dockerd-rootless.sh")
 	if err != nil {
 		return err
 	}
-	if err = writeManaged(p.Base+"/launch.sh", launchText(u, allow, wrapper), 0700); err != nil {
+	if err = writeManaged(p.Base+"/launch.sh", launchText(u, allow, wrapper), 0o700); err != nil {
 		return err
 	}
-	return writeManaged(p.Unit, unitText(u), 0600)
+	return writeManaged(p.Unit, unitText(u), 0o600)
 }

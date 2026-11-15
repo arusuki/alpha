@@ -39,6 +39,7 @@ func TestCLIArguments(t *testing.T) {
 		}
 	}
 }
+
 func TestProxyArgumentValidation(t *testing.T) {
 	for _, s := range []string{"", "http://proxy.example:7890", "https://proxy.example", "http://user:p%40ss@[2001:db8::1]:3128/"} {
 		if err := validateProxyURL(s); err != nil {
@@ -64,6 +65,7 @@ func TestProxyArgumentValidation(t *testing.T) {
 		}
 	}
 }
+
 func TestDaemonVerificationAndClientEnvironment(t *testing.T) {
 	m, u := testManager(t)
 	t.Setenv("DOCKER_CONTEXT", "remote")
@@ -97,6 +99,7 @@ func TestDaemonVerificationAndClientEnvironment(t *testing.T) {
 		}
 	}
 }
+
 func TestProxyServiceLifecycle(t *testing.T) {
 	for _, kind := range []string{"show", "update", "clear", "loopback", "failed-validation", "failed-restart"} {
 		t.Run(kind, func(t *testing.T) {
@@ -164,6 +167,7 @@ func TestProxyServiceLifecycle(t *testing.T) {
 		})
 	}
 }
+
 func TestServiceRequiresManagerLease(t *testing.T) {
 	_, u := testManager(t)
 	unit := unitText(u)
@@ -178,6 +182,7 @@ func TestServiceRequiresManagerLease(t *testing.T) {
 		}
 	}
 }
+
 func TestTestContainerOwnershipAndCleanup(t *testing.T) {
 	for _, kind := range []string{"absent", "owned", "foreign", "daemon-error", "rootless"} {
 		t.Run(kind, func(t *testing.T) {
@@ -246,6 +251,7 @@ func TestTestContainerOwnershipAndCleanup(t *testing.T) {
 		})
 	}
 }
+
 func TestRunCommandExitStatusAndTimeout(t *testing.T) {
 	r, err := runCommand([]string{"sh", "-c", "printf output; printf diagnostic >&2; exit 7"}, nil, time.Second, false)
 	if err != nil || r.Code != 7 || r.Out != "output" || r.Err != "diagnostic" {

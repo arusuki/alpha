@@ -16,7 +16,7 @@ func testManager(t *testing.T) (*manager, account) {
 	t.Helper()
 	u := account{Home: t.TempDir(), UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
 	bin := t.TempDir()
-	writeTestFile(t, bin+"/dockerd-rootless.sh", "#!/bin/sh\nexit 0\n", 0755)
+	writeTestFile(t, bin+"/dockerd-rootless.sh", "#!/bin/sh\nexit 0\n", 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	m := newManager()
 	m.out = &bytes.Buffer{}
@@ -24,12 +24,14 @@ func testManager(t *testing.T) (*manager, account) {
 	m.run = func([]string, []string, time.Duration, bool) (result, error) { return result{}, nil }
 	return m, u
 }
+
 func writeTestFile(t *testing.T, path, text string, mode os.FileMode) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), mode); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -38,12 +40,14 @@ func readTestFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
 func mustPrepare(t *testing.T, m *manager, u account, o options) {
 	t.Helper()
 	if err := m.prepareFiles(u, o); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func readConfig(t *testing.T, u account) map[string]any {
 	t.Helper()
 	o, err := readObject(layout(u).Config+"/daemon.json", false)
@@ -52,13 +56,14 @@ func readConfig(t *testing.T, u account) map[string]any {
 	}
 	return o
 }
+
 func saveConfig(t *testing.T, u account, obj map[string]any) {
 	t.Helper()
 	data, err := jsonBytes(obj)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, layout(u).Config+"/daemon.json", string(data), 0600)
+	writeTestFile(t, layout(u).Config+"/daemon.json", string(data), 0o600)
 }
 
 func TestSubordinateIDs(t *testing.T) {
@@ -68,10 +73,15 @@ func TestSubordinateIDs(t *testing.T) {
 		start       uint64
 		needed, bad bool
 	}{
-		{"docker-rootless:231072:65536\n", nil, 0, false, false}, {"1001:231072:65536\n", nil, 0, false, false},
+		{"docker-rootless:231072:65536\n", nil, 0, false, false},
+		{"1001:231072:65536\n", nil, 0, false, false},
 		{"other:100000:65536\nthird:200000:65536\n", []uint64{265540}, 265541, true, false},
-		{"docker-rootless:100000:100\n", nil, 100100, true, false}, {"# comment\n", nil, 100000, true, false},
-		{"broken", nil, 0, false, true}, {"x:-1:65536", nil, 0, false, true}, {"x:0:0", nil, 0, false, true}, {"x:0:4294967295", nil, 0, false, true},
+		{"docker-rootless:100000:100\n", nil, 100100, true, false},
+		{"# comment\n", nil, 100000, true, false},
+		{"broken", nil, 0, false, true},
+		{"x:-1:65536", nil, 0, false, true},
+		{"x:0:0", nil, 0, false, true},
+		{"x:0:4294967295", nil, 0, false, true},
 	} {
 		start, needed, err := subidRange(tt.text, accountName, 1001, tt.occupied)
 		if (err != nil) != tt.bad || start != tt.start || needed != tt.needed {
@@ -79,6 +89,7 @@ func TestSubordinateIDs(t *testing.T) {
 		}
 	}
 }
+
 func TestConfigurationPreservesIsolationAndCustomSettings(t *testing.T) {
 	m, u := testManager(t)
 	mustPrepare(t, m, u, options{})
@@ -120,6 +131,7 @@ func TestConfigurationPreservesIsolationAndCustomSettings(t *testing.T) {
 		})
 	}
 }
+
 func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
 	for _, kind := range []string{"directory-symlink", "broken-symlink", "unmanaged-unit", "exclusive-temp", "invalid-json", "invalid-network", "null-network"} {
 		t.Run(kind, func(t *testing.T) {
@@ -137,17 +149,17 @@ func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
 				mustPrepare(t, m, u, options{})
 				switch kind {
 				case "unmanaged-unit":
-					writeTestFile(t, p.Unit, "[Service]\nExecStart=/bin/true\n", 0600)
+					writeTestFile(t, p.Unit, "[Service]\nExecStart=/bin/true\n", 0o600)
 				case "exclusive-temp":
 					if err := os.Symlink(p.Unit, p.Config+"/daemon.json.tmp"); err != nil {
 						t.Fatal(err)
 					}
 				case "invalid-json":
-					writeTestFile(t, p.Config+"/daemon.json", "[]", 0600)
+					writeTestFile(t, p.Config+"/daemon.json", "[]", 0o600)
 				case "invalid-network":
-					writeTestFile(t, p.Config+"/rootlesskit.json", `{"allow-host-loopback":1}`, 0600)
+					writeTestFile(t, p.Config+"/rootlesskit.json", `{"allow-host-loopback":1}`, 0o600)
 				case "null-network":
-					writeTestFile(t, p.Config+"/rootlesskit.json", "null", 0600)
+					writeTestFile(t, p.Config+"/rootlesskit.json", "null", 0o600)
 				}
 			}
 			if err := m.prepareFiles(u, options{}); err == nil {
@@ -164,6 +176,7 @@ func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
 		})
 	}
 }
+
 func TestProxyUpdatesAndLoopbackPersistence(t *testing.T) {
 	m, u := testManager(t)
 	mustPrepare(t, m, u, options{})
@@ -204,11 +217,12 @@ func TestProxyUpdatesAndLoopbackPersistence(t *testing.T) {
 	}
 	for _, path := range []string{layout(u).Config + "/daemon.json", layout(u).Config + "/rootlesskit.json", layout(u).Unit} {
 		st, err := os.Stat(path)
-		if err != nil || st.Mode().Perm() != 0600 {
+		if err != nil || st.Mode().Perm() != 0o600 {
 			t.Fatal(path, st, err)
 		}
 	}
 }
+
 func TestFailedProxyValidationPreservesFilesAndCredentials(t *testing.T) {
 	m, u := testManager(t)
 	mustPrepare(t, m, u, options{})
@@ -237,22 +251,23 @@ func TestFailedProxyValidationPreservesFilesAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
 func TestGeneratedLauncherLockAndRuntimeCleanup(t *testing.T) {
 	m, u := testManager(t)
 	mustPrepare(t, m, u, options{})
 	p := layout(u)
 	bin := t.TempDir()
-	writeTestFile(t, bin+"/rootlesskit", "#!/bin/sh\nexec \"$@\"\n", 0755)
+	writeTestFile(t, bin+"/rootlesskit", "#!/bin/sh\nexec \"$@\"\n", 0o755)
 	wrapper := bin + "/dockerd-rootless.sh"
-	writeTestFile(t, wrapper, "#!/bin/sh\nenv > \"$HOME/ready\"\nexec sleep 30\n", 0755)
+	writeTestFile(t, wrapper, "#!/bin/sh\nenv > \"$HOME/ready\"\nexec sleep 30\n", 0o755)
 	launch := launchText(u, false, wrapper)
 	launch = strings.Replace(launch, "export PATH="+systemPath, "export PATH="+shellQuote(bin+":"+systemPath), 1)
-	writeTestFile(t, p.Base+"/launch.sh", launch, 0700)
+	writeTestFile(t, p.Base+"/launch.sh", launch, 0o700)
 	if out, err := exec.Command("sh", "-n", p.Base+"/launch.sh").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
-	writeTestFile(t, p.Run+"/stale", "old", 0600)
-	writeTestFile(t, p.Data+"/preserve", "keep", 0600)
+	writeTestFile(t, p.Run+"/stale", "old", 0o600)
+	writeTestFile(t, p.Data+"/preserve", "keep", 0o600)
 	cmd := exec.Command(p.Base + "/launch.sh")
 	cmd.Env = append(os.Environ(), "HTTP_PROXY=http://inherited.invalid", "https_proxy=http://inherited.invalid")
 	var stderr bytes.Buffer
@@ -260,7 +275,10 @@ func TestGeneratedLauncherLockAndRuntimeCleanup(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(u.Home + "/ready"); err == nil {
@@ -277,7 +295,7 @@ func TestGeneratedLauncherLockAndRuntimeCleanup(t *testing.T) {
 	if readTestFile(t, p.Data+"/preserve") != "keep" {
 		t.Fatal("data deleted")
 	}
-	writeTestFile(t, p.Run+"/live", "live", 0600)
+	writeTestFile(t, p.Run+"/live", "live", 0o600)
 	out, err := exec.Command(p.Base + "/launch.sh").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "already running") {
 		t.Fatal(err, string(out))
@@ -297,6 +315,7 @@ func TestGeneratedLauncherLockAndRuntimeCleanup(t *testing.T) {
 		}
 	}
 }
+
 func TestInstalledConfigValidators(t *testing.T) {
 	if os.Getenv("ROOTLESS_INTEGRATION") != "1" {
 		t.Skip("set ROOTLESS_INTEGRATION=1 to validate with installed dockerd/systemd")
@@ -312,7 +331,7 @@ func TestInstalledConfigValidators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, p.Unit, strings.ReplaceAll(readTestFile(t, p.Unit), supervisorPath, binary), 0600)
+	writeTestFile(t, p.Unit, strings.ReplaceAll(readTestFile(t, p.Unit), supervisorPath, binary), 0o600)
 	for _, cmd := range [][]string{{"sh", "-n", p.Base + "/launch.sh"}, {"dockerd", "--validate", "--config-file", p.Config + "/daemon.json"}, {"systemd-analyze", "--user", "verify", p.Unit}} {
 		out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
 		if err != nil || strings.Contains(string(out), "Operation not permitted") {
@@ -320,15 +339,16 @@ func TestInstalledConfigValidators(t *testing.T) {
 		}
 	}
 }
+
 func TestAtomicWriteDoesNotFollowFinalSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
-	writeTestFile(t, target, "preserve", 0600)
+	writeTestFile(t, target, "preserve", 0o600)
 	dest := filepath.Join(dir, "dest")
 	if err := os.Symlink(target, dest); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWrite(dest, []byte("new"), 0600, nil); err != nil {
+	if err := atomicWrite(dest, []byte("new"), 0o600, nil); err != nil {
 		t.Fatal(err)
 	}
 	if readTestFile(t, target) != "preserve" || readTestFile(t, dest) != "new" {

@@ -17,12 +17,16 @@ import (
 	"project-alpha/internal/platform"
 )
 
-var builtinTools = []string{"list_nodes", "get_node_inventory", "get_node_storage", "get_node_containers", "get_node_processes", "get_node_gpu"}
-var serverID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
-var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+var (
+	builtinTools = []string{"list_nodes", "get_node_inventory", "get_node_storage", "get_node_containers", "get_node_processes", "get_node_gpu"}
+	serverID     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,15}$`)
+	toolName     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,40}$`)
+)
 
-const settingsKeyFile = "assistant-mcp.key"
-const settingsKeyAAD = "project-alpha/assistant-mcp/v1"
+const (
+	settingsKeyFile = "assistant-mcp.key"
+	settingsKeyAAD  = "project-alpha/assistant-mcp/v1"
+)
 
 type MCPServer struct {
 	ID      string   `json:"id"`
@@ -88,11 +92,13 @@ func (c Settings) validate() error {
 	}
 	return nil
 }
+
 func decodeSettings(raw []byte, value any) error {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(value)
 }
+
 func (h *Handler) settings() (Settings, map[string]string, int64, error) {
 	return h.loadSettings(true)
 }
@@ -123,6 +129,7 @@ func (h *Handler) loadSettings(secrets bool) (Settings, map[string]string, int64
 	}
 	return c, tokens, revision, nil
 }
+
 func publicSettings(c Settings, tokens map[string]string, revision int64) settingsView {
 	has := map[string]bool{}
 	for _, s := range c.MCPServers {
@@ -130,6 +137,7 @@ func publicSettings(c Settings, tokens map[string]string, revision int64) settin
 	}
 	return settingsView{revision, c, has, builtinTools}
 }
+
 func (h *Handler) dispatchSettings(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	c, tokens, revision, err := h.settings()
 	if err != nil {

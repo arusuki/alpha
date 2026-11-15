@@ -12,7 +12,7 @@ func TestHostUsageAllowsMeasuredFoldedDirectoriesAndHostHardLinks(t *testing.T) 
 		root := t.TempDir()
 		target, source := filepath.Join(root, "packages"), filepath.Join(root, "environment")
 		for _, p := range []string{target, source} {
-			if err := os.Mkdir(p, 0700); err != nil {
+			if err := os.Mkdir(p, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}

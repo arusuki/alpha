@@ -24,9 +24,11 @@ import (
 	"project-alpha/internal/updater"
 )
 
-const Path = "/api/management/v1"
-const WebhookPath = "/api/webhooks/github"
-const Protocol = 1
+const (
+	Path        = "/api/management/v1"
+	WebhookPath = "/api/webhooks/github"
+	Protocol    = 1
+)
 
 const githubTokenKeyFile = "update-credentials.key"
 
@@ -79,8 +81,10 @@ type Manager struct {
 	reportFailedAt                  time.Time
 }
 
-var repoPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-var deliveryPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
+var (
+	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	deliveryPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
+)
 
 func New(directory, role, id string) (*Manager, error) {
 	exe, err := os.Executable()
@@ -122,7 +126,9 @@ func New(directory, role, id string) (*Manager, error) {
 	}
 	return m, nil
 }
-func (m *Manager) filename() string           { return filepath.Join(m.directory, "update-settings.json") }
+
+func (m *Manager) filename() string { return filepath.Join(m.directory, "update-settings.json") }
+
 func (m *Manager) githubTokenPurpose() string { return "updates.github-token/" + m.role + "/" + m.id }
 
 func (m *Manager) verifyGitHubTokenKey() error {
@@ -166,6 +172,7 @@ func (m *Manager) commit(s state) error {
 	m.state = s
 	return nil
 }
+
 func (c Config) validate(role string) error {
 	if !filepath.IsAbs(c.Command) || !repoPattern.MatchString(c.Repo) {
 		return httpapi.NewError(400, "更新器必须是绝对路径，仓库必须为 owner/repo")
@@ -184,6 +191,7 @@ func (c Config) validate(role string) error {
 	}
 	return nil
 }
+
 func (m *Manager) Settings() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -194,6 +202,7 @@ func (m *Manager) Settings() any {
 	c.GitHubToken = ""
 	return map[string]any{"revision": m.state.Revision, "config": c, "health": m.health(), "webhook_path": WebhookPath}
 }
+
 func (m *Manager) Save(revision int, c Config) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -203,6 +212,7 @@ func (m *Manager) Save(revision int, c Config) error {
 	m.reevaluate()
 	return nil
 }
+
 func (m *Manager) save(revision int, c Config) error {
 	if m.plan != nil {
 		return httpapi.NewError(409, "正在更新，请稍后修改设置")
@@ -251,6 +261,7 @@ func (m *Manager) GitHubToken() string {
 	defer m.mu.Unlock()
 	return m.githubToken()
 }
+
 func (m *Manager) githubToken() string {
 	if m.state.Config.GitHubToken != "" || m.role != "control" {
 		return m.state.Config.GitHubToken
@@ -260,11 +271,13 @@ func (m *Manager) githubToken() string {
 	}
 	return os.Getenv("GITHUB_TOKEN")
 }
+
 func (m *Manager) GitHubTokenSettings() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return map[string]any{"revision": m.state.Revision, "has_token": m.state.Config.GitHubToken != "", "has_environment_token": m.state.Config.GitHubToken == "" && m.githubToken() != ""}
 }
+
 func (m *Manager) SaveGitHubToken(revision int, token string, clear bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -304,6 +317,7 @@ func (m *Manager) ApplyGitHubToken(token string) error {
 	m.reevaluate()
 	return nil
 }
+
 func (m *Manager) health() map[string]any {
 	status := "idle"
 	if m.plan != nil {
@@ -370,7 +384,13 @@ func (m *Manager) health() map[string]any {
 	}
 	return map[string]any{"management_protocol": Protocol, "id": m.id, "mode": m.role, "version": buildinfo.Version, "healthy": true, "update_state": status, "release": m.state.Release, "error": detail, "result": result, "recovery": recovery, "pending_deliveries": pending, "delivery_error": m.state.DeliveryError}
 }
-func (m *Manager) Health() map[string]any { m.mu.Lock(); defer m.mu.Unlock(); return m.health() }
+
+func (m *Manager) Health() map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.health()
+}
+
 func (m *Manager) Pending() *Release {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -387,6 +407,7 @@ func (m *Manager) Pending() *Release {
 	r := *m.state.Release
 	return &r
 }
+
 func (m *Manager) Forwarded(r Release) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -408,6 +429,7 @@ func (m *Manager) Forwarded(r Release) error {
 	}
 	return nil
 }
+
 func (r Release) Validate() error {
 	if !repoPattern.MatchString(r.Repo) || !deliveryPattern.MatchString(r.Delivery) || r.Published.IsZero() {
 		return httpapi.NewError(400, "release 通知字段无效")
@@ -462,6 +484,7 @@ func (m *Manager) Receive(r Release) error {
 	s.Error = ""
 	return m.commit(s)
 }
+
 func (m *Manager) resultPlan(tag string) updater.ServicePlan {
 	c := m.state.Config
 	return updater.ServicePlan{Format: 3, Command: c.Command, Executable: m.executable, Directory: m.directory, Role: m.role, Repo: c.Repo, Proxy: c.Proxy, Prerelease: c.Prerelease, Tag: tag}
@@ -470,7 +493,7 @@ func (m *Manager) resultPlan(tag string) updater.ServicePlan {
 func (m *Manager) recordResult(p updater.ServicePlan, err error) {
 	result := p.Result(err)
 	if err != nil {
-		file, e := os.OpenFile(filepath.Join(m.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		file, e := os.OpenFile(filepath.Join(m.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if e == nil {
 			_, e = fmt.Fprintf(file, "%s %s\n", result.Finished.Format(time.RFC3339), result.Error)
 			file.Close()
@@ -502,6 +525,7 @@ func (m *Manager) Trigger(tag string) error {
 	}
 	return err
 }
+
 func (m *Manager) trigger(tag string) error {
 	if m.closed {
 		return httpapi.NewError(503, "服务正在关闭")
@@ -516,7 +540,7 @@ func (m *Manager) trigger(tag string) error {
 	}
 	c := m.state.Config
 	info, err := os.Lstat(c.Command)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return httpapi.NewError(400, "更新器不存在或不可执行，请检查绝对路径和服务账号权限")
 	}
 	if err := updater.ValidateTag(buildinfo.Version); err != nil {
@@ -554,11 +578,13 @@ func (m *Manager) trigger(tag string) error {
 	go m.prepare(prepareCtx, cancel, m.prepareDone, p, m.githubToken())
 	return nil
 }
+
 func (m *Manager) Automatic() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.automatic()
 }
+
 func (m *Manager) Handoff() *updater.Handoff {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -594,6 +620,7 @@ func (m *Manager) Close() {
 		<-done
 	}
 }
+
 func (m *Manager) prepare(ctx context.Context, cancel context.CancelFunc, done chan struct{}, p updater.ServicePlan, token string) {
 	defer close(done)
 	defer cancel()

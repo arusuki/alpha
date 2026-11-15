@@ -56,7 +56,7 @@ func TestCleanupUsesSavedFindingsAndDeletesSelectedPaths(t *testing.T) {
 	findings := []reportFinding{}
 	for i, name := range []string{"cache", "uncertain", "keep", "misplaced"} {
 		path := filepath.Join(p.storage, name)
-		if err := os.Mkdir(path, 0700); err != nil {
+		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, filepath.Join(path, "data"), []byte("keep until selected"))

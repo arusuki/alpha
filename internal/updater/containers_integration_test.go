@@ -60,7 +60,7 @@ func TestDockerContainerUpdate(t *testing.T) {
 		name string
 		data []byte
 	}{{"Dockerfile", []byte("FROM scratch\nCOPY dram-bwd /dram-bwd\nENTRYPOINT [\"/dram-bwd\"]\n")}, {"dram-bwd", binary}} {
-		if err = tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0755, Size: int64(len(entry.data))}); err != nil {
+		if err = tw.WriteHeader(&tar.Header{Name: entry.name, Mode: 0o755, Size: int64(len(entry.data))}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err = tw.Write(entry.data); err != nil {
@@ -81,11 +81,11 @@ func TestDockerContainerUpdate(t *testing.T) {
 	oldImage := strings.TrimSpace(string(oldRaw))
 	file := filepath.Join(dir, "compose.json")
 	data := filepath.Join(dir, "data")
-	if err = os.Mkdir(data, 0755); err != nil {
+	if err = os.Mkdir(data, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	saved := []byte("mock 2000 0\n")
-	if err = os.WriteFile(filepath.Join(data, "service-settings"), saved, 0644); err != nil {
+	if err = os.WriteFile(filepath.Join(data, "service-settings"), saved, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Docker creates root-owned bind directories; source settings remain intact.

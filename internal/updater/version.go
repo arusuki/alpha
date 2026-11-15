@@ -35,6 +35,7 @@ func parseVersion(tag string) (version, error) {
 	}
 	return v, nil
 }
+
 func numeric(s string) bool {
 	if s == "" {
 		return false
@@ -46,6 +47,7 @@ func numeric(s string) bool {
 	}
 	return true
 }
+
 func (v version) compare(other version) int {
 	for i, n := range v.numbers {
 		if n < other.numbers[i] {
@@ -89,6 +91,7 @@ func (v version) compare(other version) int {
 	}
 	return 1
 }
+
 func supportedVersion(tag string) (version, error) {
 	v, err := parseVersion(tag)
 	if err != nil {

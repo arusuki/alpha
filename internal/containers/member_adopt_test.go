@@ -4,9 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"project-alpha/internal/platform"
 	"strings"
 	"testing"
+
+	"project-alpha/internal/platform"
 )
 
 func adoptionCall(h *Handler, id, username, target string) (int, string) {
@@ -20,6 +21,7 @@ func adoptionCall(h *Handler, id, username, target string) (int, string) {
 	raw, _ := json.Marshal(map[string]string{"expected_owner": owner, "username": username, "ssh_public_key": memberKey, "password": "Member-password-123", "mode": "adopt", "container_id": target})
 	return call(h, "PUT", "/api/containers/members/"+id, string(raw), admin)
 }
+
 func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
@@ -66,6 +68,7 @@ func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 		t.Fatal("accepted changed identity")
 	}
 }
+
 func TestAdoptionRejectsSecondContainerForOwner(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
@@ -119,6 +122,7 @@ func TestCandidatesListOnlyManagedContainersWithoutDocker(t *testing.T) {
 		t.Fatalf("candidate list queried Docker: %v", f.calls)
 	}
 }
+
 func TestUnmanagedAdoptionRejectsWithoutReservation(t *testing.T) {
 	h, f, _ := fixture(t)
 	id := strings.Repeat("4", 32)

@@ -108,6 +108,7 @@ func (f *fakeDocker) run(_ context.Context, _ string, args []string, input strin
 	}
 	return "", fmt.Errorf("unexpected command: %v", args)
 }
+
 func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 	t.Helper()
 	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
@@ -119,7 +120,7 @@ func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 	cfg.BaseDir = t.TempDir()
 	cfg.Image = "training:test"
 	for _, path := range []string{"alice/home", "alice/workspace", "data"} {
-		if err = os.MkdirAll(filepath.Join(cfg.BaseDir, path), 0755); err != nil {
+		if err = os.MkdirAll(filepath.Join(cfg.BaseDir, path), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -171,12 +172,14 @@ func call(h *Handler, method, path, body string, user platform.User) (int, strin
 	raw, _ := json.Marshal(value)
 	return status, string(raw)
 }
+
 func adopt(t *testing.T, h *Handler) {
 	t.Helper()
 	if err := h.Import(context.Background(), ImportOptions{}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestAdoptAndLifecycle(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
@@ -221,12 +224,16 @@ func TestAdoptAndLifecycle(t *testing.T) {
 		}
 	}
 }
+
 func TestAdoptionFailureReasons(t *testing.T) {
 	cases := []struct {
 		name, want string
 		change     func(*fakeDocker, Config)
 	}{
-		{"stopped", "运行状态", func(f *fakeDocker, _ Config) { f.c.State.Running = false; f.c.State.Status = "exited" }},
+		{"stopped", "运行状态", func(f *fakeDocker, _ Config) {
+			f.c.State.Running = false
+			f.c.State.Status = "exited"
+		}},
 		{"paused", "运行状态", func(f *fakeDocker, _ Config) { f.c.State.Paused = true }},
 		{"mount", "挂载 /home", func(f *fakeDocker, _ Config) { f.c.Mounts[0].Source = "/wrong" }},
 		{"readonly", "挂载 /home", func(f *fakeDocker, _ Config) { f.c.Mounts[0].RW = false }},
@@ -263,6 +270,7 @@ func TestAdoptionFailureReasons(t *testing.T) {
 		})
 	}
 }
+
 func TestManagedIdentityAndPermission(t *testing.T) {
 	for _, change := range []string{"daemon", "config", "replacement", "missing", "viewer"} {
 		t.Run(change, func(t *testing.T) {
@@ -301,6 +309,7 @@ func TestManagedIdentityAndPermission(t *testing.T) {
 		})
 	}
 }
+
 func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
@@ -356,6 +365,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 		t.Fatal(body)
 	}
 }
+
 func TestCreateRejectsExistingDataAndInvalidValues(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true

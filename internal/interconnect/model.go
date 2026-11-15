@@ -9,13 +9,17 @@ import (
 	"slices"
 )
 
-const Protocol = 1
-const WorkerPath = "/api/containers/interconnect"
-const ControlPath = "/api/cluster/interconnect"
-const Helper = "/usr/local/libexec/project-alpha/alpha-interconnect-helper"
+const (
+	Protocol    = 1
+	WorkerPath  = "/api/containers/interconnect"
+	ControlPath = "/api/cluster/interconnect"
+	Helper      = "/usr/local/libexec/project-alpha/alpha-interconnect-helper"
+)
 
-var nodeID = regexp.MustCompile("^[a-f0-9]{32}$")
-var containerID = regexp.MustCompile("^[a-f0-9]{64}$")
+var (
+	nodeID      = regexp.MustCompile("^[a-f0-9]{32}$")
+	containerID = regexp.MustCompile("^[a-f0-9]{64}$")
+)
 
 type Ref struct {
 	Node      string `json:"node"`
@@ -66,6 +70,7 @@ func (c Connection) Validate() error {
 	}
 	return nil
 }
+
 func ValidPool(p netip.Prefix) bool {
 	if !p.Addr().Is4() || p != p.Masked() || p.Bits() > 24 {
 		return false
@@ -77,11 +82,13 @@ func ValidPool(p netip.Prefix) bool {
 	}
 	return true
 }
+
 func Offset(addr netip.Addr, n uint32) netip.Addr {
 	b := addr.As4()
 	binary.BigEndian.PutUint32(b[:], binary.BigEndian.Uint32(b[:])+n)
 	return netip.AddrFrom4(b)
 }
+
 func Allocate(pool netip.Prefix, bits int, used map[string]bool) (netip.Prefix, error) {
 	for n := uint32(0); n < 1<<(32-pool.Bits()); n += 1 << (32 - bits) {
 		p := netip.PrefixFrom(Offset(pool.Addr(), n), bits)
@@ -151,6 +158,7 @@ func (c Config) Validate() error {
 	}
 	return nil
 }
+
 func (c Config) Local() []Endpoint {
 	var out []Endpoint
 	for _, e := range c.Endpoints {

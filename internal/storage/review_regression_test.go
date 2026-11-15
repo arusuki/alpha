@@ -27,8 +27,15 @@ func TestMountTableLongLineAndReadError(t *testing.T) {
 
 func TestScanCLIRejectsInvalidConfigBeforeScanning(t *testing.T) {
 	for _, args := range [][]string{
-		{"--max-nodes", "1"}, {"--docker-timeout", "1"}, {"--max-depth", "33"}, {"--max-nodes", "100001"}, {"--docker-timeout", "3601"},
-		{"--root", "relative"}, {"--exclude", "relative"}, {"--owner-label", "invalid label"}, {"--no-docker"},
+		{"--max-nodes", "1"},
+		{"--docker-timeout", "1"},
+		{"--max-depth", "33"},
+		{"--max-nodes", "100001"},
+		{"--docker-timeout", "3601"},
+		{"--root", "relative"},
+		{"--exclude", "relative"},
+		{"--owner-label", "invalid label"},
+		{"--no-docker"},
 	} {
 		if err := ScanCLI(context.Background(), args); err == nil {
 			t.Fatalf("accepted %v", args)

@@ -36,10 +36,10 @@ func waitAgentSession(t *testing.T, p *testPlatform, id string) object {
 	t.Fatal("agent timed out")
 	return nil
 }
+
 func configureTestAgent(t *testing.T, p *testPlatform, protocol, endpoint string) {
 	t.Helper()
 	p.Expect(200, "PUT", "/api/agent/settings", object{"revision": 1, "value": object{"provider": "opencode", "protocol": protocol, "endpoint": endpoint, "model": "test-model", "api_key": "test-secret-key", "timeout_seconds": 10}}, nil)
-
 }
 
 func TestAgentInterfacesScanToolLoopAndFollowup(t *testing.T) {
@@ -49,7 +49,7 @@ func TestAgentInterfacesScanToolLoopAndFollowup(t *testing.T) {
 			p.Login(true, "administrator", "A-test-password-123")
 			p.configure()
 			dir := filepath.Join(p.storage, "datasets")
-			os.MkdirAll(dir, 0700)
+			os.MkdirAll(dir, 0o700)
 			mustWrite(t, filepath.Join(dir, "train.parquet"), make([]byte, 16384))
 			var calls atomic.Int32
 			mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -183,7 +183,6 @@ func TestAgentInterfacesScanToolLoopAndFollowup(t *testing.T) {
 			if _, err = tool.call(context.Background(), "scan_directory", httpapi.JSONText(object{"path": dir, "depth": 1})); err != nil {
 				t.Fatalf("tool did not resolve latest revision: %v", err)
 			}
-
 		})
 	}
 }
@@ -210,7 +209,7 @@ func TestAgentSettingsPermissionsAndPersistence(t *testing.T) {
 		t.Fatal("API key was not encrypted in the database")
 	}
 	keyInfo, err := os.Stat(filepath.Join(p.db.Directory, apiKeyFile))
-	if err != nil || keyInfo.Mode().Perm() != 0600 {
+	if err != nil || keyInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("encryption key file permissions: %v, %v", keyInfo, err)
 	}
 	p.Expect(409, "PUT", "/api/agent/settings", object{"revision": 1, "value": value}, nil)
@@ -270,7 +269,7 @@ func TestAgentAPIKeyEncryptionRejectsMissingKeyAndTampering(t *testing.T) {
 	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
 		t.Fatal("missing encryption key was silently recreated")
 	}
-	if err := os.WriteFile(keyPath, key, 0600); err != nil {
+	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.db.SQL.Exec("UPDATE agent_settings SET api_key_ciphertext=? WHERE id=1", "v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); err != nil {
@@ -293,7 +292,10 @@ func TestAgentCancellationAndSessionIsolation(t *testing.T) {
 		<-r.Context().Done()
 		close(disconnected)
 	}))
-	defer func() { p.agent.Close(); mock.Close() }()
+	defer func() {
+		p.agent.Close()
+		mock.Close()
+	}()
 	configureTestAgent(t, p, "responses", mock.URL)
 	start := p.Expect(202, "POST", "/api/agent/sessions", object{"message": "test cancellation"}, nil)
 	id := httpapi.String(start["id"])
@@ -341,7 +343,10 @@ func TestAgentProviderErrorsAndEndpoint(t *testing.T) {
 		status int
 		body   string
 	}{{401, `{"error":"secret-key-value"}`}, {200, `{"choices":[]}`}, {200, `{"choices":[{"message":null}]}`}, {200, `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`}, {200, `{"choices":[{"message":{"tool_calls":[{"id":"a","type":"function","function":{"name":"x","arguments":"{}"}},{"id":"a","type":"function","function":{"name":"x","arguments":"{}"}}]}}]}`}} {
-		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(test.status); fmt.Fprint(w, test.body) }))
+		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(test.status)
+			fmt.Fprint(w, test.body)
+		}))
 		c := defaultConfig()
 		c.Protocol = "completions"
 		c.Endpoint = mock.URL

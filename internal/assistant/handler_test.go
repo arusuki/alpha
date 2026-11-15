@@ -39,9 +39,13 @@ UPDATE agent_settings SET value=json_set(value,'$.model','test');`)
 		t.Fatal(err)
 	}
 	h := New(db, func(context.Context, platform.User, ToolCall) (any, error) { return nil, nil })
-	t.Cleanup(func() { h.Close(); db.SQL.Close() })
+	t.Cleanup(func() {
+		h.Close()
+		db.SQL.Close()
+	})
 	return h
 }
+
 func call(h *Handler, user, method, path, body string) (int, any, error) {
 	role := "admin"
 	if user == "viewer" {
@@ -51,6 +55,7 @@ func call(h *Handler, user, method, path, body string) (int, any, error) {
 	req.Header.Set("Content-Type", "application/json")
 	return h.Dispatch(httptest.NewRecorder(), req, platform.User{ID: user, Username: user, Role: role})
 }
+
 func assertStatus(t *testing.T, err error, want int) {
 	t.Helper()
 	var api *httpapi.Error
@@ -58,11 +63,13 @@ func assertStatus(t *testing.T, err error, want int) {
 		t.Fatalf("want %d, got %v", want, err)
 	}
 }
+
 func output(in input) result {
 	state, _ := json.Marshal(map[string]any{"user_id": in.UserID, "session_id": in.SessionID})
 	memory, _ := json.Marshal([]map[string]string{{"user_id": in.UserID, "memory": "GPU first"}})
 	return result{"ready", state, memory}
 }
+
 func TestSessionMemoryIsolationAndFailureAtomicity(t *testing.T) {
 	h := setup(t)
 	h.run = func(_ context.Context, in input, _ func(ToolCall) (any, error)) (result, error) {
@@ -133,6 +140,7 @@ func TestSessionMemoryIsolationAndFailureAtomicity(t *testing.T) {
 		t.Fatal("clearing memory deleted session", err)
 	}
 }
+
 func TestBusyRevocationAndInvalidRuntimeState(t *testing.T) {
 	h := setup(t)
 	release, err := h.acquire("alice")
@@ -165,6 +173,7 @@ func TestBusyRevocationAndInvalidRuntimeState(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
 func TestRuntimeUnavailable(t *testing.T) {
 	client := &serviceClient{socket: filepath.Join(t.TempDir(), "absent.sock")}
 	_, err := client.run(context.Background(), input{}, nil)

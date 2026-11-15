@@ -18,7 +18,7 @@ func TestControlKeyInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "control.pub")
-	if err := os.WriteFile(path, []byte(testKey+" file comment\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(testKey+" file comment\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := flags.addFile(path); err != nil {
@@ -35,7 +35,7 @@ func TestControlKeyInputs(t *testing.T) {
 			t.Fatalf("accepted %q", raw)
 		}
 	}
-	if err := os.WriteFile(path, []byte(strings.Repeat("a", 16385)), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", 16385)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := flags.addFile(path); err == nil {
@@ -67,6 +67,7 @@ func TestControlKeyInputs(t *testing.T) {
 		}
 	}
 }
+
 func controlStore(t *testing.T, keys []string) (keyStore, installation) {
 	t.Helper()
 	s, c := testKeyStore(t)
@@ -75,14 +76,15 @@ func controlStore(t *testing.T, keys []string) (keyStore, installation) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(s.path, "installation.json"), raw, 0644); err != nil {
+	if err = os.WriteFile(filepath.Join(s.path, "installation.json"), raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(s.path, "worker_authorized_keys"), controlAuthorizedKeys(keys), 0644); err != nil {
+	if err = os.WriteFile(filepath.Join(s.path, "worker_authorized_keys"), controlAuthorizedKeys(keys), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return s, c
 }
+
 func TestAppendControlKeysFromEmptyAndRejectMemberUse(t *testing.T) {
 	s, c := controlStore(t, []string{})
 	r, _, err := s.open()
@@ -105,14 +107,21 @@ func TestAppendControlKeysFromEmptyAndRejectMemberUse(t *testing.T) {
 	}
 	// Even an in-flight command holding the old, empty manifest must reject new control keys.
 	for _, key := range current.ControlKeys {
-		if _, err = updateKeys(r, c, func(v *keySnapshot) error { ensurePoolKeys(v, key); return nil }); err == nil {
+		if _, err = updateKeys(r, c, func(v *keySnapshot) error {
+			ensurePoolKeys(v, key)
+			return nil
+		}); err == nil {
 			t.Fatal("control key entered member pool")
 		}
 	}
 }
+
 func TestAppendControlKeyConflictAndRollback(t *testing.T) {
 	s, _ := controlStore(t, []string{managerTestKey})
-	if _, err := s.update(func(v *keySnapshot) error { ensurePoolKeys(v, testKey); return nil }); err != nil {
+	if _, err := s.update(func(v *keySnapshot) error {
+		ensurePoolKeys(v, testKey)
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	manifest := filepath.Join(s.path, "installation.json")
@@ -124,7 +133,10 @@ func TestAppendControlKeyConflictAndRollback(t *testing.T) {
 	if !bytes.Equal(old, actual) {
 		t.Fatal("conflict changed manifest")
 	}
-	if _, err := s.update(func(v *keySnapshot) error { v.Keys = map[string]string{}; return nil }); err != nil {
+	if _, err := s.update(func(v *keySnapshot) error {
+		v.Keys = map[string]string{}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	failingWrite := func(path string, raw []byte, mode os.FileMode) error {
@@ -145,6 +157,7 @@ func TestAppendControlKeyConflictAndRollback(t *testing.T) {
 		t.Fatal("failed append changed authorization")
 	}
 }
+
 func TestInstallationRequiresCurrentControlKeyList(t *testing.T) {
 	for _, kind := range []string{"old-version", "old-field", "null", "duplicate", "invalid"} {
 		t.Run(kind, func(t *testing.T) {
@@ -163,7 +176,7 @@ func TestInstallationRequiresCurrentControlKeyList(t *testing.T) {
 			if kind == "old-field" {
 				raw = []byte(strings.Replace(string(raw), `"control_keys":[]`, `"control_key":"`+managerTestKey+`"`, 1))
 			}
-			if err := os.WriteFile(filepath.Join(s.path, "installation.json"), raw, 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(s.path, "installation.json"), raw, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if r, _, err := s.open(); err == nil {

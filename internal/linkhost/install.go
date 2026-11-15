@@ -17,17 +17,21 @@ import (
 	"strings"
 	"syscall"
 
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
-const sudoers = "/etc/sudoers.d/project-alpha-interconnect"
-const dropin = "/etc/systemd/system/docker.service.d/project-alpha-interconnect.conf"
-const bootGuard = "[Service]\nExecStartPre=" + link.Helper + " guard\n"
+const (
+	sudoers   = "/etc/sudoers.d/project-alpha-interconnect"
+	dropin    = "/etc/systemd/system/docker.service.d/project-alpha-interconnect.conf"
+	bootGuard = "[Service]\nExecStartPre=" + link.Helper + " guard\n"
+)
 
 func sudoRule(account string) string {
 	return "# project-alpha interconnect\n" + account + " ALL=(root) NOPASSWD: " + link.Helper + " \"\"\n"
 }
+
 func secureDir(path string) error {
 	if path != "/" {
 		if err := secureDir(filepath.Dir(path)); err != nil {
@@ -36,7 +40,7 @@ func secureDir(path string) error {
 	}
 	st, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		if err = os.Mkdir(path, 0755); err != nil {
+		if err = os.Mkdir(path, 0o755); err != nil {
 			return err
 		}
 		st, err = os.Lstat(path)
@@ -45,11 +49,12 @@ func secureDir(path string) error {
 		return err
 	}
 	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || !st.IsDir() || sys.Uid != 0 || st.Mode().Perm()&0022 != 0 {
+	if !ok || !st.IsDir() || sys.Uid != 0 || st.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("目录必须由 root 拥有且普通用户不可写: %s", path)
 	}
 	return nil
 }
+
 func Init(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" {
 		fmt.Fprintln(out, "project-alpha interconnect init [--user USER] [--data-dir DIR] [--uninstall]")
@@ -181,28 +186,30 @@ func Init(ctx context.Context, args []string, out io.Writer) error {
 	if err = writeInstall(install); err != nil {
 		return err
 	}
-	if err = atomicFile(link.Helper, helper, 0755); err != nil {
+	if err = atomicFile(link.Helper, helper, 0o755); err != nil {
 		return err
 	}
-	if err = atomicFile(dropin, []byte(bootGuard), 0644); err != nil {
+	if err = atomicFile(dropin, []byte(bootGuard), 0o644); err != nil {
 		return err
 	}
 	if _, err = h.run(nil, "", "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err = atomicFile(sudoers, []byte(sudoRule(*account)), 0440); err != nil {
+	if err = atomicFile(sudoers, []byte(sudoRule(*account)), 0o440); err != nil {
 		return err
 	}
 	install.PreviousDigest = ""
 	return writeInstall(install)
 }
+
 func writeInstall(v installation) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	return atomicFile(stateDir+"/install.json", b, 0600)
+	return atomicFile(stateDir+"/install.json", b, 0o600)
 }
+
 func uninstall(ctx context.Context) error {
 	h, lock, err := load(ctx)
 	if err != nil {

@@ -19,8 +19,9 @@ import (
 	"time"
 
 	"project-alpha/internal/buildinfo"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 type options struct {
@@ -276,7 +277,7 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 	}
 	// Serialize installations even when roles use distinct data directories.
 	if !o.check && !o.bootstrap {
-		f, err := os.OpenFile(filepath.Join(o.binDir, ".alpha-updater.lock"), os.O_CREATE|os.O_RDWR, 0600)
+		f, err := os.OpenFile(filepath.Join(o.binDir, ".alpha-updater.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			return err
 		}
@@ -556,7 +557,7 @@ func executableVersion(ctx context.Context, path, name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("expected a regular executable: %s", path)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -571,6 +572,7 @@ func executableVersion(ctx context.Context, path, name string) (string, error) {
 	}
 	return fields[1], nil
 }
+
 func backupDatabase(db *platform.Database, out io.Writer) (string, error) {
 	path := filepath.Join(db.Directory, "platform.sqlite3.backup-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
 	if err := db.BackupDatabase(path); err != nil {

@@ -23,6 +23,7 @@ func (r *hostCoverageRecords) Query(id, operation string, fields map[string]json
 	}
 	return object{"revision": 0, "host_allocated": int64(512 << 20), "covered_allocated": int64(0), "docker_allocated": int64(0), "remaining_allocated": int64(512 << 20), "remaining_count": 1, "remaining": []object{{"path": r.root, "host_allocated": int64(512 << 20), "kind": "folded", "next_tool": "scan_directory", "depth": 1}}}, nil
 }
+
 func (r *hostCoverageRecords) Explore(actor, id, path string, revision int64, depth int) (object, error) {
 	r.scans.Add(1)
 	return r.Records.Explore(actor, id, path, revision, depth)

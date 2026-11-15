@@ -38,18 +38,23 @@ func (s *remoteRecords) call(ctx context.Context, body any) (map[string]any, err
 func (s *remoteRecords) Job(id string) (map[string]any, error) {
 	return s.call(context.Background(), map[string]any{"operation": "job", "id": id})
 }
+
 func (s *remoteRecords) StartOverview(actor string) (map[string]any, error) {
 	return s.call(context.Background(), map[string]any{"operation": "start"})
 }
+
 func (s *remoteRecords) Cancel(id, actor string) (map[string]any, error) {
 	return s.call(context.Background(), map[string]any{"operation": "cancel", "id": id})
 }
+
 func (s *remoteRecords) Query(id, operation string, fields map[string]json.RawMessage) (map[string]any, error) {
 	return s.call(context.Background(), map[string]any{"operation": "query", "id": id, "query": operation, "fields": fields})
 }
+
 func (s *remoteRecords) Explore(actor, id, path string, revision int64, depth int) (map[string]any, error) {
 	return s.call(context.Background(), map[string]any{"operation": "explore", "id": id, "path": path, "revision": revision, "depth": depth})
 }
+
 func (s *remoteRecords) Wait(ctx context.Context, id string, check func() error) error {
 	for {
 		if err := ctx.Err(); err != nil {
@@ -69,12 +74,15 @@ func (s *remoteRecords) Wait(ctx context.Context, id string, check func() error)
 		}
 	}
 }
+
 func (s *remoteRecords) DeleteReportPaths(ctx context.Context, actor, id string, paths []string, password []byte, result func(string, string, string) error) error {
 	return s.deletePaths(ctx, id, paths, password, result, false)
 }
+
 func (s *remoteRecords) DeleteHostReportPaths(ctx context.Context, actor, id string, paths []string, password []byte, result func(string, string, string) error) error {
 	return s.deletePaths(ctx, id, paths, password, result, true)
 }
+
 func (s *remoteRecords) deletePaths(ctx context.Context, id string, paths []string, password []byte, result func(string, string, string) error, host bool) error {
 	defer clear(password)
 	user, err := s.control.agentUser(s.nodeID, s.userID)

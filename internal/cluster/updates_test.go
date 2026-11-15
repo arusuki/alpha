@@ -107,6 +107,7 @@ func TestMismatchedBusinessProtocolKeepsHealthAndUpdates(t *testing.T) {
 		t.Fatalf("remote failure not cleared: %s", r.Body.String())
 	}
 }
+
 func TestUpdateEndpointsRequireAdminAndCSRF(t *testing.T) {
 	f := setup(t)
 	r := httptest.NewRequest("POST", "http://127.0.0.1/api/updates/control/update", strings.NewReader(`{}`))
@@ -367,14 +368,20 @@ func TestUpdateDeliveryIsIndependentAndTokenRotationIsOrdered(t *testing.T) {
 	h := &Control{Updates: m, client: http.DefaultClient}
 	slowNode := Node{ID: "slow", URL: slow.URL}
 	slowDone := make(chan struct{})
-	go func() { defer close(slowDone); h.syncUpdateNode(context.Background(), slowNode) }()
+	go func() {
+		defer close(slowDone)
+		h.syncUpdateNode(context.Background(), slowNode)
+	}()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
 		t.Fatal("slow delivery did not start")
 	}
 	fastDone := make(chan struct{})
-	go func() { defer close(fastDone); h.syncUpdateNode(context.Background(), Node{ID: "fast", URL: fast.URL}) }()
+	go func() {
+		defer close(fastDone)
+		h.syncUpdateNode(context.Background(), Node{ID: "fast", URL: fast.URL})
+	}()
 	select {
 	case <-fastDone:
 	case <-time.After(time.Second):

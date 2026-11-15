@@ -20,8 +20,9 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
 	"project-alpha/internal/containerorigin"
+
+	"golang.org/x/sys/unix"
 )
 
 const controlPath = "/_rootless/control"
@@ -55,13 +56,13 @@ func runDaemon(o options) (retErr error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	if err := rootDirectory(runtimeDirectory, 0755); err != nil {
+	if err := rootDirectory(runtimeDirectory, 0o755); err != nil {
 		return err
 	}
-	if err := rootDirectory(stateDirectory, 0700); err != nil {
+	if err := rootDirectory(stateDirectory, 0o700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(runtimeDirectory+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0600)
+	lock, err := os.OpenFile(runtimeDirectory+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return err
 	}
@@ -97,7 +98,7 @@ func runDaemon(o options) (retErr error) {
 		return err
 	}
 	origins := originStore{directory: stateDirectory + "/origins"}
-	if err = rootDirectory(origins.directory, 0700); err != nil {
+	if err = rootDirectory(origins.directory, 0o700); err != nil {
 		lease.Close()
 		return err
 	}
@@ -142,7 +143,7 @@ func runDaemon(o options) (retErr error) {
 	}
 	defer listener.Close()
 	if err = os.Chown(o.ControlSocket, 0, o.SocketGID); err == nil {
-		err = os.Chmod(o.ControlSocket, 0660)
+		err = os.Chmod(o.ControlSocket, 0o660)
 	}
 	if err != nil {
 		return err
@@ -156,7 +157,7 @@ func runDaemon(o options) (retErr error) {
 	}
 	defer business.Close()
 	if err = os.Chown(d.businessSocket, int(u.UID), int(u.GID)); err == nil {
-		err = os.Chmod(d.businessSocket, 0660)
+		err = os.Chmod(d.businessSocket, 0o660)
 	}
 	if err != nil {
 		return err
@@ -191,6 +192,7 @@ func unixTransport(socket string) *http.Transport {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}, DisableCompression: true}
 }
+
 func (d *daemon) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(controlPath, d.control)
@@ -199,6 +201,7 @@ func (d *daemon) handler() http.Handler {
 	mux.Handle("/", d.audit.proxy(layout(d.user).Socket))
 	return mux
 }
+
 func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "需要 POST", http.StatusMethodNotAllowed)
@@ -298,6 +301,7 @@ func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
 }
+
 func (d *daemon) logs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "需要 GET", 405)
@@ -313,7 +317,10 @@ func (d *daemon) logs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(200)
 	_ = http.NewResponseController(w).Flush()
@@ -355,6 +362,7 @@ func clientRequest(o options, args []string) (string, error) {
 	}
 	return result.Output, nil
 }
+
 func clientDockerEnv() []string {
 	var env []string
 	for _, entry := range os.Environ() {
@@ -367,6 +375,7 @@ func clientDockerEnv() []string {
 	}
 	return env
 }
+
 func runClient(o options, args []string) error {
 	if o.Command == "docker" {
 		return execCommand(append([]string{"docker", "--host", "unix://" + o.ControlSocket}, o.Args...), clientDockerEnv())

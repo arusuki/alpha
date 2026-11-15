@@ -23,7 +23,9 @@ func TestResolveCurrentOwnership(t *testing.T) {
 		{"child", map[string]string{"member": "alice"}, "alice"},
 		{"child", map[string]string{"member": "alice", "child": "bob"}, "bob"},
 		{"child", map[string]string{"member": "alice", "parent": ""}, ""},
-		{"child", nil, ""}, {"missing", nil, ""}, {"cycle-a", nil, ""},
+		{"child", nil, ""},
+		{"missing", nil, ""},
+		{"cycle-a", nil, ""},
 	} {
 		if got := Resolve(tc.id, tc.owners, parents); got != tc.want {
 			t.Fatalf("%s: got %q want %q", tc.id, got, tc.want)

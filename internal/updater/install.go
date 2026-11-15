@@ -52,7 +52,7 @@ func install(directory, stage string, files []binary, databaseBackup string, mig
 	for _, file := range files {
 		fmt.Fprintf(&journal, "%s previous_file=%t\n", file.destination, existed[file.destination])
 	}
-	f, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -124,6 +124,7 @@ func install(directory, stage string, files []binary, databaseBackup string, mig
 	}
 	return nil
 }
+
 func syncDirectory(path string) error {
 	f, err := os.Open(path)
 	if err != nil {

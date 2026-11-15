@@ -35,6 +35,7 @@ func initializeProvision(tx *sql.Tx) error {
  `)
 	return err
 }
+
 func (h *Control) initProvision() error {
 	h.Bastion = bastion.NewHandler(h.DB)
 	h.Members.Options = h.registrationOptions
@@ -98,12 +99,14 @@ func (h *Control) initProvision() error {
 	go h.provisionLoop(ctx)
 	return nil
 }
+
 func (h *Control) wakeProvision() {
 	select {
 	case h.provisionWake <- struct{}{}:
 	default:
 	}
 }
+
 func (h *Control) provisionLoop(ctx context.Context) {
 	defer close(h.provisionDone)
 	ticker := time.NewTicker(2 * time.Second)
@@ -154,6 +157,7 @@ func (h *Control) provisionLoop(ctx context.Context) {
 		}
 	}
 }
+
 func (h *Control) provisionMember(ctx context.Context, id string) error {
 	var name, key, status string
 	if err := h.DB.SQL.QueryRow("SELECT username,ssh_public_key,status FROM members WHERE id=?", id).Scan(&name, &key, &status); err != nil {
@@ -292,6 +296,7 @@ func (h *Control) applyMemberNode(ctx context.Context, id, nodeID, name, key str
 	}
 	return callErr
 }
+
 func (h *Control) memberID(r *http.Request) (string, error) {
 	value := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if len(value) != 64 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
@@ -305,6 +310,7 @@ func (h *Control) memberID(r *http.Request) (string, error) {
 	}
 	return id, err
 }
+
 func (h *Control) memberResources(id string) (*memberResourceView, error) {
 	v, err := h.readMemberResources(id)
 	if err != nil {
@@ -354,6 +360,7 @@ func (h *Control) readMemberResources(id string) (*memberResourceView, error) {
 	}
 	return v, rows.Err()
 }
+
 func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request, id, action string, admin bool, actor string) (int, any, error) {
 	if action == "resources" && r.Method == "GET" {
 		v, e := h.memberResources(id)
@@ -505,6 +512,7 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 	v, e := h.memberResources(id)
 	return 202, v, e
 }
+
 func (h *Control) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	if !strings.HasPrefix(r.URL.Path, "/api/members/me/") {
 		return 0, nil, nil
@@ -515,6 +523,7 @@ func (h *Control) memberPublic(w http.ResponseWriter, r *http.Request) (int, any
 	}
 	return h.dispatchMemberResource(w, r, id, strings.TrimPrefix(r.URL.Path, "/api/members/me/"), false, id)
 }
+
 func memberAdminRoute(path string) (string, string, bool) {
 	parts := strings.Split(strings.TrimPrefix(path, "/api/members/"), "/")
 	if strings.HasPrefix(path, "/api/members/") && len(parts) <= 2 && identifier.MatchString(parts[0]) {

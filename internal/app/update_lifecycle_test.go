@@ -29,7 +29,7 @@ func TestStartupReevaluatesSavedRelease(t *testing.T) {
 			}
 			root := t.TempDir()
 			directory := filepath.Join(root, "data")
-			if err := os.Mkdir(directory, 0700); err != nil {
+			if err := os.Mkdir(directory, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			binary := filepath.Join(root, "project-alpha")
@@ -39,7 +39,7 @@ func TestStartupReevaluatesSavedRelease(t *testing.T) {
 				t.Fatalf("build: %v: %s", err, output)
 			}
 			helper := filepath.Join(root, "alpha-updater")
-			if err := os.WriteFile(helper, []byte("#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 3; fi\nexit 0\n"), 0700); err != nil {
+			if err := os.WriteFile(helper, []byte("#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 3; fi\nexit 0\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			m, err := updates.New(directory, role, strings.Repeat("a", 32))
@@ -115,7 +115,7 @@ func TestUpdaterHandoffReleasedLock(t *testing.T) {
 			lock.Close()
 			t.Fatal("service released its lock before download")
 		}
-		if err := os.WriteFile(filepath.Join(directory, "prepare-started"), nil, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(directory, "prepare-started"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		ready := false
@@ -160,10 +160,11 @@ func TestUpdaterHandoffReleasedLock(t *testing.T) {
 	if plan.Role != "worker" || plan.Proxy != "http://127.0.0.1:7890" || plan.Repo != "arusuki/alpha" || len(plan.Arguments) == 0 || plan.Arguments[0] != "serve" {
 		t.Fatalf("invalid handoff: %+v", plan)
 	}
-	if err = os.WriteFile(filepath.Join(directory, "handoff-checked"), []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(directory, "handoff-checked"), []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func TestWebUpdateClosesServiceBeforeExec(t *testing.T) {
 	root := t.TempDir()
 	directory := filepath.Join(root, "data")
@@ -177,7 +178,7 @@ func TestWebUpdateClosesServiceBeforeExec(t *testing.T) {
 	// Test executable checks the real process's released lock after exec.
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
 	script := "#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 3; exit 0; fi\nif [ \"$1\" = _prepare ]; then export ALPHA_TEST_PREPARING=1; fi\nexec " + quote(os.Args[0]) + " -test.run=^TestUpdaterHandoffReleasedLock$\n"
-	if err := os.WriteFile(helper, []byte(script), 0700); err != nil {
+	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	logfile, err := os.Create(filepath.Join(root, "service.log"))
@@ -258,7 +259,7 @@ func TestWebUpdateClosesServiceBeforeExec(t *testing.T) {
 	if response.StatusCode != 200 || !strings.Contains(string(body), `"update_state":"downloading"`) {
 		t.Fatalf("service unavailable during download: %s", body)
 	}
-	if err := os.WriteFile(filepath.Join(directory, "prepare-release"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "prepare-release"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	select {

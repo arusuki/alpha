@@ -71,6 +71,7 @@ func (r *reportFixture) Explore(actor, id, path string, revision int64, depth in
 	r.revision.Add(1)
 	return object{"id": fmt.Sprintf("detail-%d", r.scans.Load())}, nil
 }
+
 func (r *reportFixture) Wait(ctx context.Context, id string, check func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -539,9 +540,15 @@ func TestReportRejectsInventedPathsMappingsAndSizes(t *testing.T) {
 		change func(*reportFinding)
 	}{
 		{"other container", func(f *reportFinding) { f.Path = "/private/container-99/model" }},
-		{"invented child", func(f *reportFinding) { f.Path += "/invented"; f.ContainerPath += "/invented" }},
+		{"invented child", func(f *reportFinding) {
+			f.Path += "/invented"
+			f.ContainerPath += "/invented"
+		}},
 		{"wrong mapping", func(f *reportFinding) { f.ContainerPath = "/wrong" }},
-		{"invented size", func(f *reportFinding) { n := int64(9999); f.Bytes = &n }},
+		{"invented size", func(f *reportFinding) {
+			n := int64(9999)
+			f.Bytes = &n
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := fixtureReport(group)

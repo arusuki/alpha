@@ -47,34 +47,36 @@ type Warning struct {
 
 const maxRetainedDetailNodes = 200000
 
-type MountInfo struct{ Path, FS string }
-type inode struct{ Dev, Ino uint64 }
-type Scanner struct {
-	StreamDirectory                       bool
-	Ledger                                map[string]InodeRecord
-	currentRecord                         InodeRecord
-	Analysis                              *FileAnalysis
-	Config                                Config
-	Mounts                                []MountInfo
-	Progress                              func(object) error
-	ContainerProgress                     *containerProgress
-	seen                                  map[inode]string
-	retained                              map[string]bool
-	omittedTargets                        map[string]map[string]bool
-	required                              map[string]bool
-	skip                                  map[string]bool
-	devices                               map[uint64]string
-	deviceAllocated                       map[uint64]int64
-	capacities                            map[uint64]scanCapacity
-	virtualDevices                        map[uint64]bool
-	RequireReadOnly                       bool
-	DetailRoots                           map[string]bool
-	rootDevice                            uint64
-	Nodes, Visited, ErrorCount, Allocated int64
-	OmittedReferences                     int64
-	Errors                                []Warning
-	started, lastReport                   time.Time
-}
+type (
+	MountInfo struct{ Path, FS string }
+	inode     struct{ Dev, Ino uint64 }
+	Scanner   struct {
+		StreamDirectory                       bool
+		Ledger                                map[string]InodeRecord
+		currentRecord                         InodeRecord
+		Analysis                              *FileAnalysis
+		Config                                Config
+		Mounts                                []MountInfo
+		Progress                              func(object) error
+		ContainerProgress                     *containerProgress
+		seen                                  map[inode]string
+		retained                              map[string]bool
+		omittedTargets                        map[string]map[string]bool
+		required                              map[string]bool
+		skip                                  map[string]bool
+		devices                               map[uint64]string
+		deviceAllocated                       map[uint64]int64
+		capacities                            map[uint64]scanCapacity
+		virtualDevices                        map[uint64]bool
+		RequireReadOnly                       bool
+		DetailRoots                           map[string]bool
+		rootDevice                            uint64
+		Nodes, Visited, ErrorCount, Allocated int64
+		OmittedReferences                     int64
+		Errors                                []Warning
+		started, lastReport                   time.Time
+	}
+)
 
 func within(path, root string) bool {
 	if path == root {
@@ -122,7 +124,10 @@ func mountTable() []MountInfo {
 func parseMountTable(r io.Reader) ([]MountInfo, error) {
 	result := []MountInfo{}
 	unescape := func(s string) string {
-		return mountEscape.ReplaceAllStringFunc(s, func(s string) string { v, _ := strconv.ParseUint(s[1:], 8, 8); return string(rune(v)) })
+		return mountEscape.ReplaceAllStringFunc(s, func(s string) string {
+			v, _ := strconv.ParseUint(s[1:], 8, 8)
+			return string(rune(v))
+		})
 	}
 	// Overlay mount options can exceed Scanner's default 64 KiB token limit.
 	lines := bufio.NewReader(r)
@@ -143,6 +148,7 @@ func parseMountTable(r io.Reader) ([]MountInfo, error) {
 		}
 	}
 }
+
 func newScanner(c Config, mounts []MountInfo, progress func(object) error) *Scanner {
 	if mounts == nil {
 		mounts = mountTable()
@@ -162,6 +168,7 @@ func newScanner(c Config, mounts []MountInfo, progress func(object) error) *Scan
 	}
 	return s
 }
+
 func (s *Scanner) report(path string, force bool) error {
 	if s.Progress != nil && (force || time.Since(s.lastReport) >= 500*time.Millisecond) {
 		s.lastReport = time.Now()
@@ -189,12 +196,14 @@ func (s *Scanner) report(path string, force bool) error {
 	}
 	return nil
 }
+
 func (s *Scanner) recordError(path string, err error) {
 	s.ErrorCount++
 	if len(s.Errors) < 200 {
 		s.Errors = append(s.Errors, Warning{path, err.Error()})
 	}
 }
+
 func (s *Scanner) begin(path string, root bool) (*Node, *os.File) {
 	s.currentRecord = InodeRecord{}
 	s.Visited++
@@ -292,6 +301,7 @@ func (s *Scanner) begin(path string, root bool) (*Node, *os.File) {
 	}
 	return n, nil
 }
+
 func aggregate(parent, child *Node) {
 	if parent.DeviceAllocated == nil {
 		parent.DeviceAllocated = map[string]int64{}
@@ -307,6 +317,7 @@ func aggregate(parent, child *Node) {
 	parent.PermissionDenied += child.PermissionDenied
 	parent.OmittedReferences += child.OmittedReferences
 }
+
 func (s *Scanner) walk(ctx context.Context, path string) (*Node, error) {
 	type frame struct {
 		node        *Node
@@ -466,6 +477,7 @@ func (s *Scanner) walk(ctx context.Context, path string) (*Node, error) {
 	}
 	return root, nil
 }
+
 func (s *Scanner) Scan(ctx context.Context, paths []string) (*Node, error) {
 	unique := map[string]bool{}
 	for _, p := range paths {
@@ -553,6 +565,7 @@ func (s *Scanner) Scan(ctx context.Context, paths []string) (*Node, error) {
 	}
 	return tree, nil
 }
+
 func (s *Scanner) filesystems() []object {
 	result := []object{}
 	devices := make([]uint64, 0, len(s.devices))
@@ -694,8 +707,9 @@ func buildSnapshotWithDocker(ctx context.Context, c Config, progress func(object
 	}
 	return &Snapshot{Accounting: physical.Accounting, SchemaVersion: snapshotVersion, Host: host, FinishedAt: time.Now().UTC().Format(time.RFC3339Nano), Docker: metadata, Tree: tree, Resources: resources, Containers: containers, Filesystems: physical.Filesystems, Warnings: warnings, Scan: object{"max_depth": c.MaxDepth, "max_nodes": c.MaxNodes, "retained_nodes": physical.Nodes, "visited_entries": physical.Visited, "omitted_references": physical.OmittedReferences, "error_count": physical.ErrorCount, "excluded_entries": tree.Excluded, "permission_denied": tree.PermissionDenied, "euid": physical.EUID, "backend": physical.Backend, "writable_layers": layers, "excludes": physical.Excludes, "scope": "docker-resources-and-explicit-roots", "accounting": "st_blocks*512; inode dedup; symlinks not followed; nested roots counted once"}}, nil
 }
+
 func atomicWrite(path string, value any) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".scan-*.json")

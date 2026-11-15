@@ -135,7 +135,7 @@ func TestDockerHelperScanModesIntegration(t *testing.T) {
 	const files = 32768
 	for i := 0; i < 128; i++ {
 		branch := filepath.Join(root, strconv.Itoa(i))
-		if err := os.Mkdir(branch, 0700); err != nil {
+		if err := os.Mkdir(branch, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		for j := 0; j < files/128; j++ {

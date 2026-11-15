@@ -123,8 +123,11 @@ func TestDistributeScanScheduleValidationAndAuthorization(t *testing.T) {
 		ids    []string
 		status int
 	}{
-		{"empty", []string{}, 400}, {"duplicate", []string{id, id}, 400}, {"invalid", []string{id, "bad"}, 400},
-		{"missing", []string{id, strings.Repeat("c", 32)}, 404}, {"registry", []string{id, registryID}, 400},
+		{"empty", []string{}, 400},
+		{"duplicate", []string{id, id}, 400},
+		{"invalid", []string{id, "bad"}, 400},
+		{"missing", []string{id, strings.Repeat("c", 32)}, 404},
+		{"registry", []string{id, registryID}, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requireStatus(t, f.request(t, "POST", "/api/cluster/scan-schedule", map[string]any{"node_ids": tc.ids, "schedule": plan}), tc.status)

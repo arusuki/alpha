@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
-
 	"project-alpha/internal/fsutil"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 // DatabaseVersion identifies the combined schema and persisted event formats.
@@ -46,7 +46,7 @@ func RandomHex(n int) string {
 // OpenDatabase initializes new data with platform and module tables in one transaction.
 func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
 	directory = fsutil.Canonical(directory)
-	if err := os.MkdirAll(directory, 0700); err != nil {
+	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(directory, "platform.sqlite3")
@@ -56,7 +56,10 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	fail := func(err error) (*Database, error) { db.Close(); return nil, err }
+	fail := func(err error) (*Database, error) {
+		db.Close()
+		return nil, err
+	}
 	tx, err := db.Begin()
 	if err != nil {
 		return fail(err)
@@ -99,11 +102,12 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 	if err = tx.Commit(); err != nil {
 		return fail(err)
 	}
-	if err = os.Chmod(path, 0600); err != nil {
+	if err = os.Chmod(path, 0o600); err != nil {
 		return fail(err)
 	}
 	return &Database{db, directory}, nil
 }
+
 func Rows(q Queryer, query string, args ...any) ([]object, error) {
 	rs, err := q.Query(query, args...)
 	if err != nil {
@@ -136,10 +140,12 @@ func Rows(q Queryer, query string, args ...any) ([]object, error) {
 	}
 	return out, rs.Err()
 }
+
 func Audit(e executor, actor, action, detail string) error {
 	_, err := e.Exec("INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)", Now(), actor, action, detail)
 	return err
 }
+
 func (d *Database) Transaction(fn func(*sql.Tx) error) error {
 	tx, err := d.SQL.Begin()
 	if err != nil {

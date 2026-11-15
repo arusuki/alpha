@@ -16,9 +16,10 @@ import (
 	"testing"
 	"time"
 
-	web "project-alpha/dist"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	web "project-alpha/dist"
 )
 
 type object = map[string]any
@@ -32,11 +33,13 @@ func testStore(t *testing.T) *Store {
 	t.Cleanup(func() { db.SQL.Close() })
 	return &Store{db}
 }
+
 func rawProfile(v object) map[string]json.RawMessage {
 	var out map[string]json.RawMessage
 	json.Unmarshal([]byte(httpapi.JSONText(v)), &out)
 	return out
 }
+
 func expectError(t *testing.T, err error, code int) {
 	t.Helper()
 	var api *httpapi.Error
@@ -44,6 +47,7 @@ func expectError(t *testing.T, err error, code int) {
 		t.Fatalf("expected status %d, got %v", code, err)
 	}
 }
+
 func exampleSchema() Schema {
 	return Schema{Revision: 1, Fields: []Field{
 		{Key: "full_name", Label: "姓名", Type: "text", Required: true},
@@ -51,9 +55,11 @@ func exampleSchema() Schema {
 		{Key: "group", Label: "组别", Type: "select", Options: []string{"A组", "B组"}},
 	}}
 }
+
 func validRegistration(code string) Registration {
 	return Registration{Password: "Member-password-123", SSHKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f", Username: "alice", InvitationCode: code, SchemaRevision: 2, Profile: rawProfile(object{"full_name": " 张三 ", "degree": "博士"})}
 }
+
 func TestRegistrationQuotaValidationAndPersistence(t *testing.T) {
 	s := testStore(t)
 	if _, err := s.SaveSchema(exampleSchema(), "operator"); err != nil {
@@ -64,10 +70,15 @@ func TestRegistrationQuotaValidationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	bad := []object{
-		{"degree": "博士"}, {"full_name": " ", "degree": "博士"}, {"full_name": 123, "degree": "博士"},
-		{"full_name": nil, "degree": "博士"}, {"full_name": "张三", "degree": "本科"},
-		{"full_name": "张三", "degree": "博士", "admin": true}, {"full_name": strings.Repeat("名", 513), "degree": "博士"},
-		{"full_name": "张三", "degree": "博士", "group": nil}, {"full_name": "张三", "degree": "博士", "group": []string{"A组"}},
+		{"degree": "博士"},
+		{"full_name": " ", "degree": "博士"},
+		{"full_name": 123, "degree": "博士"},
+		{"full_name": nil, "degree": "博士"},
+		{"full_name": "张三", "degree": "本科"},
+		{"full_name": "张三", "degree": "博士", "admin": true},
+		{"full_name": strings.Repeat("名", 513), "degree": "博士"},
+		{"full_name": "张三", "degree": "博士", "group": nil},
+		{"full_name": "张三", "degree": "博士", "group": []string{"A组"}},
 	}
 	for _, profile := range bad {
 		req := validRegistration(i.Code)
@@ -420,7 +431,8 @@ func TestInvitationDeletionRollsBackWithoutAudit(t *testing.T) {
 func TestSchemaValidationAndConflicts(t *testing.T) {
 	s := testStore(t)
 	cases := []Schema{
-		{Revision: 1}, {Revision: 0, Fields: []Field{}},
+		{Revision: 1},
+		{Revision: 0, Fields: []Field{}},
 		{Revision: 1, Fields: []Field{{Key: "name", Label: "名字", Type: "number"}}},
 		{Revision: 1, Fields: []Field{{Key: "name", Label: "", Type: "text"}}},
 		{Revision: 1, Fields: []Field{{Key: "Bad-Key", Label: "名字", Type: "text"}}},
@@ -606,7 +618,9 @@ func TestHTTPAuthorizationRegistrationAndRateLimit(t *testing.T) {
 	expect(403, call("POST", invitationPage+"/update", update, token, "", nil))
 	expect(415, call("POST", invitationPage+"/update", update, token, csrf, map[string]string{"Content-Type": "application/json"}))
 	for _, invalid := range []object{
-		{"id": invitation.ID}, {"label": "missing id"}, {"id": "bad", "label": "bad id"},
+		{"id": invitation.ID},
+		{"label": "missing id"},
+		{"id": "bad", "label": "bad id"},
 		{"id": invitation.ID, "label": strings.Repeat("名", 101)},
 		{"id": invitation.ID, "label": "unexpected quota", "quota": 3},
 	} {

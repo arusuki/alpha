@@ -56,7 +56,7 @@ func checkPrivateIdentity(path string) error {
 		return httpapi.NewError(400, "总控服务用户无法读取私钥文件，请检查路径和权限")
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 65536 || (info.Mode().Perm() != 0600 && info.Mode().Perm() != 0400) || !ok || owner.Uid != uint32(os.Geteuid()) {
+	if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > 65536 || (info.Mode().Perm() != 0o600 && info.Mode().Perm() != 0o400) || !ok || owner.Uid != uint32(os.Geteuid()) {
 		return httpapi.NewError(400, "私钥需为总控服务用户持有的普通文件，权限为 0600 或 0400")
 	}
 	return nil
@@ -105,7 +105,7 @@ func (h *Handler) checkManagedIdentity(path string) error {
 		}
 		if name != path {
 			owner, ok := info.Sys().(*syscall.Stat_t)
-			if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || owner.Uid != uint32(os.Geteuid()) {
+			if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || owner.Uid != uint32(os.Geteuid()) {
 				return httpapi.NewError(400, "密钥目录需为总控服务用户持有的 0700 目录")
 			}
 		}
@@ -217,7 +217,7 @@ func (h *Handler) generateIdentity(ctx context.Context, name, actor string) (ssh
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	root := h.identityDirectory()
-	if err := os.MkdirAll(root, 0700); err != nil {
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return identity, err
 	}
 	info, err := os.Lstat(root)
@@ -225,7 +225,7 @@ func (h *Handler) generateIdentity(ctx context.Context, name, actor string) (ssh
 		return identity, err
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || owner.Uid != uint32(os.Geteuid()) {
+	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || owner.Uid != uint32(os.Geteuid()) {
 		return identity, httpapi.NewError(400, "control-ssh 需为总控服务用户持有的 0700 目录，不能是符号链接")
 	}
 	directory, err := os.MkdirTemp(root, name+"-")
@@ -284,7 +284,7 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 			return err
 		}
 		owner, ok := info.Sys().(*syscall.Stat_t)
-		if !info.IsDir() || info.Mode().Perm() != 0700 || !ok || owner.Uid != uint32(os.Geteuid()) {
+		if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || owner.Uid != uint32(os.Geteuid()) {
 			return httpapi.NewError(400, "密钥目录需为总控服务用户持有的 0700 目录，不能是符号链接")
 		}
 	}

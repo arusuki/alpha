@@ -23,7 +23,10 @@ func TestSameVersionWorkerPreparesAndUpdatesServices(t *testing.T) {
 		return f.run(ctx, endpoint, args, input)
 	}
 	var prepared *PreparedUpdate
-	o := options{role: "worker", directory: db.Directory, binDir: dir, docker: runDocker, prepare: func(p *PreparedUpdate) error { prepared = p; return nil }}
+	o := options{role: "worker", directory: db.Directory, binDir: dir, docker: runDocker, prepare: func(p *PreparedUpdate) error {
+		prepared = p
+		return nil
+	}}
 	lock, err := db.LockService()
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +101,7 @@ func TestServiceSyncReceiptValidation(t *testing.T) {
 	if done, err := ServicesAttempted(dir, "v0.8.0-rc4"); err != nil || done {
 		t.Fatal(done, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "update-services.json"), []byte(`{"tag":"v0.8.0-rc3","state":"unknown"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "update-services.json"), []byte(`{"tag":"v0.8.0-rc3","state":"unknown"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ServicesAttempted(dir, "v0.8.0-rc3"); err == nil {

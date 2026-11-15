@@ -49,7 +49,12 @@ func recordServiceFailure(path string, err error) error {
 	}
 	return err
 }
-func ValidateTag(tag string) error { _, err := supportedVersion(tag); return err }
+
+func ValidateTag(tag string) error {
+	_, err := supportedVersion(tag)
+	return err
+}
+
 func Newer(next, current string) bool {
 	a, e := supportedVersion(next)
 	b, f := supportedVersion(current)
@@ -111,6 +116,7 @@ func (p *PreparedUpdate) validate(binDir string) error {
 	}
 	return ValidateTag(p.Installed)
 }
+
 func fileHash(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -130,6 +136,7 @@ func fileHash(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
 func (p *PreparedUpdate) verify(files []binary) error {
 	info, err := os.Lstat(p.Stage)
 	if err != nil {
@@ -150,6 +157,7 @@ func (p *PreparedUpdate) verify(files []binary) error {
 	}
 	return nil
 }
+
 func ReadServicePlan(path string) (*ServicePlan, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -185,9 +193,11 @@ func ReadServicePlan(path string) (*ServicePlan, error) {
 	}
 	return &p, nil
 }
+
 func (p *ServicePlan) options() options {
 	return options{role: p.Role, directory: p.Directory, binDir: filepath.Dir(p.Executable), repo: p.Repo, proxy: p.Proxy, tag: p.Tag, prerelease: p.Prerelease, published: p.Published, servicesOnly: p.ServicesOnly, command: p.Command}
 }
+
 func prepareService(ctx context.Context, path string, out io.Writer) error {
 	p, err := ReadServicePlan(path)
 	if err != nil {
@@ -196,7 +206,7 @@ func prepareService(ctx context.Context, path string, out io.Writer) error {
 	if p.Prepared != nil {
 		return fmt.Errorf("service update is already prepared")
 	}
-	log, err := os.OpenFile(filepath.Join(p.Directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(filepath.Join(p.Directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -209,6 +219,7 @@ func prepareService(ctx context.Context, path string, out io.Writer) error {
 	}
 	return err
 }
+
 func service(ctx context.Context, path string, out io.Writer) error {
 	return serviceInstall(ctx, path, out, false)
 }
@@ -218,7 +229,7 @@ func serviceInstall(ctx context.Context, path string, out io.Writer, target bool
 	if err != nil {
 		return recordServiceFailure(path, err)
 	}
-	log, err := os.OpenFile(filepath.Join(p.Directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(filepath.Join(p.Directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return recordServiceFailure(path, fmt.Errorf("打开更新日志失败：%w", err))
 	}

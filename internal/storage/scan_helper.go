@@ -20,24 +20,29 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const helperLabel = "project-alpha.scan-helper"
-const helperHeartbeatTimeout = 10 * time.Second
+const (
+	helperLabel            = "project-alpha.scan-helper"
+	helperHeartbeatTimeout = 10 * time.Second
+)
 
-type helperLeaseKey struct{}
-type helperRequest struct {
-	StreamDirectory bool            `json:"stream_directory,omitempty"`
-	Seed            []InodeRecord   `json:"seed,omitempty"`
-	RetainPaths     []string        `json:"retain_paths,omitempty"`
-	StrictPaths     bool            `json:"strict_paths,omitempty"`
-	Containers      []scanContainer `json:"containers,omitempty"`
-	Resources       []Resource      `json:"resources,omitempty"`
-	AnalyzeFiles    bool            `json:"analyze_files,omitempty"`
-	Version         int             `json:"version"`
-	Config          Config          `json:"config"`
-	Paths           []string        `json:"paths"`
-	WritablePaths   []string        `json:"writable_paths"`
-	Mounts          []MountInfo     `json:"mounts"`
-}
+type (
+	helperLeaseKey struct{}
+	helperRequest  struct {
+		StreamDirectory bool            `json:"stream_directory,omitempty"`
+		Seed            []InodeRecord   `json:"seed,omitempty"`
+		RetainPaths     []string        `json:"retain_paths,omitempty"`
+		StrictPaths     bool            `json:"strict_paths,omitempty"`
+		Containers      []scanContainer `json:"containers,omitempty"`
+		Resources       []Resource      `json:"resources,omitempty"`
+		AnalyzeFiles    bool            `json:"analyze_files,omitempty"`
+		Version         int             `json:"version"`
+		Config          Config          `json:"config"`
+		Paths           []string        `json:"paths"`
+		WritablePaths   []string        `json:"writable_paths"`
+		Mounts          []MountInfo     `json:"mounts"`
+	}
+)
+
 type physicalScan struct {
 	Accounting        []InodeRecord     `json:"accounting,omitempty"`
 	Analysis          *FileAnalysis     `json:"analysis,omitempty"`
@@ -183,7 +188,11 @@ func ServeScanHelper(ctx context.Context, input io.Reader, output io.Writer) err
 		err     error
 	}
 	initial := make(chan decodedRequest, 1)
-	go func() { var r helperRequest; err := decoder.Decode(&r); initial <- decodedRequest{r, err} }()
+	go func() {
+		var r helperRequest
+		err := decoder.Decode(&r)
+		initial <- decodedRequest{r, err}
+	}()
 	timer := time.NewTimer(helperHeartbeatTimeout)
 	defer timer.Stop()
 	select {
@@ -250,7 +259,8 @@ func ServeScanHelper(ctx context.Context, input io.Reader, output io.Writer) err
 
 func helperRunArgs(imageID, executable, token string, c Config) []string {
 	parallelism := c.scanParallelism()
-	return []string{"run", "--rm", "--pull", "never", "--name", "project-alpha-scan-" + token,
+	return []string{
+		"run", "--rm", "--pull", "never", "--name", "project-alpha-scan-" + token,
 		"--label", helperLabel + "=" + token, "--interactive", "--sig-proxy=false", "--read-only", "--network", "none",
 		"--user", "0:0", "--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--cap-add", "SYS_CHROOT",
 		"--security-opt", "no-new-privileges", "--log-driver", "none", "--pids-limit", strconv.Itoa(helperPIDLimit(parallelism)),
@@ -260,11 +270,14 @@ func helperRunArgs(imageID, executable, token string, c Config) []string {
 		// Docker requires rslave when a bind contains DockerRootDir. On supported
 		// kernels readonly is recursive; the scanner also rejects writable dirs.
 		"--mount", "type=bind,src=/,dst=/host,readonly,bind-propagation=rslave",
-		"--entrypoint", "/usr/sbin/chroot", imageID, "/host", executable, "scan-helper"}
+		"--entrypoint", "/usr/sbin/chroot", imageID, "/host", executable, "scan-helper",
+	}
 }
 
-var helperTokenPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
-var helperImagePattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+var (
+	helperTokenPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+	helperImagePattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+)
 
 // Remove by ID only after matching the label. A name collision must never
 // allow us to delete a pre-existing container belonging to somebody else.

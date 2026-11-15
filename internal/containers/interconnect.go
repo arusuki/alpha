@@ -11,11 +11,13 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
-	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
-	"project-alpha/internal/platform"
 	"strings"
 	"time"
+
+	"project-alpha/internal/httpapi"
+	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 func runLinkHelper(ctx context.Context, req link.Request) (link.Status, error) {
@@ -61,6 +63,7 @@ func (h *Handler) linkCandidates() ([]LinkCandidate, error) {
 	}
 	return out, nil
 }
+
 func (h *Handler) linkVerify(ctx context.Context, endpoints []link.Endpoint) error {
 	cfg, err := h.config()
 	if err != nil {
@@ -85,6 +88,7 @@ func (h *Handler) linkVerify(ctx context.Context, endpoints []link.Endpoint) err
 	}
 	return nil
 }
+
 func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (link.Status, error) {
 	var status link.Status
 	if err := c.Validate(); err != nil {
@@ -172,6 +176,7 @@ func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (l
 	}
 	return status, err
 }
+
 func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "容器互联需要管理员权限")
@@ -249,6 +254,7 @@ func (h *Handler) linkStored() (link.Config, error) {
 	}
 	return c, err
 }
+
 func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

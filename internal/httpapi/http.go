@@ -23,6 +23,7 @@ func NewError(status int, message string) error { return &Error{status, message}
 func RequestBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
 	return requestBody(w, r, 65536)
 }
+
 func requestBody(w http.ResponseWriter, r *http.Request, limit int64) (map[string]json.RawMessage, error) {
 	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || typ != "application/json" {
@@ -66,6 +67,7 @@ func DecodeBodyLimit(w http.ResponseWriter, r *http.Request, target any, limit i
 	}
 	return nil
 }
+
 func WriteJSON(w http.ResponseWriter, status int, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -77,6 +79,7 @@ func WriteJSON(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	w.Write(body)
 }
+
 func SessionToken(r *http.Request) string {
 	c, err := r.Cookie("project_alpha_session")
 	if err != nil {
@@ -84,6 +87,7 @@ func SessionToken(r *http.Request) string {
 	}
 	return c.Value
 }
+
 func FieldString(value map[string]json.RawMessage, key string) string {
 	var out string
 	if json.Unmarshal(value[key], &out) != nil {
@@ -91,6 +95,7 @@ func FieldString(value map[string]json.RawMessage, key string) string {
 	}
 	return out
 }
+
 func JSONText(v any) string {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -98,4 +103,8 @@ func JSONText(v any) string {
 	}
 	return string(b)
 }
-func String(v any) string { s, _ := v.(string); return s }
+
+func String(v any) string {
+	s, _ := v.(string)
+	return s
+}

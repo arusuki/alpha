@@ -38,9 +38,11 @@ func password(value string) (string, error) {
 	}
 	return value, nil
 }
+
 func validOwner(owner string) bool {
 	return len(owner) > 0 && len(owner) <= 128 && !strings.ContainsAny(owner, "\x00\r\n")
 }
+
 func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, actor string) (map[string]any, error) {
 	if !validName.MatchString(req.Name) || req.Name == "data" {
 		return nil, fmt.Errorf("容器名需为 1–63 位字母、数字、下划线、点或连字符，以字母或数字开头，且不能为 data")
@@ -197,18 +199,18 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	if err = os.MkdirAll(cfg.BaseDir, 0755); err != nil {
+	if err = os.MkdirAll(cfg.BaseDir, 0o755); err != nil {
 		return nil, err
 	}
 	if err = directory(cfg.BaseDir); err != nil {
 		return nil, err
 	}
 	if !reuse {
-		if err = os.Mkdir(userDir, 0755); err != nil {
+		if err = os.Mkdir(userDir, 0o755); err != nil {
 			return nil, err
 		}
 		if req.MemberID != "" {
-			if err = os.WriteFile(filepath.Join(userDir, ".project-alpha-member"), []byte(req.MemberID), 0600); err != nil {
+			if err = os.WriteFile(filepath.Join(userDir, ".project-alpha-member"), []byte(req.MemberID), 0o600); err != nil {
 				return nil, err
 			}
 		}
@@ -217,7 +219,7 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 		return nil, err
 	}
 	for _, path := range []string{filepath.Join(userDir, "workspace"), filepath.Join(userDir, "home"), filepath.Join(cfg.BaseDir, "data")} {
-		if err = os.MkdirAll(path, 0755); err != nil {
+		if err = os.MkdirAll(path, 0o755); err != nil {
 			return nil, err
 		}
 		if err = directory(path); err != nil {
@@ -272,6 +274,7 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 	}
 	return map[string]any{"id": id, "name": req.Name, "port": port, "password": pass}, nil
 }
+
 func (h *Handler) initialize(ctx context.Context, r Record, pass, actor string) error {
 	port := 22
 	if r.Spec.Network == "host" {

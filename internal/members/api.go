@@ -40,9 +40,11 @@ func (h *Handler) RegisterRegistry(req Registration, token string) (Member, erro
 	}
 	return m, err
 }
+
 func IsRoute(path string) bool {
 	return path == "/api/members" || strings.HasPrefix(path, "/api/members/") || path == invitationPage || strings.HasPrefix(path, invitationPage+"/")
 }
+
 func (h *Handler) checkAttempts(r *http.Request) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

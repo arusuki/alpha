@@ -133,7 +133,7 @@ func writeJSON(path string, value any) error {
 		temp.Close()
 		return err
 	}
-	if err = temp.Chmod(0600); err != nil {
+	if err = temp.Chmod(0o600); err != nil {
 		temp.Close()
 		return err
 	}

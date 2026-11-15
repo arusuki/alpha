@@ -33,8 +33,14 @@ func TestAllocationsAndRuleValidation(t *testing.T) {
 		rule Rule
 		ok   bool
 	}{
-		{Rule{"ab", "tcp", 0, 0, true}, true}, {Rule{"ba", "udp", 1, 65535, true}, true}, {Rule{"both", "icmp", 0, 0, true}, true}, {Rule{"both", "all", 0, 0, true}, true},
-		{Rule{"both", "icmp", 22, 22, true}, false}, {Rule{"ab", "tcp", 0, 7, true}, false}, {Rule{"ab", "udp", 80, 79, false}, false}, {Rule{"invalid", "all", 0, 0, false}, false},
+		{Rule{"ab", "tcp", 0, 0, true}, true},
+		{Rule{"ba", "udp", 1, 65535, true}, true},
+		{Rule{"both", "icmp", 0, 0, true}, true},
+		{Rule{"both", "all", 0, 0, true}, true},
+		{Rule{"both", "icmp", 22, 22, true}, false},
+		{Rule{"ab", "tcp", 0, 7, true}, false},
+		{Rule{"ab", "udp", 80, 79, false}, false},
+		{Rule{"invalid", "all", 0, 0, false}, false},
 	} {
 		c := Connection{ID: a.Node, A: a, B: b, Rules: []Rule{test.rule}}
 		if (c.Validate() == nil) != test.ok {

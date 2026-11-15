@@ -27,6 +27,7 @@ func testConfig() Config {
 	c.Filters = []Filter{{Name: "美国", Include: "美国|US", Exclude: `0\.0?1`, Types: []string{"vless", "ss"}, Sources: []string{"primary"}}}
 	return c
 }
+
 func TestSubscriptionFiltersTemplateAndProtocolPreservation(t *testing.T) {
 	c := testConfig()
 	c.Template = `mixed-port: {{ .MixedPort }}

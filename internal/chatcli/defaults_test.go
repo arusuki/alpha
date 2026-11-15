@@ -47,7 +47,7 @@ func TestDeployedCLIUsesDefaultsWithoutConnectionFlags(t *testing.T) {
 	write := func(username string) {
 		t.Helper()
 		raw, _ := json.Marshal(chatconfig.Defaults{Server: server.URL, Username: username})
-		if err := os.WriteFile(exe+".json", raw, 0644); err != nil {
+		if err := os.WriteFile(exe+".json", raw, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -75,7 +75,7 @@ func TestDeployedCLIUsesDefaultsWithoutConnectionFlags(t *testing.T) {
 func TestMalformedDeploymentDefaultsFailExplicitly(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "chat")
 	for _, raw := range []string{`{}`, `{"server":"https://control.test","username":"alice","token":"secret"}`, `{"server":"https://control.test","username":"alice"}{}`, `{"server":"http://user:pass@host","username":"alice"}`} {
-		if err := os.WriteFile(exe+".json", []byte(raw), 0644); err != nil {
+		if err := os.WriteFile(exe+".json", []byte(raw), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := readDefaults(exe); err == nil {

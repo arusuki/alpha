@@ -34,7 +34,7 @@ func TestDetailScanMetadataAndGuard(t *testing.T) {
 		t.Fatal("hardlink counted twice or age wrong")
 	}
 	c.Exclude = []string{filepath.Join(dir, "excluded")}
-	os.MkdirAll(c.Exclude[0], 0700)
+	os.MkdirAll(c.Exclude[0], 0o700)
 	os.Symlink(c.Exclude[0], filepath.Join(dir, "escape"))
 	for _, path := range []string{"relative", "/proc/1", "/sys", "/dev", "/run", "/var/lib/docker/overlay2/layer/merged", filepath.Join(dir, "escape")} {
 		if _, err := validateDetailPath(path, c, ""); err == nil {
@@ -46,6 +46,7 @@ func TestDetailScanMetadataAndGuard(t *testing.T) {
 		t.Fatal("production baseline is not full disk")
 	}
 }
+
 func containsString(a []string, s string) bool {
 	for _, v := range a {
 		if v == s {

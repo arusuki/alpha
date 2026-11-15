@@ -63,15 +63,18 @@ func oldDatabase(t *testing.T, role string) *platform.Database {
 	t.Cleanup(func() { raw.Close() })
 	return &platform.Database{SQL: raw, Directory: dir}
 }
+
 func script(name, version string) []byte {
 	return []byte("#!/bin/sh\nprintf '%s\\n' '" + name + " " + version + "'\n")
 }
+
 func writeFile(t *testing.T, path string, b []byte) {
 	t.Helper()
-	if err := os.WriteFile(path, b, 0755); err != nil {
+	if err := os.WriteFile(path, b, 0o755); err != nil {
 		t.Fatal(err)
 	}
 }
+
 func buildTarget(t *testing.T) []byte {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "alpha-updater")
@@ -85,13 +88,14 @@ func buildTarget(t *testing.T) []byte {
 	}
 	return b
 }
+
 func makeArchive(t *testing.T, entries map[string][]byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
 	for name, data := range entries {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := tw.Write(data); err != nil {
@@ -106,6 +110,7 @@ func makeArchive(t *testing.T, entries map[string][]byte) []byte {
 	}
 	return b.Bytes()
 }
+
 func releaseServer(t *testing.T, target []byte, badHash bool) github {
 	t.Helper()
 	manifest, err := os.ReadFile("../../deploy/updater-services.json")
@@ -152,6 +157,7 @@ func archiveServerVersion(t *testing.T, archive []byte, badHash bool, tag string
 	t.Cleanup(server.Close)
 	return github{server.Client(), server.URL, "arusuki/alpha", ""}
 }
+
 func assertVersion(t *testing.T, db *platform.Database, want int) {
 	t.Helper()
 	var got int
@@ -163,6 +169,7 @@ func assertVersion(t *testing.T, db *platform.Database, want int) {
 		t.Fatalf("account changed: %s %v", hash, err)
 	}
 }
+
 func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 	useDockerProcessFixture(t, noDeployedServices)
 	target := buildTarget(t)
@@ -458,7 +465,10 @@ func TestPartialInstallFailureRestoresPriorFiles(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "project-alpha"), []byte("old"))
 	writeFile(t, filepath.Join(stage, "project-alpha"), []byte("new"))
 	called := false
-	err := install(dir, stage, binaries("control"), "backup", func() error { called = true; return nil }, io.Discard)
+	err := install(dir, stage, binaries("control"), "backup", func() error {
+		called = true
+		return nil
+	}, io.Discard)
 	if err == nil || called {
 		t.Fatal("missing staged updater did not abort before migration", err)
 	}

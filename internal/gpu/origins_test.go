@@ -85,7 +85,10 @@ func TestGPURejectsInvalidAuditResponses(t *testing.T) {
 		{404, `unknown endpoint`}, {500, `damaged provenance`}, {200, `{"version":2,"origins":[]}`}, {200, `{"version":1,"origins":null}`}, {200, `{"version":1,"origins":[]} {}`}, {200, `{"version":1,"origins":[{"version":1,"container_id":"bad"}]}`},
 	} {
 		t.Run(fmt.Sprint(tc.status)+tc.body, func(t *testing.T) {
-			socket := originEndpoint(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) })
+			socket := originEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})
 			devices := []Device{{Processes: []Process{{ContainerID: id, Owner: rootlessOwner}}}}
 			if warning := readContainerOrigins(context.Background(), devices, map[string]string{}, socket); warning == "" {
 				t.Fatal("missing warning")

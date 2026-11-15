@@ -23,6 +23,7 @@ type deviceNetwork struct {
 }
 
 func (n deviceNetwork) Devices(context.Context) ([]tailscale.Device, error) { return n.devices, nil }
+
 func TestShareAdmissionRequiresSSHProtocolAndOwnedDevice(t *testing.T) {
 	h, f, _ := fixture(t)
 	h.Tailscale = deviceNetwork{f, []tailscale.Device{{NodeID: "new-share", Hostname: "Share", Authorized: true, Addresses: []string{"100.64.0.3"}}}}
@@ -178,6 +179,7 @@ func TestShareDiscoveryValidatesConfigAndProtectsReferencedPort(t *testing.T) {
 		})
 	}
 }
+
 func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 	h, _, alice := fixture(t)
 	store := &members.Store{Database: h.DB}
@@ -308,6 +310,7 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 		t.Fatal("free entry remained")
 	}
 }
+
 func TestSSHClientUsesWorkerIdentityAndRejectsBadReply(t *testing.T) {
 	s := ShareNode{SSHHost: "100.64.0.2", SSHPort: 22, StatusPort: 9765}
 	args := strings.Join(sshArgs(s), " ")

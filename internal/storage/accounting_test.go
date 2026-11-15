@@ -17,7 +17,7 @@ import (
 func TestWritableLayersAndWholeDiskDoNotDoubleCount(t *testing.T) {
 	root := t.TempDir()
 	upper := filepath.Join(root, "overlay2", "layer", "diff")
-	if err := os.MkdirAll(upper, 0700); err != nil {
+	if err := os.MkdirAll(upper, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f, err := os.Create(filepath.Join(upper, "sparse"))
@@ -80,7 +80,7 @@ func TestWritableLayersAndWholeDiskDoNotDoubleCount(t *testing.T) {
 func TestWritableLayerMissingExcludedAndPermissionDenied(t *testing.T) {
 	root := t.TempDir()
 	upper := filepath.Join(root, "upper")
-	os.Mkdir(upper, 0700)
+	os.Mkdir(upper, 0o700)
 	mustWrite(t, filepath.Join(upper, "keep"), make([]byte, 4096))
 	excluded := filepath.Join(upper, "skip")
 	mustWrite(t, excluded, make([]byte, 4096))
@@ -113,10 +113,10 @@ func TestWritableLayerMissingExcludedAndPermissionDenied(t *testing.T) {
 		t.Fatal("excluded ancestor hidden")
 	}
 	if os.Geteuid() != 0 {
-		if err := os.Chmod(upper, 0000); err != nil {
+		if err := os.Chmod(upper, 0o000); err != nil {
 			t.Fatal(err)
 		}
-		defer os.Chmod(upper, 0700)
+		defer os.Chmod(upper, 0o700)
 		tree = scanForTest(t, defaultConfig(), []string{upper})
 		writableLayers(containers, tree)
 		if !containers[0].WritableLayer.PermissionDenied || tree.PermissionDenied != 1 {
@@ -188,8 +188,8 @@ func TestFilesystemReconciliationUsesEachDeviceAndPreservesNegativeGap(t *testin
 func TestWritableLayerExternalHardlinksStayDeduplicated(t *testing.T) {
 	root := t.TempDir()
 	a, b := filepath.Join(root, "a"), filepath.Join(root, "b")
-	os.Mkdir(a, 0700)
-	os.Mkdir(b, 0700)
+	os.Mkdir(a, 0o700)
+	os.Mkdir(b, 0o700)
 	mustWrite(t, filepath.Join(a, "file"), make([]byte, 8192))
 	if err := os.Link(filepath.Join(a, "file"), filepath.Join(b, "link")); err != nil {
 		t.Fatal(err)
@@ -208,14 +208,14 @@ func TestWritableLayerExternalHardlinksStayDeduplicated(t *testing.T) {
 func TestScanCLIWritesWritableLayerAndDiskReconciliation(t *testing.T) {
 	root, cli := t.TempDir(), t.TempDir()
 	upper := filepath.Join(root, "upper")
-	if err := os.Mkdir(upper, 0700); err != nil {
+	if err := os.Mkdir(upper, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(upper, "data"), make([]byte, 8192))
 	records := []object{{"Id": strings.Repeat("a", 64), "Name": "/stopped", "State": object{"Status": "exited"}, "GraphDriver": object{"Data": object{"UpperDir": upper}}, "SizeRw": 999999}}
 	script := "#!/bin/sh\nif [ \"$1\" = \"--host\" ]; then shift 2; fi\ncase \"$1\" in\ninfo) echo '" + httpapi.JSONText(object{"ID": "fixture-daemon", "DockerRootDir": root}) + "' ;;\nps) echo '" + strings.Repeat("a", 64) + "\tstopped' ;;\ncontainer) echo '" + httpapi.JSONText(records) + "' ;;\nvolume) ;;\n*) exit 1 ;;\nesac\n"
 	mustWrite(t, filepath.Join(cli, "docker"), []byte(script))
-	if err := os.Chmod(filepath.Join(cli, "docker"), 0700); err != nil {
+	if err := os.Chmod(filepath.Join(cli, "docker"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", cli+":"+os.Getenv("PATH"))

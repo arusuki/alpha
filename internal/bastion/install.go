@@ -20,12 +20,14 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const sshConfigPath = "/etc/ssh/sshd_config"
-const jumpHome = "/var/empty/alpha-jump"
-const workerHome = "/var/empty/alpha-worker"
-const workerKeysPath = installationDirectory + "/worker_authorized_keys"
-const configBegin = "# BEGIN project-alpha share-node"
-const configEnd = "# END project-alpha share-node"
+const (
+	sshConfigPath  = "/etc/ssh/sshd_config"
+	jumpHome       = "/var/empty/alpha-jump"
+	workerHome     = "/var/empty/alpha-worker"
+	workerKeysPath = installationDirectory + "/worker_authorized_keys"
+	configBegin    = "# BEGIN project-alpha share-node"
+	configEnd      = "# END project-alpha share-node"
+)
 
 func accountSSHConfig(name string) string {
 	common := `    AuthenticationMethods publickey
@@ -64,9 +66,11 @@ func accountSSHConfig(name string) string {
     ForceCommand %s bastion command
 `, workerKeysPath, readerExecutable)
 }
+
 func jumpSSHConfig() string {
 	return configBegin + "\n" + accountSSHConfig(JumpUser) + accountSSHConfig(WorkerUser) + "Match all\n" + configEnd + "\n"
 }
+
 func removeManagedSSH(raw []byte) ([]byte, error) {
 	s := string(raw)
 	begin, end := strings.Index(s, configBegin), strings.Index(s, configEnd)
@@ -78,6 +82,7 @@ func removeManagedSSH(raw []byte) ([]byte, error) {
 	}
 	return []byte(strings.TrimSuffix(s[:begin], "\n")), nil
 }
+
 func configuredSSH(raw []byte) ([]byte, error) {
 	original, err := removeManagedSSH(raw)
 	if err != nil {
@@ -85,6 +90,7 @@ func configuredSSH(raw []byte) ([]byte, error) {
 	}
 	return []byte(string(original) + "\n" + jumpSSHConfig()), nil
 }
+
 func checkEffectiveSSH(raw []byte, name string) error {
 	effective := map[string]string{}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -104,6 +110,7 @@ func checkEffectiveSSH(raw []byte, name string) error {
 	}
 	return nil
 }
+
 func installRun(ctx context.Context, name string, args ...string) ([]byte, error) {
 	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
 	if err != nil {
@@ -111,19 +118,20 @@ func installRun(ctx context.Context, name string, args ...string) ([]byte, error
 	}
 	return out, nil
 }
+
 func rootDirectory(path string, mode os.FileMode) error {
 	parent := filepath.Dir(path)
 	if parent != path {
 		info, err := os.Lstat(parent)
 		if os.IsNotExist(err) {
-			if err = rootDirectory(parent, 0755); err != nil {
+			if err = rootDirectory(parent, 0o755); err != nil {
 				return err
 			}
 		} else if err != nil {
 			return err
 		} else {
 			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(st.Uid) != 0 || info.Mode().Perm()&0022 != 0 {
+			if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || int(st.Uid) != 0 || info.Mode().Perm()&0o022 != 0 {
 				return fmt.Errorf("安装路径上级属主或权限无效: %s", parent)
 			}
 		}
@@ -140,18 +148,19 @@ func rootDirectory(path string, mode os.FileMode) error {
 		return err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.IsDir() || int(st.Uid) != 0 || info.Mode().Perm()&0022 != 0 {
+	if !ok || !info.IsDir() || int(st.Uid) != 0 || info.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("安装路径属主或权限无效: %s", path)
 	}
 	return os.Chmod(path, mode)
 }
+
 func rootFile(path string) ([]byte, os.FileMode, error) {
 	r, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
 		return nil, 0, err
 	}
 	defer r.Close()
-	raw, err := readPrivateFile(r, filepath.Base(path), 0, -1, 0022, 256<<20)
+	raw, err := readPrivateFile(r, filepath.Base(path), 0, -1, 0o022, 256<<20)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -161,6 +170,7 @@ func rootFile(path string) ([]byte, os.FileMode, error) {
 	}
 	return raw, info.Mode().Perm(), nil
 }
+
 func atomicRootFile(path string, raw []byte, mode os.FileMode) error {
 	if _, _, err := rootFile(path); err != nil && !os.IsNotExist(err) {
 		return err
@@ -186,6 +196,7 @@ func atomicRootFile(path string, raw []byte, mode os.FileMode) error {
 	}
 	return os.Rename(f.Name(), path)
 }
+
 func validateSSH(ctx context.Context, raw []byte, checkAccounts bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(sshConfigPath), ".alpha-sshd-")
 	if err != nil {
@@ -216,6 +227,7 @@ func validateSSH(ctx context.Context, raw []byte, checkAccounts bool) error {
 	}
 	return nil
 }
+
 func sshUnit(ctx context.Context, noReload bool) (string, error) {
 	if noReload {
 		return "", nil
@@ -227,6 +239,7 @@ func sshUnit(ctx context.Context, noReload bool) (string, error) {
 	}
 	return "", fmt.Errorf("没有活动的 ssh/sshd 服务；自行管理 sshd 时使用 --no-reload")
 }
+
 func reloadSSH(ctx context.Context, unit string) error {
 	if unit == "" {
 		return nil
@@ -268,6 +281,7 @@ func CLI(ctx context.Context, args []string, out io.Writer) error {
 	}
 	return fmt.Errorf("请在 share node 使用 project-alpha share-node 初始化；加 --uninstall 撤销安装")
 }
+
 func InitializeCLI(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) > 0 && (args[0] == "status" || args[0] == "log") {
 		return shareServiceCLI(ctx, args[0], args[1:], out)
@@ -403,6 +417,7 @@ status 查看 HTTP 代理的 systemd 状态；log 默认显示最近 50 行日�
 	defer unlock()
 	return initializeShare(ctx, installation{Version: installationFormat, ControlKeys: keys, ControlURL: *controlURL, ListenHost: ip, StatusPort: *port}, *noReload, *noService, out)
 }
+
 func initializeShare(ctx context.Context, c installation, noReload, noService bool, out io.Writer) (result error) {
 	unit, err := sshUnit(ctx, noReload)
 	if err != nil {
@@ -518,7 +533,7 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 			if name == WorkerUser {
 				home, shell = workerHome, "/bin/sh"
 			}
-			if err = rootDirectory(home, 0755); err != nil {
+			if err = rootDirectory(home, 0o755); err != nil {
 				return err
 			}
 			args := []string{"--system", "--user-group", "--home-dir", home, "--no-create-home", "--shell", shell, "--password", "*"}
@@ -549,15 +564,15 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 			}
 		}
 	}
-	if err = rootDirectory(installationDirectory, 0755); err != nil {
+	if err = rootDirectory(installationDirectory, 0o755); err != nil {
 		return err
 	}
 	keys := filepath.Join(installationDirectory, "keys")
-	if err = os.Mkdir(keys, 0700); err == nil {
+	if err = os.Mkdir(keys, 0o700); err == nil {
 		if err = os.Chown(keys, c.WorkerUID, c.JumpGID); err != nil {
 			return err
 		}
-		if err = os.Chmod(keys, os.ModeSetgid|0750); err != nil {
+		if err = os.Chmod(keys, os.ModeSetgid|0o750); err != nil {
 			return err
 		}
 	} else if !os.IsExist(err) {
@@ -591,7 +606,7 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 	if err != nil {
 		return err
 	}
-	if err = rootDirectory(filepath.Dir(readerExecutable), 0755); err != nil {
+	if err = rootDirectory(filepath.Dir(readerExecutable), 0o755); err != nil {
 		return err
 	}
 	original, mode, err := rootFile(sshConfigPath)
@@ -602,7 +617,7 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 	if err != nil {
 		return err
 	}
-	if err = write(readerExecutable, binary, 0755); err != nil {
+	if err = write(readerExecutable, binary, 0o755); err != nil {
 		return err
 	}
 	if err = validateSSH(ctx, candidate, true); err != nil {
@@ -612,18 +627,18 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 	if err != nil {
 		return err
 	}
-	if err = write(filepath.Join(installationDirectory, "installation.json"), manifest, 0644); err != nil {
+	if err = write(filepath.Join(installationDirectory, "installation.json"), manifest, 0o644); err != nil {
 		return err
 	}
-	if err = write(workerKeysPath, controlAuthorizedKeys(c.ControlKeys), 0644); err != nil {
+	if err = write(workerKeysPath, controlAuthorizedKeys(c.ControlKeys), 0o644); err != nil {
 		return err
 	}
-	if err = write(proxyUnitPath, proxyUnit(), 0644); err != nil {
+	if err = write(proxyUnitPath, proxyUnit(), 0o644); err != nil {
 		return err
 	}
 	backup := sshConfigPath + ".before-alpha-share-node"
 	if _, err = os.Lstat(backup); os.IsNotExist(err) {
-		if err = atomicRootFile(backup, original, 0600); err != nil {
+		if err = atomicRootFile(backup, original, 0o600); err != nil {
 			return err
 		}
 	} else if err != nil {
@@ -654,6 +669,7 @@ func initializeShare(ctx context.Context, c installation, noReload, noService bo
 	_, err = fmt.Fprintf(out, "share node 已初始化：alpha-worker 负责内部命令及 HTTP 代理，alpha-jump 负责成员访问；总控网页入口 %s -> %s。\n", netAddress(c.ListenHost, c.StatusPort), c.ControlURL)
 	return err
 }
+
 func uninstallShare(ctx context.Context, noReload, noService bool, out io.Writer) (result error) {
 	_, err := os.Lstat(installationDirectory)
 	if os.IsNotExist(err) {
@@ -705,7 +721,7 @@ func uninstallShare(ctx context.Context, noReload, noService bool, out io.Writer
 		home := "/var/empty/" + name
 		if info, e := os.Lstat(home); e == nil {
 			st, ok := info.Sys().(*syscall.Stat_t)
-			if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || st.Uid != 0 || info.Mode().Perm()&0022 != 0 {
+			if !ok || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
 				return fmt.Errorf("%s home 身份或权限无效，拒绝卸载", name)
 			}
 			entries, e := os.ReadDir(home)
@@ -909,7 +925,7 @@ func uninstallKeyEntries(k *os.Root, c installation) ([]os.DirEntry, error) {
 			return nil, err
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || int(st.Uid) != c.WorkerUID || int(st.Gid) != c.JumpGID || info.Mode().Perm()&0037 != 0 {
+		if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || int(st.Uid) != c.WorkerUID || int(st.Gid) != c.JumpGID || info.Mode().Perm()&0o037 != 0 {
 			return nil, fmt.Errorf("公钥文件身份或权限无效，拒绝清理")
 		}
 	}
@@ -926,7 +942,7 @@ func rootEntries(r *os.Root) ([]os.DirEntry, error) {
 }
 
 func lockShareInstall() (func(), error) {
-	f, err := os.OpenFile("/run/project-alpha-share-node.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	f, err := os.OpenFile("/run/project-alpha-share-node.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -936,7 +952,7 @@ func lockShareInstall() (func(), error) {
 		return nil, err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || st.Uid != 0 || info.Mode().Perm() != 0600 {
+	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || st.Uid != 0 || info.Mode().Perm() != 0o600 {
 		f.Close()
 		return nil, fmt.Errorf("share node 安装锁无效")
 	}
@@ -944,5 +960,8 @@ func lockShareInstall() (func(), error) {
 		f.Close()
 		return nil, fmt.Errorf("share node 正在安装或卸载，请稍后重试")
 	}
-	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }

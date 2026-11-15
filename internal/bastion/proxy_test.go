@@ -56,6 +56,7 @@ func TestHTTPProxyPreservesStatusPathHostOriginAndToken(t *testing.T) {
 		t.Fatal("untrusted Host accepted")
 	}
 }
+
 func TestProxyRejectsVariableTargetsAndReportsUnavailableControl(t *testing.T) {
 	for _, target := range []string{"", "file:///etc/passwd", "http://user:pass@control", "http://control/path", "http://control/?token=secret", "http://control?", "http://control/%2F", "http://control:0", "http://control:65536"} {
 		if _, err := proxyTarget(target); err == nil {
@@ -81,7 +82,10 @@ func TestProxyRejectsVariableTargetsAndReportsUnavailableControl(t *testing.T) {
 
 func TestShareProxyBlocksManagementBeforeUpstream(t *testing.T) {
 	calls := 0
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) }))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(204)
+	}))
 	defer upstream.Close()
 	handler, closeTransport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: upstream.URL})
 	if err != nil {

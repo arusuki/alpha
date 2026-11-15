@@ -25,10 +25,10 @@ func incrementalFixture(t *testing.T) (*Snapshot, Config, string, string) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target")
 	other := filepath.Join(root, "other")
-	if err := os.MkdirAll(filepath.Join(target, "a", "b", "c", "d", "e"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(target, "a", "b", "c", "d", "e"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	os.Mkdir(other, 0700)
+	os.Mkdir(other, 0o700)
 	mustWrite(t, filepath.Join(target, "a", "b", "c", "d", "e", "file.bin"), make([]byte, 16384))
 	mustWrite(t, filepath.Join(other, "unrelated.bin"), make([]byte, 8192))
 	mustWrite(t, filepath.Join(target, "live.bin"), make([]byte, 8192))
@@ -47,6 +47,7 @@ func incrementalFixture(t *testing.T) (*Snapshot, Config, string, string) {
 	base.Resources = append(base.Resources, Resource{Path: target, Kinds: []string{"writable"}, Containers: []string{base.Containers[0].ID, base.Containers[1].ID}})
 	return base, c, target, other
 }
+
 func assertSnapshotAccounting(t *testing.T, s *Snapshot) {
 	t.Helper()
 	if err := validateIncrementalNodes(snapshotNodes(s.Tree)); err != nil {
@@ -63,6 +64,7 @@ func assertSnapshotAccounting(t *testing.T, s *Snapshot) {
 		t.Fatalf("devices %d != tree %d", scanned, s.Tree.Allocated)
 	}
 }
+
 func TestIncrementalGrowthShrinkAndRepeatedDetail(t *testing.T) {
 	base, c, target, other := incrementalFixture(t)
 	// Expansion measures deep changes even when display details are folded.
@@ -163,6 +165,7 @@ func TestIncrementalDepthRetainsDetailInOneTraversal(t *testing.T) {
 		})
 	}
 }
+
 func TestIncrementalHardlinksDoNotExpandScope(t *testing.T) {
 	for _, newLink := range []bool{false, true} {
 		t.Run(map[bool]string{false: "existing", true: "new"}[newLink], func(t *testing.T) {
@@ -208,6 +211,7 @@ func TestIncrementalHardlinksDoNotExpandScope(t *testing.T) {
 		})
 	}
 }
+
 func TestIncrementalFailureIsolated(t *testing.T) {
 	base, c, target, _ := incrementalFixture(t)
 	next, err := expandForTest(context.Background(), base, c, target, nil)
@@ -243,12 +247,13 @@ func TestIncrementalFailureIsolated(t *testing.T) {
 		t.Fatal("failure changed baseline")
 	}
 }
+
 func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
 	c := p.configure()
 	dir := filepath.Join(p.storage, "nested")
-	os.MkdirAll(filepath.Join(dir, "deeper"), 0700)
+	os.MkdirAll(filepath.Join(dir, "deeper"), 0o700)
 	mustWrite(t, filepath.Join(dir, "deeper", "data.bin"), make([]byte, 8192))
 	c.MaxDepth = 1
 	p.Expect(200, "PUT", "/api/settings", object{"revision": 2, "value": c}, nil)
@@ -326,6 +331,7 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	p.Login(false, "reader", "A-reader-password-123")
 	p.Expect(403, "POST", "/api/jobs/"+id+"/expand", object{"path": dir, "revision": 1}, nil)
 }
+
 func TestIncrementalCancelledPublicationLeavesHeadUntouched(t *testing.T) {
 	p := newTestPlatform(t)
 	base, c, target, _ := incrementalFixture(t)
@@ -463,7 +469,7 @@ func TestIncrementalPreservesRecordedExclusions(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target")
 	excluded := filepath.Join(target, "private")
-	os.MkdirAll(excluded, 0700)
+	os.MkdirAll(excluded, 0o700)
 	mustWrite(t, filepath.Join(excluded, "data.bin"), make([]byte, 16384))
 	mustWrite(t, filepath.Join(target, "visible.bin"), make([]byte, 8192))
 	c := defaultConfig()
@@ -513,7 +519,7 @@ func TestDirectoryExpansionPreservesUnreadableHistory(t *testing.T) {
 	if err := os.Chmod(boundary, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(boundary, 0700)
+	defer os.Chmod(boundary, 0o700)
 	next, err := expandForTest(context.Background(), base, c, target, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -523,13 +529,14 @@ func TestDirectoryExpansionPreservesUnreadableHistory(t *testing.T) {
 		t.Fatal("unreadable history was reported as zero")
 	}
 }
+
 func TestDirectoryExpansionMeasuresFoldedDescendants(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "selected")
 	deep := filepath.Join(target, "nested", "data")
 	unrelated := filepath.Join(root, "unrelated")
-	os.MkdirAll(deep, 0700)
-	os.Mkdir(unrelated, 0700)
+	os.MkdirAll(deep, 0o700)
+	os.Mkdir(unrelated, 0o700)
 	file, err := os.Create(filepath.Join(deep, "ten-gigabytes.bin"))
 	if err != nil {
 		t.Fatal(err)

@@ -25,6 +25,7 @@ func isRootless(info daemonInfo) bool {
 	}
 	return false
 }
+
 func (m *manager) verifyDaemon(u account) error {
 	r, err := m.docker(u, "", "info", "--format", "{{json .}}")
 	if err != nil {
@@ -42,6 +43,7 @@ func (m *manager) verifyDaemon(u account) error {
 	}
 	return nil
 }
+
 func checkDependencies() error {
 	var missing []string
 	for _, name := range []string{"docker", "dockerd", "dockerd-rootless.sh", "rootlesskit", "newuidmap", "newgidmap", "slirp4netns", "iptables", "systemctl", "loginctl", "runuser", "useradd", "usermod", "flock", "getent"} {
@@ -57,6 +59,7 @@ func checkDependencies() error {
 	}
 	return nil
 }
+
 func (m *manager) initialize(o options) error {
 	if err := checkDependencies(); err != nil {
 		return err
@@ -75,7 +78,7 @@ func (m *manager) initialize(o options) error {
 		if _, err = m.run([]string{"useradd", "--create-home", "--home-dir", home, "--user-group", "--shell", "/usr/sbin/nologin", accountName}, nil, 60*time.Second, true); err != nil {
 			return err
 		}
-		if err = os.Chmod(home, 0700); err != nil {
+		if err = os.Chmod(home, 0o700); err != nil {
 			return err
 		}
 	}
@@ -129,6 +132,7 @@ func (m *manager) initialize(o options) error {
 	_, err = m.systemctl(u, "daemon-reload")
 	return err
 }
+
 func (m *manager) configureProxy(u account, o options) error {
 	p := layout(u)
 	for _, path := range []string{p.Unit, p.Config + "/daemon.json"} {
@@ -190,6 +194,7 @@ func (m *manager) inspect(u account, host string, args ...string) (containerInfo
 	}
 	return items[0], nil
 }
+
 func socketIdentity(path string) (syscall.Stat_t, error) {
 	var s syscall.Stat_t
 	err := syscall.Stat(path, &s)

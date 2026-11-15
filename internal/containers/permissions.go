@@ -11,9 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/sys/unix"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+
+	"golang.org/x/sys/unix"
 )
 
 type permissionStatus struct {
@@ -100,7 +101,7 @@ func openPermissionDirectory(path string, create bool) (*os.File, error) {
 	for i, part := range parts {
 		next, e := unix.Openat(fd, part, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if e == unix.ENOENT && create && i == len(parts)-1 {
-			if e = unix.Mkdirat(fd, part, 0750); e == nil || e == unix.EEXIST {
+			if e = unix.Mkdirat(fd, part, 0o750); e == nil || e == unix.EEXIST {
 				next, e = unix.Openat(fd, part, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 			}
 		}
@@ -120,7 +121,7 @@ func probeDirectory(path string) error {
 	}
 	defer dir.Close()
 	name := ".project-alpha-permission-" + platform.RandomHex(16)
-	if err := unix.Mkdirat(int(dir.Fd()), name, 0700); err != nil {
+	if err := unix.Mkdirat(int(dir.Fd()), name, 0o700); err != nil {
 		return fmt.Errorf("无法在 %s 创建目录: %w", path, err)
 	}
 	if err := unix.Unlinkat(int(dir.Fd()), name, unix.AT_REMOVEDIR); err != nil {

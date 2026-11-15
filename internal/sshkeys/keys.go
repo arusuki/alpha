@@ -71,7 +71,7 @@ func Normalize(value string) (string, error) {
 		if curve == nil {
 			return "", bad
 		}
-		if x, _ := elliptic.Unmarshal(curve, read()); x == nil {
+		if x, _ := elliptic.Unmarshal(curve, read()); x == nil { //nolint:staticcheck // Validate SSH ECDSA points; this is not ECDH key exchange.
 			return "", bad
 		}
 	default:

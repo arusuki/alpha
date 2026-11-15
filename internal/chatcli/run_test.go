@@ -73,7 +73,7 @@ func TestPasswordTokenConversationResumeAndLogout(t *testing.T) {
 		t.Fatal(got)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0600 {
+	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatal(info, err)
 	}
 	raw, _ := os.ReadFile(path)
@@ -135,7 +135,7 @@ func TestConfigBindingAndCancelledInput(t *testing.T) {
 	if err := saveState(path, loginState{"http://127.0.0.1", "alice", strings.Repeat("a", 64)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0644); err != nil {
+	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readState(path); err == nil {

@@ -120,6 +120,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	b.data = append(b.data, p...)
 	return n, nil
 }
+
 func (h *Handler) sshCommand(ctx context.Context, s ShareNode, req commandRequest) (commandReply, error) {
 	// Key revocation and synchronization also run inside database transactions.
 	// Read the current immutable configuration without taking another connection.
@@ -178,6 +179,7 @@ func (h *Handler) sshCommandWithIdentity(ctx context.Context, s ShareNode, req c
 	}
 	return reply, checkReply(s, reply)
 }
+
 func checkReply(s ShareNode, r commandReply) error {
 	if err := s.validate(); err != nil {
 		return err

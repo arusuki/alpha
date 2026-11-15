@@ -11,8 +11,10 @@ import (
 	"time"
 )
 
-const RootlessOwner = "rootless Docker"
-const DefaultSocket = "/run/rootless-docker/control.sock"
+const (
+	RootlessOwner = "rootless Docker"
+	DefaultSocket = "/run/rootless-docker/control.sock"
+)
 
 // ReadParents only trusts the host management socket, never client labels or UID.
 // Return no partial attribution if any response is invalid or unavailable.

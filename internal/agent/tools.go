@@ -35,6 +35,7 @@ func agentToolSpecs() []toolSpec {
 		{"scan_directory", "在当前记录上增量探索已有物理目录，更新原记录并返回新版本和文件统计；Web 页面同步可见。服务端串行读取最新版本并发布结果。", object{"path": str("当前记录中已有的物理目录绝对路径"), "depth": object{"type": "integer", "minimum": 1, "maximum": 32, "description": "本次保留的目录层数，1–32"}}},
 	}
 }
+
 func agentToolDefinitions(protocol string) []object {
 	result := []object{}
 	for _, s := range agentToolSpecs() {

@@ -39,7 +39,7 @@ func TestRootlessDiskDiscoveryAccountingAndOwnership(t *testing.T) {
 	base := t.TempDir()
 	rootful, rootless, shared := filepath.Join(base, "docker"), filepath.Join(base, "rootless"), filepath.Join(base, "shared")
 	for _, p := range []string{rootful + "/upper", rootless + "/upper", rootless + "/cache", shared} {
-		if err := os.MkdirAll(p, 0700); err != nil {
+		if err := os.MkdirAll(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		mustWrite(t, p+"/data", make([]byte, 8192))

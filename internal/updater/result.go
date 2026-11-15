@@ -92,7 +92,7 @@ func reportCLI(o options, out io.Writer, update func(io.Writer) error) error {
 		return err
 	}
 	p := ServicePlan{Command: command, Directory: o.directory, Executable: filepath.Join(o.binDir, "project-alpha"), Role: o.role, Repo: o.repo, Tag: o.tag, Prerelease: o.prerelease, Proxy: o.proxy, ServicesOnly: o.servicesOnly}
-	log, err := os.OpenFile(filepath.Join(o.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	log, err := os.OpenFile(filepath.Join(o.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err == nil {
 		defer log.Close()
 		err = update(io.MultiWriter(out, log))

@@ -21,8 +21,10 @@ const invitationPage = "/admin/member-invitations"
 //go:embed invitations.html
 var invitationHTML string
 
-var invitationTemplate = template.Must(template.New("invitations").Parse(invitationHTML))
-var invitationID = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var (
+	invitationTemplate = template.Must(template.New("invitations").Parse(invitationHTML))
+	invitationID       = regexp.MustCompile(`^[a-f0-9]{32}$`)
+)
 
 func (h *Handler) invitationView(w http.ResponseWriter, r *http.Request, actor string) (int, any, error) {
 	code := ""

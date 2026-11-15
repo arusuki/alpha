@@ -45,7 +45,10 @@ func (h *Control) overview(r *http.Request, user platform.User) (int, any, error
 	var wg sync.WaitGroup
 	var assistantHealth *assistant.Health
 	if user.Role == "admin" && h.Assistant != nil {
-		wg.Go(func() { health := h.Assistant.Health(ctx); assistantHealth = &health })
+		wg.Go(func() {
+			health := h.Assistant.Health(ctx)
+			assistantHealth = &health
+		})
 	}
 	slots := make(chan struct{}, 8)
 	for i, n := range nodes {

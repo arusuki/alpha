@@ -13,15 +13,17 @@ import (
 	"project-alpha/internal/httpapi"
 )
 
-type agentToolCall struct{ ID, Name, Arguments string }
-type modelReply struct {
-	Text      string
-	Summary   string
-	Reasoning string
-	Usage     *modelUsage
-	Calls     []agentToolCall
-	Items     []object
-}
+type (
+	agentToolCall struct{ ID, Name, Arguments string }
+	modelReply    struct {
+		Text      string
+		Summary   string
+		Reasoning string
+		Usage     *modelUsage
+		Calls     []agentToolCall
+		Items     []object
+	}
+)
 
 type agentProvider struct {
 	Config    Config

@@ -58,8 +58,10 @@ type Container struct {
 	LogPath           *string          `json:"log_path"`
 	WritableLayer     *WritableLayer   `json:"writable_layer,omitempty"`
 }
-type dockerCommand func(context.Context, []string, int) (string, error)
-type workerProcessGroup struct{}
+type (
+	dockerCommand      func(context.Context, []string, int) (string, error)
+	workerProcessGroup struct{}
+)
 
 func runDocker(ctx context.Context, args []string, timeout int) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
@@ -96,12 +98,14 @@ func runDocker(ctx context.Context, args []string, timeout int) (string, error) 
 	}
 	return string(output), nil
 }
+
 func stringPointer(s string) *string {
 	if s == "" {
 		return nil
 	}
 	return &s
 }
+
 func appendUnique(values []string, s string) []string {
 	for _, v := range values {
 		if v == s {
@@ -201,8 +205,10 @@ func discoverEngine(ctx context.Context, label string, timeout int, command dock
 	if info.ID == "" || !filepath.IsAbs(info.DockerRootDir) || filepath.Clean(info.DockerRootDir) != info.DockerRootDir {
 		return fail(fmt.Errorf("Docker 返回无效的 daemon 身份或数据目录"))
 	}
-	metadata := object{"id": info.ID, "endpoint": endpoint, "root": info.DockerRootDir,
-		"root_canonical": fsutil.Canonical(info.DockerRootDir), "driver": nil, "version": nil}
+	metadata := object{
+		"id": info.ID, "endpoint": endpoint, "root": info.DockerRootDir,
+		"root_canonical": fsutil.Canonical(info.DockerRootDir), "driver": nil, "version": nil,
+	}
 	for key, value := range map[string]string{"driver": info.Driver, "version": info.ServerVersion} {
 		if value != "" {
 			metadata[key] = value
