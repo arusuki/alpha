@@ -2,6 +2,7 @@ package containers
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -508,5 +509,78 @@ func TestFingerprintIgnoresMountOrderButDetectsChanges(t *testing.T) {
 	}
 	if fingerprint(second) == fingerprint(third) {
 		t.Fatal("mount permission change was ignored")
+	}
+}
+
+func TestFingerprintEmptyDNS(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	host := map[string]any{"NetworkMode": "bridge", "Privileged": false, "CapAdd": nil}
+	row := map[string]any{"Id": id, "Name": "/alice", "Image": "", "Config": nil, "HostConfig": host, "Mounts": nil}
+	inspect := func() inspection {
+		t.Helper()
+		raw, err := json.Marshal([]any{row})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := parseInspection(string(raw), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	keys := []string{"Dns", "DnsOptions", "DnsSearch"}
+	var canonical string
+	var saved []string
+	for mask := 0; mask < 1<<len(keys); mask++ {
+		for i, key := range keys {
+			host[key] = []string{}
+			if mask&(1<<i) != 0 {
+				host[key] = nil
+			}
+		}
+		// The old worker hashed this row verbatim (no mounts to sort).
+		raw, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved = append(saved, fmt.Sprintf("%x", sha256.Sum256(raw)))
+		got := fingerprint(inspect())
+		if mask == 0 {
+			canonical = got
+		}
+		if got != canonical {
+			t.Fatalf("DNS null mask %d changed the canonical fingerprint", mask)
+		}
+	}
+	for _, digest := range saved {
+		if !matchesFingerprint(inspect(), digest) {
+			t.Fatalf("did not recognize existing record %s", digest)
+		}
+	}
+	for _, key := range keys {
+		host[key] = []string{"first", "second"}
+		current := fingerprint(inspect())
+		if matchesFingerprint(inspect(), canonical) {
+			t.Fatalf("ignored nonempty %s", key)
+		}
+		host[key] = []string{"second", "first"}
+		if matchesFingerprint(inspect(), current) {
+			t.Fatalf("ignored order of %s", key)
+		}
+		delete(host, key)
+		if matchesFingerprint(inspect(), canonical) {
+			t.Fatalf("treated missing %s as an empty list", key)
+		}
+		host[key] = nil
+	}
+	for key, changed := range map[string]any{"NetworkMode": "host", "Privileged": true, "CapAdd": []string{}} {
+		before := host[key]
+		host[key] = changed
+		for _, digest := range saved {
+			if matchesFingerprint(inspect(), digest) {
+				t.Fatalf("ignored change to %s", key)
+			}
+		}
+		host[key] = before
 	}
 }

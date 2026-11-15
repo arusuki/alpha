@@ -13,8 +13,9 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
-	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
+
+	link "project-alpha/internal/interconnect"
 )
 
 type Handler struct {
@@ -273,7 +274,7 @@ func (h *Handler) verify(ctx context.Context, r Record) (inspection, error) {
 	if err != nil {
 		return c, fmt.Errorf("无法核实原容器 %s（%s），不会使用同名容器替代: %w", r.Name, r.ID, err)
 	}
-	if fingerprint(c) != r.Fingerprint {
+	if !matchesFingerprint(c, r.Fingerprint) {
 		return c, fmt.Errorf("容器 %s 配置已在平台外修改；请解除接管后用命令行重新导入", r.Name)
 	}
 	for _, m := range c.Mounts {
@@ -310,7 +311,7 @@ func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
 			continue
 		}
 		record.State = c.State.Status
-		if fingerprint(c) != record.Fingerprint {
+		if !matchesFingerprint(c, record.Fingerprint) {
 			record.Error = "容器配置已在平台外修改，请解除接管后用命令行重新导入"
 		}
 	}

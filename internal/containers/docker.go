@@ -141,7 +141,7 @@ func parseInspection(out, ref string) (inspection, error) {
 	return c, nil
 }
 
-func fingerprint(c inspection) string {
+func fingerprintConfig(c inspection) (map[string]any, []string) {
 	// Hash immutable config (including old embedded passwords) without storing or
 	// returning it. Runtime state, network addresses and log paths are excluded.
 	values := map[string]any{"Id": c.ID, "Name": c.Name, "Image": c.Image, "Config": c.raw["Config"], "HostConfig": c.raw["HostConfig"], "Mounts": c.raw["Mounts"]}
@@ -159,9 +159,53 @@ func fingerprint(c inspection) string {
 			return strings.Compare(ld, rd)
 		})
 	}
-	raw, _ = json.Marshal(canonical)
+	// Docker may return null or [] for each unset DNS list. An absent field,
+	// a nonempty list (including its order), and all other fields stay distinct.
+	host, _ := canonical["HostConfig"].(map[string]any)
+	var emptyDNS []string
+	for _, key := range []string{"Dns", "DnsOptions", "DnsSearch"} {
+		value, present := host[key]
+		list, isList := value.([]any)
+		if present && (value == nil || isList && len(list) == 0) {
+			host[key] = []any{}
+			emptyDNS = append(emptyDNS, key)
+		}
+	}
+	return canonical, emptyDNS
+}
+
+func configDigest(config map[string]any) string {
+	raw, _ := json.Marshal(config)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+func fingerprint(c inspection) string {
+	config, _ := fingerprintConfig(c)
+	return configDigest(config)
+}
+
+func matchesFingerprint(c inspection, expected string) bool {
+	config, emptyDNS := fingerprintConfig(c)
+	if configDigest(config) == expected {
+		return true
+	}
+	// Existing records contain only the digest. Reconstruct the possible
+	// null/[] spellings of the empty lists without trusting a new baseline.
+	host, _ := config["HostConfig"].(map[string]any)
+	for mask := 1; mask < 1<<len(emptyDNS); mask++ {
+		for i, key := range emptyDNS {
+			if mask&(1<<i) != 0 {
+				host[key] = nil
+			} else {
+				host[key] = []any{}
+			}
+		}
+		if configDigest(config) == expected {
+			return true
+		}
+	}
+	return false
 }
 
 // VerifyLinkInspection binds privileged network changes to the same immutable record as lifecycle management.
@@ -170,7 +214,7 @@ func VerifyLinkInspection(raw, id, expected string) error {
 	if err != nil {
 		return err
 	}
-	if fingerprint(c) != expected {
+	if !matchesFingerprint(c, expected) {
 		return fmt.Errorf("已接管容器配置指纹不匹配")
 	}
 	return nil
