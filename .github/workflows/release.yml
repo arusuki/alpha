@@ -52,6 +52,15 @@ jobs:
           go generate ./internal/platform
       - name: Go formatting and lint
         run: make lint
+      - name: Test architecture rules
+        run: make check-test
+      - name: Reject architecture regressions
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch')
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: make check-changed
+      - name: Observe state transitions in Linux tests
+        run: make check-state
       - name: Agno runtime dependencies and tests
         run: |
           python3 -m venv .agno-venv
