@@ -21,6 +21,12 @@ go build -o bin/project-alpha \
 
 ## 验证
 
+### 代码关系和重复检查
+
+开发功能时运行 `make check-changed`，按“本次涉及”列出的源码位置修复相关旧问题并补测试。新增或恶化的违规会阻止提交。运行 `make check` 查看全仓百分制得分和 `bin/check/index.html` 离线关系图，全仓零违规才通过。评分和判定细节见[代码关系检查](architecture-check.md)。
+
+`make check-test` 验证检查器。Linux 下运行 `make check-state` 观测测试数据库的实际状态转换。
+
 ### Go 格式化与静态检查
 
 ```bash
@@ -37,7 +43,9 @@ make lint       # 格式检查和 golangci-lint 全量分析（Linux）
 
 本地 macOS 可以运行格式化；完整静态分析需要 Linux，避免漏检 Linux 专用代码。已有 Mutagen 同步环境可执行 `remote --node beta make lint`。CI 在测试前执行 `make lint`，检查失败会阻止后续构建与发布。
 
-需要在每次本地提交前检查格式时，安装 [pre-commit](https://pre-commit.com/)，在项目根目录执行一次 `pre-commit install`；仓库的 `.pre-commit-config.yaml` 会运行 `make fmt-check`，失败时先执行 `make fmt`，检查改动并重新暂存。pre-commit 会暂时隔离未暂存的修改，检查本次暂存内容。CI 始终执行检查，不依赖本地是否安装钩子。
+### 提交检查
+
+新检出安装 [pre-commit](https://pre-commit.com/) 后，在项目根目录执行一次 `pre-commit install`。提交 Go 改动时运行 `make fmt-check`，格式不符时先执行 `make fmt`，检查改动并重新暂存。每次提交都运行 `make check-staged` 比较暂存区与 HEAD，检查失败会中止提交。PR 和 master 推送的 CI 也执行增量检查。
 
 ### 测试
 
