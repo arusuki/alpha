@@ -296,7 +296,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 expect(page.locator('#page-bastion')).to_be_visible()
                 expect(page.locator('#bastionSettingsFields')).to_be_enabled()
                 expect(page.locator('#bastionAssignments')).to_contain_text('alice')
-                expect(page.locator('#bastionAssignments')).to_contain_text('尚未分配 share node')
+                expect(page.locator('#bastionAssignments')).to_contain_text('尚未分配分享节点')
                 expect(page.locator('#bastionSSHFields')).to_be_enabled()
                 expect(page.locator('#bastionSSHCurrent')).to_contain_text('尚未启用')
                 assert context.request.get(url + '/api/bastion/ssh').json()['identity_file'] == ''
@@ -319,7 +319,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 ssh_cfg['identities'].append(identity['identity_file'])
                 generations.pop().fulfill(status=201, content_type='application/json', body=json.dumps(identity))
                 expect(page.locator('[data-select-identity][aria-pressed="true"]')).to_have_count(1)
-                expect(page.locator('#bastionSSHStatus')).to_contain_text('已持久保存')
+                expect(page.locator('#bastionSSHStatus')).to_contain_text('密钥已保存，尚未启用')
                 expect(page.locator('#bastionSSHCurrent')).to_contain_text('尚未启用')
                 with page.expect_download() as exported:
                     page.locator('#bastionSSHDownload').click()
@@ -429,7 +429,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 share_data = context.request.get(url + '/api/bastion/resources').json()
                 assert 'jump_installation' not in share_data
                 assert page.locator('#bastionSudoPassword').count() == 0
-                expect(page.locator('#bastionShareSummary')).to_contain_text('先在 share node')
+                expect(page.locator('#bastionShareSummary')).to_contain_text('先在分享节点')
                 expect(page.locator('#bastionInvitesRefresh')).to_be_disabled()
                 page.route('**/api/bastion/resources', lambda route: route.fulfill(status=200,
                     content_type='application/json', body=json.dumps(share_data)))
@@ -502,8 +502,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 expect(second_node.locator('.bastion-assignment')).to_have_count(1)
                 user_rows = page.locator('#bastionAssignments .bastion-assignment')
                 expect(user_rows).to_have_count(2)
-                expect(user_rows.filter(has_text='alice')).to_contain_text('Share node · Share node (node-test)')
-                expect(user_rows.filter(has_text='bob')).to_contain_text('Share node · Second share node (node-second)')
+                expect(user_rows.filter(has_text='alice')).to_contain_text('分享节点 · Share node (node-test)')
+                expect(user_rows.filter(has_text='bob')).to_contain_text('分享节点 · Second share node (node-second)')
                 # Query Tailscale through the refresh endpoint, retain successful
                 # updates when another member fails, and allow a later retry.
                 invite_refreshes = []

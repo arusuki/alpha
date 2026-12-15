@@ -1,78 +1,69 @@
-# 运行与配置
+# 安装、部署与备份
 
-首次启动和节点接入见 [快速开始](README_cn.md#快速开始)。这里补充公网注册、数据保存、独立扫描和服务部署的说明。
+首次运行见[快速开始](README_cn.md#快速开始)。已有部署请按[升级指南](updater.md)操作。
 
-部署成员跳板和总控网页代理见 [share node 配置指南](share-node.md)。
+## 安装发布包
 
-## 命令行帮助与版本
+Linux amd64 和 arm64 发布包需要 glibc 2.31 或更高版本。使用 musl 或旧版 glibc 时请从源码构建。
 
-主帮助列出子命令和常用参数；每个子命令支持 `--help` 或 `-h`，查看完整参数及示例。
-
-```bash
-./bin/project-alpha --help
-./bin/project-alpha serve --help
-./bin/project-alpha share-node --help
-./bin/project-alpha containers import --help
-./bin/project-alpha scan --help
-./bin/project-alpha process --help
-./bin/project-alpha --version
-```
-
-`--version` 输出版本、构建提交、Go 版本及平台。发布包的版本与 tag 一致；普通源码构建显示 `dev`，可用构建时的 `-ldflags -X` 指定，见 [开发说明](development.md#构建版本)。帮助和版本查询不会启动服务、初始化账号或创建数据目录。
-
-## 公网 registry
-
-公网注册使用 registry，总控主动建立出站连接：
+从同一个 [Release](https://github.com/arusuki/alpha/releases) 下载主程序压缩包和 `SHA256SUMS`。将 `pkg` 换成下载的文件名。只校验该文件，核对成功后再解压。
 
 ```bash
-REG_PASS=Ab3dE6gH ./bin/project-alpha --registry --data-dir ./registry-data --port 8767 \
-  --allowed-host register.example.com --secure-cookie
+pkg=project-alpha_v0.8.5_linux_amd64.tar.gz
+awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
+	tar -xzf "$pkg" &&
+	cd "${pkg%.tar.gz}" &&
+	./bin/project-alpha --version
 ```
 
-在总控添加 registry 连接，并配置邀请码和使用者资源。注册入口为 `https://register.example.com/registry/Ab3dE6gH/<邀请码>`。部署参考 [registry systemd 单元](../deploy/project-alpha-registry.service) 和 [nginx 示例](../deploy/nginx-registry.conf.example)，登记规则见 [使用者登记](members.md)。
-
-registry 启动时生成并打印供总控连接的令牌，保存到数据目录的 `registry-token`，重启后复用。也可通过 `--registry-token-file` 或 `PROJECT_ALPHA_REGISTRY_TOKEN` 指定；显式令牌不打印。此连接令牌与注册入口的 `REG_PASS` 分别使用。
-
-## 配置与数据
-
-总控、worker 和 registry 各使用独立数据目录，目录绑定运行角色。默认目录为 `data/`，可通过 `--data-dir` 或 `PROJECT_ALPHA_DATA_DIR` 指定。未指定服务模式时启动总控；`--control`、`--worker` 和 `--registry` 互斥。
-
-1.0 发布前不保证格式兼容；数据库提供保留数据的原地升级，目标版本以 `alpha-updater --help` 为准，支持窗口见生成的 `internal/platform/upgrade_history.json` 和 [测试环境更新器](updater.md)。其他旧格式不匹配时使用新数据目录，程序保留已有数据。
-
-总控保存账号、使用者、节点连接、Agent 配置、会话、报告和清理记录；worker 保存扫描配置、任务、容器和审计。扫描结果位于 `results/`。Agent API Key 加密存入 SQLite，密钥位于总控数据目录的 `agent-api-key.key`。备份时停止服务，复制整个数据目录及密钥文件。
-
-扫描后端 `host` 使用服务账号权限，`docker` 使用只读辅助容器；默认 `auto` 在启用 Docker 的普通账号下使用辅助容器，否则直接扫描。辅助容器使用 `alpine:latest`，可通过 `PROJECT_ALPHA_SCAN_HELPER_IMAGE` 指定；本地缺少时拉取，启动失败时任务报错。扫描模式 `normal` 最多使用 4 路并发，`fast` 使用进程可见的全部逻辑 CPU。
-
-独立扫描：
-
-```bash
-./bin/project-alpha scan --no-docker --root /srv/models --output snapshots/latest.json
-./bin/project-alpha scan --help
-```
-
-统计定义见 [存储统计口径](accounting.md)，快照和目录探索见 [记录读取与探索](records.md)。
-
-管理员可在空间用量页生成 Host 或容器报告，在“诊断清理”读取报告条目并选择清理范围。每批删除需输入所选 worker 系统服务账号的 sudo 密码；处理结果持久保存，清理后重新扫描更新用量。报告、权限与接口见 [Agent API](agent.md)。
-
-## 进程监控
-
-worker 通过 Tetragon 事件和进程缓存维护活动进程树，默认 socket 为 `/var/run/tetragon/tetragon.sock`，可用 `--tetragon-socket` 配置。节点接口 `GET /api/process/forest?host=1` 返回连接状态和进程树；未连接时返回 503。
-
-每 30 秒校准缓存，连续两次缺失且无法从宿主机 `/proc` 确认仍在运行的节点会从显示中移除。缓存淘汰、丢失事件、不可读的 procfs 或 PID 命名空间不一致都可能导致显示遗漏。校准只维护显示数据。
-
-```bash
-./bin/project-alpha process --duration 30s --output process-forest.json
-./bin/project-alpha process --events-file tests/fixtures/tetragon-events.jsonl --output process-forest.json
-```
+确认输出与 `BUILD_INFO` 一致。运行 `./bin/project-alpha --help` 查子命令，运行 `./bin/project-alpha serve --help` 查服务参数。
 
 ## 部署
 
-将二进制放到 `/opt/project-alpha/bin/project-alpha`，调整 [总控 systemd 单元](../deploy/project-alpha.service) 的 `User=` 为实际普通服务账号，再安装并启动。每台节点使用 [worker 单元](../deploy/project-alpha-worker.service)，将 `User=` / `Group=` 改为实际普通服务账号，并准备由该账号持有、权限为 0600 的 `/etc/project-alpha/node-token`。worker 模板默认账号名为 `project-alpha`，需提前创建或替换，不使用 share node 的 `alpha-worker`。HTTPS 部署参考 [nginx 示例](../deploy/nginx.conf.example)，配置 `--allowed-host` 和 `--secure-cookie`。
+1. 把程序放在 `/opt/project-alpha/bin/project-alpha`。在[总控单元](../deploy/project-alpha.service)和 [worker 单元](../deploy/project-alpha-worker.service)中填写已有的普通服务账号。worker 的 `Group` 也要修改。`alpha-worker` 专供[分享节点](share-node.md)使用。
+2. 总控模板监听所有网卡。按需改成内网地址，限制访问来源。对外提供 HTTPS 时参考 [nginx 配置](../deploy/nginx.conf.example)，设置 `--allowed-host` 和 `--secure-cookie`。
+3. 在每台 worker 上准备独立的 `/etc/project-alpha/node-token`，归服务账号所有，权限 `0600`。只向总控开放 8766 端口。令牌要求见[节点连接](cluster.md)。
+4. 将对应的单元放入 `/etc/systemd/system/`。运行 `sudo systemctl daemon-reload`，再运行 `sudo systemctl enable --now project-alpha`。在计算节点上将服务名换成 `project-alpha-worker`。
 
-节点容器页面提供 [权限检查和 sudo 修复](containers.md#节点权限检查与修复)。使用网页修复时，worker 账号须有相应 sudo 执行权限，节点安装 `sudo`、`acl`（提供 `setfacl`）及 `groupadd` / `usermod`。worker 单元需允许 sudo 提权（`NoNewPrivileges=false`，且 sudo 策略不要求终端）；模板已设置。已部署的单元需自行同步并运行 `sudo systemctl daemon-reload`、`sudo systemctl restart project-alpha-worker`。本功能不修改 sudoers、不自动重启服务；加组后也须重启 worker 才能更新进程组列表。手动从终端启动的 worker 需在重新登录后的会话中启动。
+要从网页修复 worker 权限，先检查 [sudo 和 ACL 配置](containers.md#节点权限检查与修复)。要启用运维助理，另行部署 [Agno](assistant.md)。
 
-总控默认监听回环地址，也可使用 SSH 转发访问：
+## 公网 registry
+
+总控主动连接 registry。注册人通过 HTTPS 访问 registry，无需访问总控。
+
+1. 在 registry 主机上将 8 位 ASCII 字母或数字写入 `/etc/project-alpha/reg-pass`，权限设为 `0600`。这是链接中的入口密码，不能用作节点令牌。
+2. 按 [nginx 示例](../deploy/nginx-registry.conf.example)配置 HTTPS。替换域名，使用 [systemd 单元](../deploy/project-alpha-registry.service)或运行以下命令。
 
 ```bash
-ssh -L 8765:127.0.0.1:8765 user@your-server
+./bin/project-alpha --registry --data-dir ./registry-data --port 8767 \
+	--reg-pass-file /etc/project-alpha/reg-pass \
+	--allowed-host register.example.com --secure-cookie
 ```
+
+3. 在总控添加 **registry**，填入 HTTPS 根地址和启动日志中的连接令牌。自动生成的令牌保存在 `registry-token`。如用 `--registry-token-file` 或 `PROJECT_ALPHA_REGISTRY_TOKEN` 指定令牌，日志不会打印它。
+4. 配置[注册表和邀请码](members.md)及[成员资源](bastion.md)。在 registry 卡片点击**共享链接**，选择邀请码。仅将含入口密码和邀请码的完整链接交给受邀人。
+
+## 配置与数据
+
+每个服务独占一个数据目录。依次使用 `--data-dir`、`PROJECT_ALPHA_DATA_DIR` 或默认的 `data/`。目录绑定角色和实例 ID，不能跨角色复用。
+
+备份前停止对应服务，复制整个目录并限制读取权限。总控目录含账号、节点令牌、会话、报告和解密 Agent 凭据所需的 `agent-api-key.key`。worker 目录含任务、容器记录、审计和 `results/`。registry 目录保存绑定信息。另存目录外的令牌、密钥和服务配置。容器卷及业务文件需单独备份。
+
+## 独立扫描
+
+```bash
+./bin/project-alpha scan --no-docker --root /srv/models --output snapshots/latest.json
+```
+
+`host` 按服务账号权限读取。`docker` 使用只读辅助容器。`auto` 在普通账号启用 Docker 时使用容器，否则直接读取。辅助镜像默认 `alpine:latest`，可用 `PROJECT_ALPHA_SCAN_HELPER_IMAGE` 覆盖。本地缺少时自动拉取，启动失败则扫描失败。`normal` 最多并发 4 路，`fast` 使用全部可见逻辑 CPU。详见[空间计算](accounting.md)和[扫描记录](records.md)。
+
+## 进程监控
+
+worker 从 `--tetragon-socket` 订阅事件，默认路径为 `/var/run/tetragon/tetragon.sock`。`GET /api/process/forest?host=1` 返回进程树，未连接时返回 503。
+
+```bash
+./bin/project-alpha process --duration 30s --output process-forest.json
+./bin/project-alpha process --events-file tests/fixtures/tetragon-events.jsonl --output replay.json
+```
+
+第二条命令回放仓库中的样本。worker 每 30 秒核对缓存。连续两次缺失且无法通过宿主机 `/proc` 确认的进程会从页面移除。丢失事件、读取权限和 PID 命名空间差异都可能造成遗漏。

@@ -297,38 +297,33 @@ func InitializeCLI(ctx context.Context, args []string, out io.Writer) error {
   project-alpha share-node status
   project-alpha share-node log [-n 行数] [-f]
 
-在 share node 本机初始化 alpha-worker、alpha-jump、sshd 和 HTTP 代理服务。
-初始化完成后退出；代理以 alpha-worker 运行，由 systemd 持续托管并开机启动。
-管理公钥可在初始化时提供，也可稍后用 --add-control-key / --add-control-file 追加。
-未配置管理公钥时 alpha-worker 不接受 SSH 登录。总控授权后管理成员公钥。
-成员使用 alpha-jump 转发 SSH，通过监听 IP 和入口端口访问总控网页。
-status 查看 HTTP 代理的 systemd 状态；log 默认显示最近 50 行日志，-f 持续跟踪。
-查看日志需要 journal 读取权限；权限不足时使用 sudo。
-使用 project-alpha share-node <子命令> --help 查看详细用法。
+在分享节点上初始化账号、sshd 和 HTTP 代理。systemd 以 alpha-worker 运行代理。
+先授权总控公钥，再加入分享池。总控登录 alpha-worker 管理公钥，成员通过 alpha-jump 转发 SSH。
+status 查看代理状态。log 默认显示最近 50 行，读取 journal 权限不足时用 sudo。
 
 示例：
   sudo project-alpha share-node --control-key-file /tmp/control-service.pub \
     --listen-host 100.64.0.2 --control-url http://10.0.0.1:8765 --status-port 9765
   sudo project-alpha share-node --uninstall
 
-非 systemd 部署：初始化时加 --no-service --no-reload，自行重载 sshd，
-并以 alpha-worker 持续运行 project-alpha share-node --serve。
+不用 systemd 时，加 --no-service --no-reload，自行重载 sshd，
+再以 alpha-worker 运行 project-alpha share-node --serve。
 
 选项：
 `)
 		p.PrintDefaults()
 	}
-	keyPath := p.String("control-key-file", "", "可选：初始化时添加的总控 SSH 公钥文件（一行公钥）")
+	keyPath := p.String("control-key-file", "", "初始化用的总控 SSH 公钥文件，限一行")
 	var additions controlKeyFlags
 	p.Func("add-control-key", "追加一行总控 SSH 公钥，可重复使用", additions.addKey)
 	p.Func("add-control-file", "从文件读取并追加一行总控 SSH 公钥，可重复使用", additions.addFile)
-	host := p.String("listen-host", "", "share node 的 Tailscale IP")
-	port := p.Int("status-port", 8765, "share node 总控网页入口端口")
+	host := p.String("listen-host", "", "分享节点的 Tailscale IP")
+	port := p.Int("status-port", 8765, "成员状态页入口端口")
 	noReload := p.Bool("no-reload", false, "校验配置后由管理员重载 sshd")
 	noService := p.Bool("no-service", false, "安装代理服务单元，但不调用 systemd 启停；由管理员运行代理")
-	controlURL := p.String("control-url", "", "share node 可访问的总控内网 HTTP/HTTPS 地址")
+	controlURL := p.String("control-url", "", "分享节点可访问的总控内网 HTTP 或 HTTPS 地址")
 	serve := p.Bool("serve", false, "以 alpha-worker 运行已安装的 HTTP 代理")
-	uninstall := p.Bool("uninstall", false, "撤销 SSH 配置，删除两个专用账号、工具和公钥数据；会停止 HTTP 代理；需先断开成员及管理 SSH 连接")
+	uninstall := p.Bool("uninstall", false, "先断开成员和管理 SSH 连接。卸载会停止代理、撤销 SSH 配置并删除专用账号、工具和公钥数据")
 	if err := p.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

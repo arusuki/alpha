@@ -10,8 +10,8 @@
 <body data-base="{{.Base}}">
 <main>
   <div class="eyebrow">PROJECT ALPHA / REGISTRY</div>
-  <h1 id="pageTitle">首次注册，开启工作空间</h1>
-  <p class="intro" id="pageIntro">这里是一次性的注册入口：登记资料、领取网络访问权限，然后进入总控。<strong>成功进入总控后，就可以关闭本页；之后统一在总控管理。</strong></p>
+  <h1 id="pageTitle">注册集群使用者</h1>
+  <p class="intro" id="pageIntro">填写资料，接受 Tailscale 邀请，再登录总控。<strong>登录成功前请保留本页。</strong></p>
   <ol class="journey" aria-label="首次使用流程">
     <li id="journeyRegister" aria-current="step"><b>01</b><div><strong>登记资料</strong><span>设置密码、公钥与容器</span></div></li>
     <li id="journeyNetwork"><b>02</b><div><strong>连接 Tailscale</strong><span>接受分享，连接本机</span></div></li>
@@ -19,15 +19,15 @@
   </ol>
   <p id="message" role="status" aria-live="polite">正在载入注册信息…</p>
   <form id="registration" hidden>
-    <div class="form-heading"><span class="eyebrow">STEP 01 / 只需注册一次</span><h2>准备你的登录资料</h2><p class="hint">准备一个使用者标识、登录密码，以及各台电脑的 SSH 公钥。Tailscale 账号在下一步使用，与这里的账号分别登录。</p></div>
+    <div class="form-heading"><span class="eyebrow">STEP 01 / 只需注册一次</span><h2>准备你的登录资料</h2><p class="hint">准备使用者标识、密码和 SSH 公钥。下一步再登录 Tailscale。</p></div>
     <label>使用者标识<input name="username" required minlength="3" maxlength="32" pattern="[a-z][a-z0-9_-]{2,31}" autocomplete="username" placeholder="例如 alice"></label>
-    <p class="hint">以小写字母开头，3–32 位字母、数字、下划线或短横线。</p>
+    <p class="hint">3 至 32 位，以小写字母开头，只能用小写字母、数字、下划线或短横线。</p>
     <label>密码<input name="password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
     <label>确认密码<input name="password_confirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
-    <p class="hint">12–256 字节，不能含换行或冒号。用于总控个人状态页登录，也是新建容器的初始 root 密码；领养容器保留原密码。</p>
+    <p class="hint">12 至 256 字节，不能含换行、冒号或 NUL。此密码用于登录状态页和初始化新容器。领养容器保留原密码。</p>
     <div id="fields"></div>
     <label>SSH 公钥（一行一个）<textarea name="ssh_public_key" required rows="5" maxlength="32768" placeholder="ssh-ed25519 AAAA…" spellcheck="false"></textarea></label>
-    <p class="hint">粘贴各台电脑的 <code>.pub</code> 公钥全文，一行一个，最多 64 个。注册后可在 status 状态页修改，自动同步到跳板和容器。私钥留在本机，不要粘贴到这里。</p>
+    <p class="hint">粘贴各台电脑的 <code>.pub</code> 每行粘贴一把完整公钥，最多 64 把。以后可在状态页修改。切勿粘贴私钥。</p>
     <details class="help"><summary>在哪里找到 SSH 公钥？</summary>
       <p>在自己的电脑打开终端（Windows 使用 PowerShell），读取已有公钥：</p>
       <p class="command-label">macOS / Linux</p><pre><code>cat ~/.ssh/id_ed25519.pub</code></pre>
@@ -37,7 +37,7 @@
     </details>
     <section class="node-picker" aria-labelledby="nodePickerTitle">
       <div class="picker-heading"><div><h2 id="nodePickerTitle">选择你的容器</h2><p class="hint">仅显示此邀请授权的节点，每个节点可独立选择。</p></div><button type="button" id="reloadNodes">刷新列表</button></div>
-      <p class="picker-note">新建独立环境，或领养已有容器并保留原数据和密码。选择「暂不创建」可跳过，注册后再申请。</p>
+      <p class="picker-note">领养保留原数据和密码。选“暂不创建”可在注册后申请。</p>
       <p id="choiceSummary" class="choice-summary" role="status" aria-live="polite"></p>
       <div id="nodeChoices"></div>
     </section>
@@ -53,30 +53,30 @@
   <section id="share" hidden aria-labelledby="networkGuideTitle">
     <p class="eyebrow">STEP 02 / 在自己的电脑上操作</p>
     <h2 id="networkGuideTitle">连接 Tailscale，才能进入总控</h2>
-    <p>资源就绪后，还需要你完成下面的网络连接。<strong>进度达到 100% 代表资源已分配，不代表本机 VPN 已连接。</strong></p>
+    <p>资源分配后，请连接本机 Tailscale。<strong>进度只表示资源分配情况。</strong></p>
     <div class="setup-step"><span class="step-number">1</span><div>
-      <h3>接受分配给你的节点分享</h3>
-      <p>打开下方链接，使用自己的 Tailscale 账号登录，并接受机器分享邀请。记住使用的账号，下一步客户端要登录同一个账号。</p>
+      <h3>接受节点分享邀请</h3>
+      <p>打开链接，用自己的 Tailscale 账号接受邀请。下一步在客户端登录同一账号。</p>
       <div class="guide-actions"><a id="shareLink" target="_blank" rel="noopener noreferrer">打开 Tailscale 分享链接 ↗</a><button type="button" id="copy">复制分享链接</button></div>
       <p id="shareState" class="hint"></p>
       <details class="help"><summary>接受成功后，页面是什么样的？</summary>
         <p>打开 <a href="https://console.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale 的 Machines 页面 ↗</a>，查看收到的分享节点。</p>
         <figure class="guide-figure"><a href="{{.Base}}/guide/tailscale-shared-machine.jpg" target="_blank" rel="noopener noreferrer" aria-label="查看 Tailscale 示例原图"><img src="{{.Base}}/guide/tailscale-shared-machine.jpg" width="1135" height="170" loading="lazy" alt="Tailscale Machines 实际示例：40902 节点带有 Shared in 标签，地址为 100.77.243.34，右侧显示 Connected。"></a><figcaption>实际界面示例 · 点击放大。图中的名称和 IP 仅供参考，以分配给你的节点为准。</figcaption></figure>
-        <dl class="screenshot-notes"><div><dt>Shared in</dt><dd>这是别人分享给你的远程节点。</dd></div><div><dt>100.x 地址</dt><dd>节点的 Tailscale 地址，无需手动填进本机客户端。</dd></div><div><dt>Connected</dt><dd>这行远程节点在线；还要检查你自己的电脑是否已连接。</dd></div></dl>
+        <dl class="screenshot-notes"><div><dt>Shared in</dt><dd>其他人分享给你的节点。</dd></div><div><dt>100.x 地址</dt><dd>节点的 Tailscale 地址，无需手动填进本机客户端。</dd></div><div><dt>Connected</dt><dd>远程节点在线。请另行检查本机连接。</dd></div></dl>
       </details>
     </div></div>
     <div class="setup-step"><span class="step-number">2</span><div>
       <h3>在本机安装、登录并连接</h3>
       <p>在用于打开总控和 SSH 的电脑上，<a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">下载并安装 Tailscale ↗</a>。打开客户端，登录刚才接受邀请的账号，并确认显示已连接（Connected）。</p>
       <p class="hint">macOS 从菜单栏、Windows 从系统托盘打开客户端。Linux 可在安装后运行 <code>sudo tailscale up</code>，按提示登录，再用 <code>tailscale status</code> 检查状态。</p>
-      <div class="checkpoint"><strong>继续前检查</strong><p>邀请已接受 → 本机使用同一账号 → 本机 Tailscale 已连接。之后访问总控或使用 SSH 时，也要保持连接。</p></div>
-      <p class="hint">网页上看到分享节点，还不能代替本机客户端连接。换一台电脑使用时，也要在那台电脑安装并登录。</p>
+      <div class="checkpoint"><strong>继续前检查</strong><p>访问总控或使用 SSH 时，保持本机 Tailscale 已连接。</p></div>
+      <p class="hint">每台电脑都要安装并登录客户端。</p>
     </div></div>
   </section>
   <section id="proxyFix" class="proxy-fix" hidden aria-labelledby="proxyFixTitle">
     <p class="eyebrow">连接不上？ / CLASH 代理修复</p>
-    <h2 id="proxyFixTitle">开了 Clash？先让 Tailscale 地址绕过系统代理</h2>
-    <p>本机 Tailscale 已连接，但总控仍超时、打不开？如果开启了 Clash / Clash Verge 的<strong>系统代理</strong>，浏览器可能把总控的 Tailscale IP 也交给代理节点，导致无法访问。将这个地址加入<strong>代理绕过</strong>，让它通过本机 Tailscale 直连。</p>
+    <h2 id="proxyFixTitle">在 Clash 中绕过系统代理</h2>
+    <p>若 Tailscale 已连接但总控仍超时，检查 Clash 或 Clash Verge 的<strong>系统代理</strong>。将总控的 Tailscale 地址加入<strong>代理绕过</strong>，让它通过本机 Tailscale 直连。</p>
     <ol class="proxy-fix-steps">
       <li><strong>打开 Clash Verge → 设置</strong>，点击<strong>「系统代理」文字旁的小齿轮 ⚙</strong>。</li>
       <li>找到<strong>「代理绕过设置」</strong>，保留已有条目，在输入框中填入下面的地址，再点<strong>「新建」</strong>。如果开启了「始终使用默认绕过」且无法编辑，先关闭该选项。</li>
@@ -94,15 +94,15 @@
       <figure class="guide-figure"><a href="{{.Base}}/guide/clash-settings.png" target="_blank" rel="noopener noreferrer" aria-label="放大 Clash Verge 设置入口截图"><img src="{{.Base}}/guide/clash-settings.png" width="2390" height="1554" loading="lazy" alt="Clash Verge 设置页：左侧选择设置，系统设置区域的系统代理文字右侧有一个小齿轮。"></a><figcaption>① 设置 → 系统代理旁的小齿轮。点击截图放大。</figcaption></figure>
       <figure class="guide-figure"><a href="{{.Base}}/guide/clash-bypass.png" target="_blank" rel="noopener noreferrer" aria-label="放大 Clash Verge 代理绕过设置截图"><img src="{{.Base}}/guide/clash-bypass.png" width="2390" height="1554" loading="lazy" alt="系统代理设置弹窗：下方代理绕过设置中已有示例地址 100.77.243.34，输入框旁是新建按钮，右下角是保存按钮。"></a><figcaption>② 代理绕过设置 → 填入你的地址 → 新建 → 保存。macOS · Clash Verge v2.5.2 实际截图；其他版本界面可能略有不同。</figcaption></figure>
     </div>
-    <p class="hint">仍然不通？确认接受分享和本机登录的是同一个 Tailscale 账号。若还开启了 TUN（虚拟网卡）模式、PAC 模式或浏览器独立代理，需要另外检查对应的流量绕过设置；系统代理绕过不覆盖这些情况。可参考 <a href="https://www.clashverge.dev/guide/bypass.html" target="_blank" rel="noopener noreferrer">Clash Verge 官方绕过说明 ↗</a>。</p>
+    <p class="hint">仍超时时，核对 Tailscale 账号。TUN、PAC 和浏览器代理需单独设置绕过规则。参见 <a href="https://www.clashverge.dev/guide/bypass.html" target="_blank" rel="noopener noreferrer">Clash Verge 官方绕过说明 ↗</a>。</p>
   </section>
   <section id="controlGuide" class="handoff" hidden aria-labelledby="controlGuideTitle">
     <p class="eyebrow">STEP 03 / 以后从这里进入</p>
     <h2 id="controlGuideTitle">进入总控，完成最后一步</h2>
-    <p>确认本机 Tailscale 已连接后，打开你的总控个人状态页，输入<strong>刚才注册时设置的密码</strong>。无需管理员账号，也不是 Tailscale 密码。</p>
+    <p>连接 Tailscale 后，打开状态页，输入<strong>注册时设置的密码</strong>。</p>
     <div class="guide-actions"><a id="controlStatusLink" target="_blank" rel="noopener noreferrer">进入我的总控状态页 ↗</a><button type="button" id="copyControl">复制总控地址</button></div>
     <p id="controlAddress" class="hint address-text"></p>
-    <div class="checkpoint"><strong>登录成功后，请收藏总控并关闭本注册页</strong><p>以后查看容器、申请新节点的容器、获取 SSH 配置、修改登录密码，都在总控完成。无需再次注册，也无需保留注册链接。</p></div>
+    <div class="checkpoint"><strong>登录成功后，请收藏总控并关闭本注册页</strong><p>收藏状态页。以后可在该页申请容器、查看 SSH 配置和修改密码。</p></div>
     <details class="help"><summary>总控打不开，或登录失败？</summary><ul>
       <li>网页超时：检查本机 Tailscale 是否已连接，且账号与接受分享的账号一致。</li>
       <li>开了 Clash / Clash Verge：按上方独立的<a href="#proxyFix">「连接不上？ / Clash 代理修复」</a>添加代理绕过。</li>
@@ -112,7 +112,7 @@
     </ul></details>
   </section>
   <button type="button" id="resume" hidden>继续查询注册结果</button>
-  <footer id="registrationFooter">进入总控前，本页可刷新恢复进度，请暂时保留当前浏览器的注册会话。登录总控后，日常操作统一在总控完成。</footer>
+  <footer id="registrationFooter">在当前浏览器刷新本页可恢复进度。</footer>
 </main>
 <dialog id="errorDialog" role="alertdialog" aria-labelledby="errorTitle" aria-describedby="errorMessage">
   <h2 id="errorTitle">操作未完成</h2>

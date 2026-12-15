@@ -24,12 +24,12 @@ function renderIdentities(){
  $('bastionSSHInventory').innerHTML=cfg.identities.map(path=>{
   const active=path===cfg.identity_file,selected=path===state.selectedIdentity;
   return `<article class="bastion-key-card" data-selected="${selected}"><button type="button" class="bastion-key-choice" data-select-identity="${esc(path)}" aria-pressed="${selected}"><span class="bastion-key-indicator" aria-hidden="true">${selected?'✓':''}</span><span class="bastion-key-label"><strong>${esc(identityName(path))}</strong><small>Ed25519 · ${selected?'已选择':'点击选择并查看公钥'}</small></span><span class="resource-tag" ${active?'data-tone="success"':''}>${active?'当前使用':selected?'待启用':'未启用'}</span></button><button type="button" class="bastion-key-delete" data-delete-identity="${esc(path)}" aria-label="删除密钥 ${esc(identityName(path))}" ${active?'disabled data-locked="true" title="请先启用其他密钥"':''}>删除</button></article>`;
- }).join('')||'<div class="empty"><strong>还没有总控密钥</strong><p>在下方创建第一个密钥，再下载公钥到 share node 授权。</p></div>';
+ }).join('')||'<div class="empty"><strong>还没有总控密钥</strong><p>创建密钥后，下载公钥并在分享节点授权。</p></div>';
 }
 function renderSSH(cfg){
  state.ssh=cfg;state.selectedIdentity=cfg.identities.includes(cfg.identity_file)?cfg.identity_file:'';
  renderIdentities();
- $('bastionSSHCurrent').textContent=cfg.identity_file?`当前使用：${identityName(cfg.identity_file)} · 版本 ${cfg.revision}`:'尚未启用密钥。选择或创建密钥后，先在 share node 授权公钥，再启用。';
+ $('bastionSSHCurrent').textContent=cfg.identity_file?`当前使用：${identityName(cfg.identity_file)} · 版本 ${cfg.revision}`:'尚未启用密钥。启用前先在分享节点授权。';
  $('bastionSSHDirectory').textContent='创建 Ed25519 密钥，私钥保存在总控，刷新后仍可选择。';
  $('bastionSSHCreate').open=!cfg.identities.length;
  renderIdentity(state.selectedIdentity?cfg:null);$('bastionSSHStatus').textContent=cfg.error||'';
@@ -38,9 +38,9 @@ function row(title,detail,actions=''){return `<article class="bastion-row"><div>
 function statusTag(value){const tone=['accepted','ready'].includes(value)?'success':['failed','unknown','deleting'].includes(value)?'warning':'neutral';return `<span class="resource-tag" data-tone="${tone}">${esc(label(value))}</span>`;}
 function poolButtons(r){return `<button data-edit-node="${esc(r.id)}">配置</button><button data-pool="tailscale" data-id="${esc(r.id)}" data-enabled="${r.enabled?'false':'true'}">${r.enabled?'停用':'启用'}</button><button data-remove-pool="tailscale" data-id="${esc(r.id)}" ${r.member_count?'disabled data-locked="true"':''}>移除</button>`;}
 function assignmentNodeLabel(assignment){
- if(!assignment.tailscale_id)return '尚未分配 share node';
+ if(!assignment.tailscale_id)return '尚未分配分享节点';
  const node=state.data.tailscale.find(n=>n.id===assignment.tailscale_id);
- return node?`Share node · ${node.name} (${node.id})`:`Share node 不可用 · ${assignment.tailscale_id}`;
+ return node?`分享节点 · ${node.name} (${node.id})`:`分享节点不可用 · ${assignment.tailscale_id}`;
 }
 function assignmentsHTML(assignments,showNode=false){return assignments.map(r=>`<article class="bastion-assignment"><div class="bastion-member-name"><strong>${esc(r.username)}</strong>${showNode?`<small class="sub">${esc(assignmentNodeLabel(r))}</small>`:''}${r.member_status==='deleting'?'<small class="sub">正在删除</small>':''}</div><div class="bastion-member-state"><span>Tailscale 邀请</span>${statusTag(r.invite_state)}</div><div class="bastion-member-state"><span>alpha-jump 公钥</span>${statusTag(r.key_state)}</div><button data-member="${esc(r.member_id)}">查看资源 <span aria-hidden="true">↗</span></button>${r.error?`<p class="error-text">${esc(r.error)}</p>`:''}</article>`).join('');}
 function keysHTML(keys){return keys.map(k=>row(k.fingerprint,`<strong>${k.state==='free'?'free · 未关联用户':'已关联'}</strong>${k.members.length?' · '+k.members.map(m=>esc(m.username)).join('、'):''}<details><summary>查看公钥</summary><code class="pool-public-key">${esc(k.public_key)}</code><small class="sub">条目 ${esc(k.id)}</small></details>`,k.state==='free'?`<button data-clean-key="${esc(k.id)}" data-key-node="${esc(k.node_id)}">清理 free 公钥</button>`:'')).join('');}
@@ -56,7 +56,7 @@ function keyPoolResults(keys,query){
 }
 function render(){
  const d=state.data;if(!d)return;
- $('bastionShareSummary').textContent=d.tailscale.length?`已配置 ${d.tailscale.length} 个 share node · ${d.tailscale.filter(n=>n.enabled).length} 个可分配`:'先在 share node 初始化两个账号，再查询节点并加入分享池。';
+ $('bastionShareSummary').textContent=d.tailscale.length?`已配置 ${d.tailscale.length} 个分享节点 · ${d.tailscale.filter(n=>n.enabled).length} 个可分配`:'先在分享节点初始化两个账号，再将节点加入分享池。';
  const pool=d.key_pool;
  $('bastionKeyPoolError').textContent=pool.error;
  $('bastionKeySync').dataset.locked=String(!d.tailscale.length);
@@ -89,7 +89,7 @@ $('bastionSSHInventory').addEventListener('click',event=>{
   if(state.busy||platform.user?.role!=='admin'||!state.ssh)return;
   const path=remove.dataset.deleteIdentity;
   if(path===state.ssh.identity_file)return;
-  if(!window.confirm(`删除此密钥的私钥和公钥文件？删除后无法恢复。\n${path}\n此操作不会撤销 share node 上已安装的管理公钥。`))return;
+  if(!window.confirm(`删除此密钥的私钥和公钥文件？删除后无法恢复。\n${path}\n分享节点上已授权的管理公钥仍然有效。`))return;
   return task(async epoch=>{
    await api('/api/bastion/ssh/identity',{method:'DELETE',body:JSON.stringify({identity_file:path})});
    if(epoch!==state.epoch)return;
@@ -108,7 +108,7 @@ $('bastionSSHInventory').addEventListener('click',event=>{
   $('bastionSSHStatus').textContent='正在读取所选密钥的公钥…';
   const identity=await api('/api/bastion/ssh/public-key?identity_file='+encodeURIComponent(path));
   if(epoch!==state.epoch)return;renderIdentity(identity);
-  $('bastionSSHStatus').textContent=path===state.ssh.identity_file?'已读取当前使用身份的公钥。':'已选择保存的密钥，尚未启用。请先在 share node 授权，再校验并启用。';
+  $('bastionSSHStatus').textContent=path===state.ssh.identity_file?'已读取当前使用身份的公钥。':'已选择密钥，尚未启用。先在分享节点授权。';
  });
 });
 $('bastionSSHForm').addEventListener('submit',event=>{event.preventDefault();task(async epoch=>{
@@ -120,7 +120,7 @@ $('bastionSSHGenerateForm').addEventListener('submit',event=>{event.preventDefau
  const identity=await api('/api/bastion/ssh/generate',{method:'POST',body:JSON.stringify({name:$('bastionSSHName').value.trim()})});
  if(epoch!==state.epoch)return;
  state.selectedIdentity=identity.identity_file;renderIdentity(identity);$('bastionSSHCreate').open=false;
- $('bastionSSHStatus').textContent='密钥对已持久保存，尚未启用。刷新后仍可从密钥列表选择。请先下载公钥并在 share node 授权，再校验并启用。';
+ $('bastionSSHStatus').textContent='密钥已保存，尚未启用。下载公钥，在所有分享节点授权后再启用。';
  state.ssh.identities=[...new Set([...state.ssh.identities,identity.identity_file])].sort();renderIdentities();
 });});
 $('bastionSSHDownload').addEventListener('click',()=>{
@@ -132,7 +132,7 @@ function openNode(id){
  if(state.busy||platform.user?.role!=='admin')return;
  const device=state.devices.find(d=>d.nodeId===id),saved=state.data.tailscale.find(n=>n.id===id);
  if(!device&&!saved)return;
- state.node={id,enabled:saved?!!saved.enabled:true};$('bastionNodeError').textContent='';$('bastionNodeTitle').textContent=(saved?'配置':'加入')+' share node · '+(saved?.name||device?.hostname||device?.name);
+ state.node={id,enabled:saved?!!saved.enabled:true};$('bastionNodeError').textContent='';$('bastionNodeTitle').textContent=(saved?'配置':'加入')+'分享节点 · '+(saved?.name||device?.hostname||device?.name);
  const addresses=device?.addresses||[saved.ssh_host];
  $('bastionNodeHost').innerHTML=addresses.map(ip=>`<option value="${esc(ip)}">${esc(ip)}</option>`).join('');
  $('bastionNodeHost').value=saved?.ssh_host||addresses[0];$('bastionNodeSSHPort').value=saved?.ssh_port||22;

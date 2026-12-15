@@ -65,8 +65,8 @@ function agentControls(){
   $('generateReport').disabled=!agentAllowed()||!snapshot||!platform.loaded||!!platform.resultLoad||!!platform.changesLoad||agentView.posting;
   $('generateHostReport').disabled=$('generateReport').disabled||!hostReady;
   const source=snapshot&&platform.loaded?`基于当前${platform.followLatest?'':'历史'}扫描 · ${snapshot.host} · ${snapshot.finished_at}；补查结果同步到空间用量。`:'';
-  $('agentSourceHint').textContent=source||'完成扫描后，即可基于当前记录生成容器报告。';
-  $('hostAgentSourceHint').textContent=source&&!hostReady?'当前扫描未包含 Host 目录，请在扫描配置中添加宿主机目录并重新扫描。':source||'完成扫描后，即可基于当前记录生成 Host 报告。';
+  $('agentSourceHint').textContent=source||'扫描完成后可生成容器报告。';
+  $('hostAgentSourceHint').textContent=source&&!hostReady?'当前记录没有 Host 目录。在扫描配置中添加宿主机目录后重扫。':source||'扫描完成后可生成 Host 报告。';
   $('agentHostScope').setAttribute('aria-pressed',String(agentView.reportScope==='host'));
   $('agentContainerScope').setAttribute('aria-pressed',String(agentView.reportScope==='container'));
   $('agentTitle').textContent=agentScopeName(agentView.reportScope)+'空间诊断';
@@ -393,7 +393,7 @@ async function openAgentReports(scope=agentView.reportScope){
 }
 async function generateDiskReport(scope='container'){
   if(!agentAllowed()||!snapshot||!platform.loaded||agentView.posting||platform.resultLoad||platform.changesLoad)return;
-  if(scope==='host'&&!hostReportReady()){if(!$('agentDialog').open)$('agentDialog').showModal();agentError('当前扫描未包含 Host 目录，请在扫描配置中添加宿主机目录并重新扫描。');return;}
+  if(scope==='host'&&!hostReportReady()){if(!$('agentDialog').open)$('agentDialog').showModal();agentError('当前记录没有 Host 目录。在扫描配置中添加宿主机目录后重扫。');return;}
   const concurrency=Number(agentView.nextConcurrency[scope]);
   if(!Number.isInteger(concurrency)||concurrency<1||concurrency>16){if(!$('agentDialog').open)$('agentDialog').showModal();agentError('最大并行 Agent 数必须为 1–16 的整数');return;}
   const source={snapshot_id:platform.loaded,revision:snapshot.revision,concurrency,scope},epoch=agentView.epoch;

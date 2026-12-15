@@ -45,7 +45,7 @@ const act=async(id,type='click',input=event)=>{element(id).listeners[type](input
   await act('bastionSSHForm','submit');assert.equal(requests.length,initialRequests);
   element('bastionSSHName').value='control';await act('bastionSSHGenerateForm','submit');
   assert(element('bastionSSHInventory').innerHTML.includes('aria-pressed="true"'));
-  assert(element('bastionSSHStatus').textContent.includes('已持久保存'));
+  assert(element('bastionSSHStatus').textContent.includes('密钥已保存，尚未启用'));
   assert(element('bastionSSHStatus').textContent.includes('尚未启用'));
   assert.equal(cfg.identity_file,'','generation must not activate a key');
   assert.deepEqual(JSON.parse(requests.at(-1).options.body),{name:'control'});

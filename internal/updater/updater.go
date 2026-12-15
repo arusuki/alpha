@@ -105,18 +105,31 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	p.SetOutput(out)
 	var o options
 	p.StringVar(&o.role, "role", "auto", "auto（从数据库读取）、control、worker、registry 或 share-node")
-	p.StringVar(&o.directory, "data-dir", os.Getenv("PROJECT_ALPHA_DATA_DIR"), "已有数据目录；默认 data；share-node 不使用数据库")
-	p.StringVar(&o.binDir, "bin-dir", "", "二进制安装目录；默认本更新器所在目录，share-node 默认 /usr/local/libexec")
+	p.StringVar(&o.directory, "data-dir", os.Getenv("PROJECT_ALPHA_DATA_DIR"), "已有数据目录，默认 data。share-node 不接受此选项")
+	p.StringVar(&o.binDir, "bin-dir", "", "程序安装目录，默认取更新器所在目录。share-node 默认 /usr/local/libexec")
 	p.StringVar(&o.repo, "repo", "arusuki/alpha", "GitHub owner/repo")
-	p.StringVar(&o.proxy, "http-proxy", "", "HTTP/HTTPS download proxy; empty uses environment")
-	p.StringVar(&o.tag, "tag", "", "Update to a specific published release tag")
-	p.BoolVar(&o.check, "check", false, "仅查询最新版本和更新计划，不下载或修改文件")
-	p.BoolVar(&o.prerelease, "prerelease", false, "包括预发布，按发布时间查询最新 release")
+	p.StringVar(&o.proxy, "http-proxy", "", "下载代理地址，留空使用环境变量")
+	p.StringVar(&o.tag, "tag", "", "指定已发布的 Git tag")
+	p.BoolVar(&o.check, "check", false, "仅查看版本和计划，可在服务运行时执行")
+	p.BoolVar(&o.prerelease, "prerelease", false, "纳入预发布版本，按发布时间选择")
 	p.BoolVar(&o.databaseOnly, "database-only", false, "离线备份并原地升级数据库，不更新二进制")
-	p.BoolVar(&o.servicesOnly, "services-only", false, "仅同步 control/worker 已部署的服务容器，目标 tag 必须与已安装主程序一致")
+	p.BoolVar(&o.servicesOnly, "services-only", false, "只同步已部署的服务容器，目标 tag 必须与主程序版本一致")
 	showVersion := p.Bool("version", false, "显示更新器版本")
 	p.Usage = func() {
-		fmt.Fprintf(out, "用法：alpha-updater --data-dir DIR --bin-dir DIR [--role ROLE] [--check]\n离线数据库升级：alpha-updater --database-only --data-dir DIR\n目标数据库版本：%d；支持范围由构建时的 Git tag 升级窗口决定。\n先停止使用这些文件的主程序，以可写入数据和二进制目录的账号运行。control 更新包含已部署的 Agno，worker 更新包含已部署的节点服务容器，要求 Docker socket 权限和 Compose；不调用 sudo。GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。\n", platform.DatabaseVersion)
+		fmt.Fprintf(out, `用法：
+  alpha-updater --data-dir DIR --bin-dir DIR [--role ROLE] [--check]
+  alpha-updater --role share-node [--check]
+  alpha-updater --database-only --data-dir DIR
+
+先用 --check 查看计划。安装或迁移前停止共用目录的服务。
+运行账号须能写入数据和程序目录。更新器不调用 sudo。
+同步 Agno 或节点服务容器需要 Docker socket 权限和 Compose v2。
+GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
+
+目标数据库版本：%d。升级范围由构建时的 Git tag 决定。
+
+选项：
+`, platform.DatabaseVersion)
 		p.PrintDefaults()
 	}
 	if err := p.Parse(args); err != nil {

@@ -73,10 +73,10 @@ func containersCLI(ctx context.Context, args []string) error {
   project-alpha containers rootless-owner [选项] [完整容器 ID ...]
 
 子命令：
-  import  扫描并接管已有 Docker 容器，写入所在节点的 worker 数据目录
-  rootless-owner  独立登记 rootless 子容器归属；使用 --help 查看操作方式
+  import          在 worker 上导入已有 Docker 容器
+  rootless-owner  设置 rootless 子容器归属
 
-使用 project-alpha containers import --help 查看详细选项和示例。
+运行 project-alpha containers <子命令> --help 查看选项。
 `)
 		return nil
 	}
@@ -89,13 +89,10 @@ func containersCLI(ctx context.Context, args []string) error {
 		fmt.Fprint(p.Output(), `用法：
   project-alpha containers import [选项] [容器名或完整 ID ...]
 
-扫描并接管已有 Docker 容器，无需启动 Web 服务或登录。
-在容器所在节点执行，--data-dir 必须指向该节点的 worker 数据目录，不能使用总控目录。
-省略容器名时扫描全部容器；指定名称或完整 ID 时，须放在所有选项之后。
-导入会检查容器是否符合训练容器配置，只登记通过检查的容器；已登记项会跳过。
-新接管的容器默认为未归属，容器名和 Docker 标签不作为使用者身份；之后可领养或由管理员分配。
-建议先停止 worker，导入后使用相同 --data-dir 和 --worker 启动。
---dry-run 不登记容器，但新数据目录仍会初始化数据库。
+在容器所在的 worker 上运行，--data-dir 指向该节点的数据目录。
+省略名称或完整 ID 时检查全部容器。只导入符合配置的容器。
+新导入的容器默认为未归属。重复导入跳过已登记项，保留原归属。
+先用 --dry-run 预览。新目录即使只预览也会初始化数据库。
 
 示例：
   project-alpha containers import --data-dir ./node-data --dry-run
@@ -110,7 +107,7 @@ func containersCLI(ctx context.Context, args []string) error {
 	if directory == "" {
 		directory = "data"
 	}
-	p.StringVar(&directory, "data-dir", directory, "所在节点的 worker 数据目录；默认取 PROJECT_ALPHA_DATA_DIR，否则为 data")
+	p.StringVar(&directory, "data-dir", directory, "worker 数据目录，可用 PROJECT_ALPHA_DATA_DIR 设置默认值")
 	var opts containers.ImportOptions
 	p.StringVar(&opts.Endpoint, "endpoint", "", "Docker Unix socket；默认读取配置，新目录为 unix:///var/run/docker.sock")
 	p.StringVar(&opts.BaseDir, "base-dir", "", "容器 bind 挂载根目录；默认读取配置，新目录为 /docker")

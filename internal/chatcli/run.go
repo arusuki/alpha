@@ -64,17 +64,17 @@ func run(ctx context.Context, args []string, in io.Reader, out, status io.Writer
 	name := filepath.Base(os.Args[0])
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(status)
-	server := flags.String("server", "", "总控或分享入口 HTTP(S) 地址；默认使用下发配置或保存的登录地址")
-	username := flags.String("user", "", "注册时的使用者标识；默认使用下发配置或保存的登录账号")
+	server := flags.String("server", "", "总控或分享入口地址，默认用下发或已保存的地址")
+	username := flags.String("user", "", "注册时的使用者标识，默认用下发或已保存的账号")
 	statePath := flags.String("config", "", "登录文件路径；默认用户配置目录下 alpha-chat/session.json")
 	passwordStdin := flags.Bool("password-stdin", false, "从标准输入第一行读取密码并重新登录")
-	message := flags.String("message", "", "发送单条问题后退出；默认进入交互对话")
+	message := flags.String("message", "", "发送一个问题后退出，默认交互对话")
 	session := flags.String("session", "", "继续指定的历史会话")
 	list := flags.Bool("list", false, "列出本人的历史会话")
-	logout := flags.Bool("logout", false, "注销并删除保存的访问 token")
+	logout := flags.Bool("logout", false, "注销并删除本地登录令牌")
 	version := flags.Bool("version", false, "显示版本")
 	flags.Usage = func() {
-		fmt.Fprintf(status, "用法：%s [选项]\n容器下发安装已配置地址和账号，直接运行即可登录。\n输入 /exit 退出，/new 新建会话。Ctrl-C 取消请求并退出。\n", name)
+		fmt.Fprintf(status, "用法：%s [选项]\n在已配置的容器中直接运行，首次登录输入状态页密码。\n输入 /exit 退出，/new 新建会话。Ctrl-C 取消请求并退出。\n", name)
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

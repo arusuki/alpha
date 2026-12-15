@@ -1,17 +1,19 @@
-# SQLite 关系与状态检查
+# SQLite 读写关系
 
-`make check` 在进程内新建空的 SQLite 内存库，装入项目的建表、索引、视图和触发器定义。操作数据的 SQL 只做 `EXPLAIN` 预编译，以 SQLite 的授权回调记录解析后的实际表和字段。不会打开开发数据库、执行迁移、运行应用或向库中写入样本。关闭 SQL 语句缓存，保证同一语句在每个源码位置都经过解析。
+`make check` 在空内存库加载表、索引、视图和触发器。检查器逐条执行 `EXPLAIN`，通过 SQLite 授权回调记录表和字段。它不打开开发数据库，也不执行迁移或业务写入。
 
-## 如何看报告
+## 排查 `SQL_UNRESOLVED`
 
-- 在关系图搜索 `db:owners`。上游显示哪些应用函数直接访问归属表。下游的 `trigger:sync_overlay_update` 可以继续展开，看到它会更新 `managed_containers`。触发器独立记录，避免把触发器产生的连带写入归入调用包。表与触发器相连只代表存在定义，实际触发还取决于 SQL 操作、更新的列和 WHEN 条件。
-- `report.json` 的 `read`、`write` 边中，SQLite 提供字段信息时带有 `columns`。更新语句读取筛选条件、子查询或旧值，会同时产生读取关系。插入和删除通常只有表级写入证据。
-- `dynamic: true` 表示由 Go 字符串拼接展开的候选语句。例如助手按登录角色选择会话表、成员回收按固定列表依次删除关联表。检查器根据 Go 符号匹配常量、具名字段初始化、直接调用传参、局部赋值和字面量范围循环，回溯最多 3 层，组合最多 32 个。一个表名变量在同一条语句的多处引用使用相同取值。快照批量提交中的 `strings.TrimSuffix(strings.Repeat(...), ",")` 占位符串使用一组参数预编译，用于识别读写关系。
-- `SQL_UNRESOLVED` 是失败条件。Exec 或 Prepare（含 Context 变体）的语句来源不可追踪、检测到的 SQL 动态片段无法完全展开、SQLite 无法预编译时都触发。先检查拼接来源、表结构和本机 SQLite 功能。静态分析依赖 Python 的 SQLite 库，和应用内置版本可能有差异。
-- `SQL` 按去掉注释、统一词元间空白并保留单引号字面量后的 SQL 比对。结构相似的表和 Go 数据结构分别见 `TABLE` 和 `FIELDS`。共享字段并不能证明两张表应当合并，仍需检查外键、角色和事务范围。
+1. 查 `Exec`、`Prepare` 及其 Context 变体的 SQL 来源。优先使用 Go 常量。
+2. 若 `dynamic: true`，检查拼接中的常量、具名字段、直接传参、局部赋值和字面量循环。检查器最多回溯 3 层、展开 32 种组合。同名变量在同一语句中取值一致。批量占位符只用一组参数预编译。
+3. 若预编译失败，核对 schema 和 Python 使用的 SQLite 版本。它可能与应用内置版本不同。
 
-## 状态证据
+来源不明、展开不全或预编译失败都会阻止全量检查通过。增加动态来源时补 [SQL 测试](../scripts/archcheck/test_sql.py)，运行 `make check-test`。
 
-从 INSERT、INSERT SELECT、UPDATE、UPSERT 和列默认值提取目标状态。保留 `expression` 供状态检查解析 CASE。位置参数附加 `parameter` 和可识别的 Go 参数表达式 `param`。前置条件只解读简单的等值与 IN 列表，子查询中的状态条件不充当外层保护。未解析出前置状态会记录 `*`。发现 SQLite 更新了状态列却无法拆解其表达式时，标记为未知表达式。
+## 阅读关系图
 
-推荐将新增 SQL 放在同一条 Go 常量或可静态解析的拼接中，增加动态表名来源时在 `scripts/archcheck/test_sql.py` 加入最小正反例，运行 `make check-test`。检查器不执行任意 Go 字符串函数，不保证发现运行时从头生成的 SQL、反射参数、跨进程 SQL、所有角色特有表结构或复杂视图触发链。字段证据说明语句可能访问哪些对象，不推断执行次数、实际影响行数、事务成功或恢复顺序。
+搜索 `db:owners` 查看直接访问该表的函数。展开 `trigger:sync_overlay_update` 可看到对 `managed_containers` 的更新。触发器写入单独计数，是否执行取决于操作、列和 `WHEN` 条件。
+
+`report.json` 的 `read` 和 `write` 边在 SQLite 提供字段时带 `columns`。筛选、子查询和读取旧值也会产生读边。插入和删除通常只记录表名。边表示可能访问的对象，无法推断实际行数、提交结果或执行顺序。
+
+[状态检查](check-states.md)读取插入、更新、冲突更新和列默认值。`expression` 保存表达式，`parameter` 和 `param` 记录占位符和 Go 实参。前态不明时记为 `*`。重复 SQL 和表结构的阈值见[重复与复杂度](architecture-check.md#重复与复杂度)。

@@ -21,12 +21,12 @@
 <section id="authPanel" class="auth-panel" data-phase="ready" aria-label="project alpha 登录" hidden>
   <header class="auth-header">
     <a class="auth-wordmark" href="/" aria-label="project alpha 首页"><span class="auth-brand-dot" aria-hidden="true"></span>project <b>alpha</b><span class="auth-brand-slash" aria-hidden="true">/</span></a>
-    <span class="auth-header-note">A LITTLE CLARITY. A LOT OF CONTROL.</span>
+    <span class="auth-header-note">CLUSTER CONTROL</span>
     <button id="authSkip" class="auth-skip" type="button" hidden>跳过动画 <span aria-hidden="true">↗</span></button>
   </header>
   <div class="auth-emblem" aria-hidden="true">
     <div class="auth-orbit"></div>
-    <span class="auth-coordinate auth-coordinate-top">FIG. 01 — THE BEGINNING</span>
+    <span class="auth-coordinate auth-coordinate-top">FIG. 01 / ALPHA</span>
     <span class="auth-cross auth-cross-top">+</span><span class="auth-cross auth-cross-bottom">+</span>
     <svg class="auth-alpha" viewBox="0 0 620 500" fill="none">
       <path id="authAlphaGuide" d="M 420 150 C 371 107 283 104 215 162 C 153 215 127 310 149 352 C 178 413 263 389 333 293 C 377 234 419 158 439 117 C 417 191 379 298 408 349 C 428 385 464 376 490 339"/>
@@ -37,27 +37,27 @@
   </div>
   <div class="auth-layout">
     <div class="auth-story">
-      <span class="auth-kicker"><span></span> THE ART OF CLARITY</span>
-      <h2>一切，始于 <em>alpha.</em></h2>
-      <p>让复杂归于有序。<br>你的主机，从此一目了然。</p>
-      <div class="auth-modules"><span>存储</span><i>/</i><span>进程</span><i>/</i><span>智能分析</span></div>
+      <span class="auth-kicker"><span></span> CLUSTER MANAGEMENT</span>
+      <h2>project <em>alpha</em></h2>
+      <p>查看各节点的磁盘和 GPU 用量。<br>管理容器和成员访问权限。</p>
+      <div class="auth-modules"><span>存储</span><i>/</i><span>进程</span><i>/</i><span>空间报告</span></div>
     </div>
     <div id="authCard" class="auth-card">
-      <div class="auth-card-top"><span id="authEyebrow">YOUR WORKSPACE AWAITS</span><span aria-hidden="true">↗</span></div>
-      <h1 id="authTitle">欢迎回来。</h1>
-      <p id="authHint">登录，回到你的主机工作台。</p>
+      <div class="auth-card-top"><span id="authEyebrow">SIGN IN</span><span aria-hidden="true">↗</span></div>
+      <h1 id="authTitle">登录总控</h1>
+      <p id="authHint">使用平台账号登录。成员请打开个人状态页。</p>
       <form id="authForm">
         <label for="authUsername"><span>账号 <small>USERNAME</small></span><input id="authUsername" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="输入你的账号" required minlength="3" maxlength="48" pattern="[A-Za-z0-9_.-]+"></label>
         <label for="authPassword"><span>密码 <small>PASSWORD</small></span><input id="authPassword" type="password" autocomplete="current-password" placeholder="输入你的密码" required maxlength="256" aria-describedby="authPasswordHint"></label>
         <p id="authPasswordHint" class="auth-password-hint" hidden>请设置至少 12 位密码。</p>
         <p id="authError" role="alert"></p>
-        <button id="authSubmit" class="primary" type="submit">进入工作台</button>
+        <button id="authSubmit" class="primary" type="submit">登录总控</button>
       </form>
-      <div class="auth-card-foot"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="5" y="9" width="10" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0v3M10 12v2"/></svg><span>你的主机。你的空间。你的掌控。</span></div>
+      <div class="auth-card-foot"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="5" y="9" width="10" height="8" rx="2"/><path d="M7 9V6a3 3 0 0 1 6 0v3M10 12v2"/></svg><span>在共享设备上用完后请退出登录。</span></div>
     </div>
   </div>
   <div class="auth-intro-caption" aria-hidden="true"><span>EVERYTHING BEGINS WITH</span><strong>alpha.</strong></div>
-  <footer class="auth-footer"><span>PROJECT ALPHA <i>/</i> 主机工作台</span><button id="authReplay" class="auth-replay" type="button">重播开屏 <span aria-hidden="true">↺</span></button><span class="auth-footer-right">SIMPLICITY, BY DESIGN.</span></footer>
+  <footer class="auth-footer"><span>PROJECT ALPHA <i>/</i> 主机工作台</span><button id="authReplay" class="auth-replay" type="button">重播开屏 <span aria-hidden="true">↺</span></button><span class="auth-footer-right">PROJECT ALPHA</span></footer>
 </section>
 <main id="console" class="app-shell" hidden>
   <aside class="sidebar">
@@ -72,7 +72,7 @@
       <button data-page="containers"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>容器管理</button>
       <button data-page="services" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>节点服务</button>
       <button data-page="interconnect" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#ic-link"/></svg>容器互联</button>
-      <button data-page="bastion" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>Share node 管理</button>
+      <button data-page="bastion" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>分享节点管理</button>
       <button data-page="members" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-user"/></svg>集群使用者</button>
       <button data-page="gpus"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor"/><circle cx="9" cy="12" r="3" fill="none" stroke="currentColor"/><path d="M15 10h3m-3 4h3M6 18v3m4-3v3" fill="none" stroke="currentColor"/></svg>GPU 管理</button>
       <button data-page="processes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>进程管理</button>
@@ -82,26 +82,26 @@
       <button data-page="update-settings" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>更新设置</button>
       <button class="account-nav" data-page="settings"><svg class="ui-icon" aria-hidden="true"><use href="#icon-user"/></svg>设置</button>
     </nav>
-    <div class="sidebar-note"><span class="status-dot"></span><span>一个工作台，连接整个集群<small>存储 · 进程 · 智能分析</small></span></div>
+    <div class="sidebar-note"><span class="status-dot"></span><span>集群管理<small>存储 · 进程 · 空间报告</small></span></div>
     <div class="sidebar-bottom"><span class="nav-label">当前账号</span><div id="sessionControls" hidden><span id="sessionUser"></span><div class="session-actions"><button id="logoutButton">退出登录 ↗</button></div></div><p>project alpha <span>/ 主机工作台</span></p></div>
   </aside>
   <div class="main-content">
     <div class="workspace-topbar"><span>工作空间 <span aria-hidden="true">/</span> <strong id="moduleCrumb">总面板</strong></span><span id="workspaceDate"></span></div>
-    <header class="heading"><div><div class="eyebrow" id="pageEyebrow">WORKSPACE OVERVIEW</div><h1 id="pageTitle" tabindex="-1">总面板</h1><p id="pageDescription">主机的每个侧面，都在这里。</p><p id="hostInfo" hidden>读取扫描记录中…</p></div><div class="actions" id="scanActions" hidden><button id="latestResult" hidden>返回最新结果</button><button id="refresh">刷新</button><button id="startScan" class="primary" data-admin>开始扫描</button></div><button id="dashboardRefresh">刷新状态 ↻</button></header>
+    <header class="heading"><div><div class="eyebrow" id="pageEyebrow">WORKSPACE OVERVIEW</div><h1 id="pageTitle" tabindex="-1">总面板</h1><p id="pageDescription">查看当前节点的资源和运行状态。</p><p id="hostInfo" hidden>读取扫描记录中…</p></div><div class="actions" id="scanActions" hidden><button id="latestResult" hidden>返回最新结果</button><button id="refresh">刷新</button><button id="startScan" class="primary" data-admin>开始扫描</button></div><button id="dashboardRefresh">刷新状态 ↻</button></header>
     <div id="message" role="status" aria-live="polite" hidden></div>
     <section id="page-assistant" class="platform-page" hidden>
       <div class="assistant-toolbar"><span id="assistantHealth" role="status" title="检查 Agno 服务与依赖，不调用模型或 MCP">Agno 状态待检查</span><button id="assistantHealthRefresh">检查服务健康</button></div>
       <div class="assistant-toolbar"><button id="assistantNew">新对话</button><label for="assistantSessions">历史会话</label><select id="assistantSessions"><option value="">选择会话</option></select><button data-page="agent-settings">模型设置 ↗</button></div>
-      <p>查询节点、存储、容器、进程与 GPU，形成巡检和处理建议。内置工具仅查询；外部 MCP 工具的能力由管理员配置。</p>
+      <p>内置工具只读节点、存储、容器、进程和 GPU 数据。</p>
       <details id="assistantSettingsPanel" class="assistant-settings">
         <summary>助理配置 · 提示词与工具</summary>
-        <p>此配置由总控管理员共享，保存后从下一轮对话生效。模型连接沿用 <button type="button" data-page="agent-settings">Agent 设置 ↗</button>。</p>
+        <p>所有管理员共用此配置，下轮对话生效。模型连接见 <button type="button" data-page="agent-settings">Agent 设置 ↗</button>。</p>
         <form id="assistantSettingsForm">
           <fieldset id="assistantSettingsFields" disabled>
             <label for="assistantInstructions">助理提示词</label><textarea id="assistantInstructions" rows="7" maxlength="16000" required></textarea>
-            <p>定义巡检流程、关注事项和回复风格。工具数据与凭据处理规则由服务保留。</p>
+            <p>写明要检查的项目和回复要求。</p>
             <h3>内置巡检工具</h3><div id="assistantBuiltinTools" class="assistant-tool-options"></div>
-            <h3>MCP 服务</h3><p>支持 Streamable HTTP。只开放明确填写的工具；外部工具可能修改服务，请按实际需要选择。地址从 Agno 容器访问，认证支持 Bearer Token。</p>
+            <h3>MCP 服务</h3><p>外部工具可能修改远端服务。只填写需要的工具名。Agno 通过 Streamable HTTP 连接，支持 Bearer Token。</p>
             <div id="assistantMCPServers"></div><button id="assistantMCPAdd" type="button">添加 MCP 服务</button>
             <div class="assistant-toolbar"><button class="primary" id="assistantSettingsSave">保存助理配置</button><button type="button" id="assistantSettingsReload">重新载入</button></div>
           </fieldset>
@@ -109,32 +109,32 @@
       </details>
       <details id="assistantCLIPanel" class="assistant-settings">
         <summary>使用者 CLI · 自动下发</summary>
-        <p>自动将对话命令和连接配置安装到使用者容器。首次运行输入使用者密码即可登录。</p>
+        <p>命令和配置会安装到成员容器。首次运行时输入状态页密码。</p>
         <form id="assistantCLIForm"><fieldset id="assistantCLIFields" disabled>
           <label>容器可访问的总控地址<input id="assistantCLIServer" type="text" placeholder="留空则自动使用各使用者的分享入口"></label>
           <label>命令安装路径<input id="assistantCLIPath" type="text" value="/usr/local/bin/alpha-chat" required></label>
-          <p>路径最后一段就是命令名称。默认可直接输入 alpha-chat；自定义目录需位于容器的 PATH 中，或使用完整路径调用。</p>
+          <p>默认运行 alpha-chat。自定义目录不在 PATH 中时，使用完整路径。</p>
           <div class="assistant-toolbar"><button class="primary" type="submit">保存并下发</button><button id="assistantCLISync" type="button">重新下发</button></div>
         </fieldset></form>
         <button id="assistantCLIReload" type="button">刷新下发状态</button>
         <p id="assistantCLIStatus" role="status"></p><ul id="assistantCLIDeliveries"></ul>
       </details>
       <div class="assistant-layout"><div>
-        <div id="assistantMessages" class="assistant-messages" role="log" aria-label="运维对话" aria-live="polite"><p>可以问：“帮我检查各节点的运行状态”，或告诉我需要记住的运维偏好。</p></div>
+        <div id="assistantMessages" class="assistant-messages" role="log" aria-label="运维对话" aria-live="polite"><p>哪些节点离线了？</p></div>
         <p id="assistantStatus" role="status" aria-live="polite"></p>
         <form id="assistantForm"><label for="assistantPrompt">向运维助理提问</label><textarea id="assistantPrompt" rows="3" maxlength="8000" required placeholder="例如：检查各节点的 GPU 与容器状态，列出需要关注的问题"></textarea><div class="assistant-toolbar"><button id="assistantSend" class="primary">发送</button><button id="assistantStop" type="button" hidden>停止</button></div></form>
-      </div><aside class="assistant-memory"><h2>长期记忆</h2><p>仅供你的会话使用。适合保存运维偏好和节点用途，请勿输入密码或密钥。</p><button id="assistantMemoryRefresh">刷新记忆</button> <button id="assistantMemoryClear" class="danger">清空记忆</button><ul id="assistantMemories"></ul><p>清空长期记忆后，历史对话仍保留；新对话不会再加载已清空的记忆。</p></aside></div>
+      </div><aside class="assistant-memory"><h2>长期记忆</h2><p>你的会话共享这些记忆。不要输入密码或密钥。</p><button id="assistantMemoryRefresh">刷新记忆</button> <button id="assistantMemoryClear" class="danger">清空记忆</button><ul id="assistantMemories"></ul><p>清空记忆会保留历史对话。</p></aside></div>
     </section>
     <section id="page-gpus" class="platform-page" hidden></section>
     <section id="page-cluster" class="platform-page" hidden>
       <div class="cluster-hero">
-        <div class="cluster-hero-copy"><span class="cluster-kicker"><i></i> CLUSTER CONTROL</span><h1 id="clusterTitle" tabindex="-1">所有节点，<br>一目了然<span>。</span></h1><p>统一管理计算节点与注册入口。<br>查看连接状态，选择主机开始工作。</p><div class="cluster-connection"><span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span></div></div>
+        <div class="cluster-hero-copy"><span class="cluster-kicker"><i></i> CLUSTER CONTROL</span><h1 id="clusterTitle" tabindex="-1">集群<span>节点</span></h1><p>选择计算节点进入工作台。<br>在注册入口生成邀请链接。</p><div class="cluster-connection"><span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span></div></div>
         <div class="cluster-figure" aria-hidden="true"><span class="figure-caption">FIG. 02 / CONNECTED BY ALPHA</span><svg viewBox="0 0 480 300" fill="none"><g class="cluster-orbits"><circle cx="240" cy="148" r="100"/><circle cx="240" cy="148" r="124" stroke-dasharray="2 6"/><path d="M80 148h75m170 0h75M240 20v50m0 156v54"/><path d="M143 57v10m-5-5h10m178 175v10m-5-5h10"/></g><svg x="155" y="73" width="170" height="145" viewBox="0 0 620 500" class="signature"><use href="#alphaSignature"/></svg><g class="figure-node" transform="translate(101 128)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><g class="figure-node" transform="translate(339 128)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><g class="figure-node" transform="translate(220 28)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><circle class="figure-signal" cx="139" cy="130" r="3"/><circle class="figure-signal" cx="258" cy="30" r="3"/><circle class="figure-signal" cx="377" cy="130" r="3"/></svg><span class="figure-caption figure-caption-bottom">ONE WORKSPACE / EVERY NODE</span></div>
       </div>
-      <div class="cluster-agent-entry" data-admin><div><h2>运维助理</h2><p>带记忆的集群巡检与诊断，复用 Agent 模型配置。</p><p id="clusterAssistantHealth" role="status">Agno 状态待检查</p></div><button data-page="assistant" class="primary">打开助理 ↗</button><button data-page="agent-settings">配置 Agent</button></div>
+      <div class="cluster-agent-entry" data-admin><div><h2>运维助理</h2><p>查询各节点状态，排查运行问题。</p><p id="clusterAssistantHealth" role="status">Agno 状态待检查</p></div><button data-page="assistant" class="primary">打开助理 ↗</button><button data-page="agent-settings">配置 Agent</button></div>
       <div class="cluster-stats" aria-label="集群概览"><article><span>在线节点 <small>CONNECTED NODES</small></span><strong id="clusterOnline">—</strong></article><article><span>容器记录 <small>CONTAINERS</small></span><strong id="clusterContainers">—</strong></article><article><span>有容器的使用者 <small>MEMBERS</small></span><strong id="clusterOwners">—</strong></article><article><span>未归属容器 <small>UNASSIGNED</small></span><strong id="clusterUnassigned">—</strong></article></div>
       <p id="clusterError" class="error-text" role="alert"></p><p id="clusterPartial" class="cluster-notice" hidden></p>
-      <div class="cluster-directory-heading"><div><span class="cluster-kicker">YOUR NODES</span><h2>节点目录 <span id="clusterNodeCount"></span></h2></div><div class="actions"><button id="clusterRefresh">刷新状态 ↻</button><button id="clusterScanSchedule" data-admin>扫盘计划一键下发</button><button id="clusterAdd" class="primary" data-admin>添加节点 <span aria-hidden="true">＋</span></button></div></div>
+      <div class="cluster-directory-heading"><div><span class="cluster-kicker">YOUR NODES</span><h2>节点目录 <span id="clusterNodeCount"></span></h2></div><div class="actions"><button id="clusterRefresh">刷新状态 ↻</button><button id="clusterScanSchedule" data-admin>批量设置扫盘计划</button><button id="clusterAdd" class="primary" data-admin>添加节点 <span aria-hidden="true">＋</span></button></div></div>
       <div class="cluster-toolbar"><div class="cluster-filters" role="group" aria-label="筛选节点状态"><button data-node-filter="all" aria-pressed="true">全部节点</button><button data-node-filter="online" aria-pressed="false">可用</button><button data-node-filter="offline" aria-pressed="false">不可用</button></div><label class="cluster-search"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><span class="sr-only">搜索节点</span><input id="clusterSearch" type="search" placeholder="搜索节点名称、主机或地址"></label></div>
       <div id="clusterNodes" class="cluster-nodes" aria-busy="true"><p class="cluster-empty">正在读取节点…</p></div>
       <div class="cluster-directory-foot"><span id="clusterChecked">正在获取节点状态…</span><span>选择节点，进入详细管理 <span aria-hidden="true">↗</span></span></div>
@@ -155,7 +155,7 @@
       <header class="ic-hero">
         <div class="ic-hero-copy">
           <h1 id="linkTitle" tabindex="-1">容器互联</h1>
-          <p>为容器分配专用 IPv4 地址，按方向和端口开放访问。</p>
+          <p>给容器分配 IPv4 地址，按方向和端口授权。</p>
           <dl class="ic-metrics"><div><dt>节点</dt><dd id="linkNodeCount">—</dd></div><div><dt>已接入容器</dt><dd id="linkEndpointCount">—</dd></div><div><dt>连接</dt><dd id="linkConnectionCount">—</dd></div></dl>
         </div>
         <figure class="ic-blueprint">
@@ -225,13 +225,13 @@
       </dialog>
     </section>
     <section id="page-bastion" class="platform-page" hidden>
-      <div class="resource-toolbar bastion-toolbar"><p>按 share node 管理账号、公钥授权和使用者。</p><button id="bastionRefresh">刷新资源 ↻</button></div>
+      <div class="resource-toolbar bastion-toolbar"><p>选择分享节点查看账号和公钥。</p><button id="bastionRefresh">刷新资源 ↻</button></div>
       <p id="bastionError" class="error-text" role="alert"></p><p id="bastionStatus" role="status"></p>
       <details id="bastionGlobalSettings" class="bastion-global-settings">
         <summary>全局连接设置 <span>总控 SSH 身份 · Tailscale 凭据</span></summary>
         <div class="bastion-workspace">
           <section class="management-panel bastion-ssh-panel"><div class="section-heading"><div><span class="cluster-kicker">CONTROL SSH</span><h2>总控 SSH 密钥</h2></div></div>
-            <p class="resource-description">总控使用此身份登录 share node 的 alpha-worker，管理成员公钥。</p>
+            <p class="resource-description">总控用此密钥登录分享节点的 alpha-worker，管理成员公钥。</p>
             <form id="bastionSSHForm"><fieldset id="bastionSSHFields" disabled>
               <p id="bastionSSHCurrent" class="form-note" role="status"></p>
               <div id="bastionSSHInventory" class="bastion-key-list" role="group" aria-label="选择总控密钥"></div>
@@ -245,7 +245,7 @@
               </fieldset></form>
             </details>
             <p id="bastionSSHStatus" class="form-note" role="status"></p>
-            <p class="resource-footnote">生成的私钥保留在总控，权限为 0600。下载公钥后可用于 share-node --control-key-file 初始化或 --add-control-file 追加授权；创建后先授权公钥，再校验并启用。切换前会验证全部已配置分享节点。连接仅使用所选密钥，不读取 SSH config；首次连接自动将主机公钥记录到服务用户的 ~/.ssh/known_hosts；已记录的主机公钥发生变化时拒绝连接。</p>
+            <p class="resource-footnote">私钥留在总控。下载公钥，在所有分享节点用 --control-key-file 初始化或 --add-control-file 追加授权，再校验并启用。总控只使用所选密钥。首次连接自动记录主机公钥，之后公钥变化会拒绝连接。</p>
           </section>
           <section class="management-panel bastion-tailscale-panel"><div class="section-heading"><div><span class="cluster-kicker">TAILSCALE</span><h2>Tailscale 凭据</h2></div></div>
             <p class="resource-description">用于查询节点和创建分享邀请，适用于整个分享池。</p>
@@ -253,21 +253,21 @@
           </section>
         </div>
       </details>
-      <section class="bastion-share-nodes" aria-label="Share nodes">
+      <section class="bastion-share-nodes" aria-label="分享节点">
         <div class="section-heading"><div><span class="cluster-kicker">SHARE NODES</span><h2>分享节点</h2><p id="bastionShareSummary" role="status"></p></div><div class="actions"><button id="bastionDevicesRefresh" type="button">查询并添加节点</button><button id="bastionKeySync" type="button">补齐全部节点公钥</button></div></div>
         <div id="bastionDevices" class="bastion-list bastion-device-results" aria-live="polite"></div>
         <p id="bastionKeyPoolError" class="error-text" role="alert"></p>
         <div id="bastionTailscalePool" class="bastion-node-list"></div>
       </section>
-      <section class="management-panel bastion-members-panel"><div class="section-heading"><div><span class="cluster-kicker">MEMBER RESOURCES</span><h2>按使用者查看资源</h2><p>汇总全部使用者的 share node、分享邀请和公钥状态，包含尚未分配节点的使用者。查看资源可管理邀请、重试分配或删除使用者。</p></div><button id="bastionInvitesRefresh" type="button">刷新邀请状态</button></div><p id="bastionInvitesStatus" class="form-note" role="status"></p><p id="bastionInvitesError" class="error-text" role="alert"></p><div id="bastionAssignments" class="bastion-list"></div></section>
+      <section class="management-panel bastion-members-panel"><div class="section-heading"><div><span class="cluster-kicker">MEMBER RESOURCES</span><h2>按使用者查看资源</h2><p>点击“查看资源”核对邀请或重试分配。</p></div><button id="bastionInvitesRefresh" type="button">刷新邀请状态</button></div><p id="bastionInvitesStatus" class="form-note" role="status"></p><p id="bastionInvitesError" class="error-text" role="alert"></p><div id="bastionAssignments" class="bastion-list"></div></section>
     </section>
     <section id="page-dashboard" class="platform-page">
-      <div class="welcome-panel"><div class="welcome-copy"><span class="welcome-label"><span class="status-dot"></span> PROJECT ALPHA WORKSPACE</span><h2>你好，<span id="welcomeUser">管理员</span>。<br>让主机管理，更有条理。</h2><p>看清空间去向，追踪运行进程，<br>把复杂的分析交给 Agent。</p><button class="primary" data-page="overview">进入存储工作台 <span aria-hidden="true">↗</span></button></div><div class="workspace-art" aria-hidden="true"><span>FIG. 03 / YOUR WORKSPACE</span><svg viewBox="0 0 620 500" class="signature"><circle cx="310" cy="250" r="195"/><path d="M70 250h480M310 20v460"/><use href="#alphaSignature"/></svg><span>SIMPLICITY, BY DESIGN.</span></div></div>
-      <div class="section-heading module-heading"><div><span class="eyebrow">YOUR MODULES</span><h2>选择一个模块，开始工作</h2></div><span class="section-caption">统一入口 · 各司其职</span></div>
+      <div class="welcome-panel"><div class="welcome-copy"><span class="welcome-label"><span class="status-dot"></span> PROJECT ALPHA WORKSPACE</span><h2>你好，<span id="welcomeUser">管理员</span>。<br>当前节点概览</h2><p>选择下方功能查看节点详情。<br>存储用量取自最近一次扫描。</p><button class="primary" data-page="overview">进入存储工作台 <span aria-hidden="true">↗</span></button></div><div class="workspace-art" aria-hidden="true"><span>FIG. 03 / YOUR WORKSPACE</span><svg viewBox="0 0 620 500" class="signature"><circle cx="310" cy="250" r="195"/><path d="M70 250h480M310 20v460"/><use href="#alphaSignature"/></svg><span>PROJECT ALPHA</span></div></div>
+      <div class="section-heading module-heading"><div><span class="eyebrow">YOUR MODULES</span><h2>节点功能</h2></div><span class="section-caption">存储 · 进程 · 容器</span></div>
       <div class="module-grid">
-        <button class="module-card module-storage" data-page="overview"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></span><span class="module-number">01 / STORAGE</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>存储</strong><span class="module-description">从整盘到目录，看清每一份空间占用。</span><span class="module-tags">空间用量 <i>·</i> 扫描记录 <i>·</i> 扫描配置</span><span class="module-card-bottom"><span id="dashboardStorageStatus">正在读取扫描状态</span><span>打开模块 →</span></span></button>
-        <button class="module-card module-process" data-page="processes"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg></span><span class="module-number">02 / PROCESSES</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>进程管理</strong><span class="module-description">追踪容器里的进程，理清运行关系。</span><span class="module-tags">活动进程 <i>·</i> 父子关系 <i>·</i> 命令行</span><span class="module-card-bottom"><span>按需查看实时进程</span><span>打开模块 →</span></span></button>
-        <button class="module-card module-containers" data-page="containers"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></span><span class="module-number">03 / CONTAINERS</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>容器管理</strong><span class="module-description">创建工作环境，管理容器运行状态。</span><span class="module-tags">创建 <i>·</i> 连接信息 <i>·</i> 启停</span><span class="module-card-bottom"><span>统一管理容器与连接信息</span><span>打开模块 →</span></span></button>
+        <button class="module-card module-storage" data-page="overview"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></span><span class="module-number">01 / STORAGE</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>存储</strong><span class="module-description">按目录或容器查看空间用量。</span><span class="module-tags">空间用量 <i>·</i> 扫描记录 <i>·</i> 扫描配置</span><span class="module-card-bottom"><span id="dashboardStorageStatus">正在读取扫描状态</span><span>打开模块 →</span></span></button>
+        <button class="module-card module-process" data-page="processes"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg></span><span class="module-number">02 / PROCESSES</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>进程管理</strong><span class="module-description">查看容器进程树和启动时间。</span><span class="module-tags">活动进程 <i>·</i> 父子关系 <i>·</i> 命令行</span><span class="module-card-bottom"><span>按需查看实时进程</span><span>打开模块 →</span></span></button>
+        <button class="module-card module-containers" data-page="containers"><span class="module-card-top"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></span><span class="module-number">03 / CONTAINERS</span><span class="module-arrow" aria-hidden="true">↗</span></span><strong>容器管理</strong><span class="module-description">创建、启停容器，查看 SSH 连接信息。</span><span class="module-tags">创建 <i>·</i> 连接信息 <i>·</i> 启停</span><span class="module-card-bottom"><span>统一管理容器与连接信息</span><span>打开模块 →</span></span></button>
 
       </div>
       <div class="dashboard-bottom"><section class="panel recent-panel"><div class="panel-heading"><div><span class="eyebrow">RECENT ACTIVITY</span><h2>最近扫描</h2></div><button class="text-button" data-page="history">全部记录 ↗</button></div><div id="dashboardRecent" class="recent-list"><p class="dashboard-empty">正在读取记录…</p></div></section><section class="panel glance-panel"><span class="eyebrow">AT A GLANCE</span><h2>存储速览</h2><div class="glance-value"><strong id="dashboardAllocated">—</strong><span>最近完整扫描 · 实际占用</span></div><div class="glance-row"><span>当前扫描</span><strong id="dashboardTask">正在读取</strong></div><div class="glance-row"><span>扫描计划</span><strong id="dashboardSchedule">—</strong></div><p id="dashboardUpdated">扫描完成后，统计会出现在这里。</p></section></div>
@@ -287,15 +287,15 @@
       <div class="snapshot-line"><div><span id="sourceBadge" class="badge">尚未扫描</span><span>磁盘实际占用 · 扫描快照</span></div><span id="scheduleStatus">手动扫描</span></div>
       <div class="agent-entry-sections" data-admin>
         <section class="agent-entry panel" aria-label="Host 容量分析">
-          <div><span class="eyebrow">HOST ANALYSIS</span><h2>Host 容量分析</h2><p>梳理宿主机目录与大文件，定位容器之外的空间占用和清理候选。</p><small id="hostAgentSourceHint">完成扫描后，即可基于当前记录生成 Host 报告。</small></div>
+          <div><span class="eyebrow">HOST ANALYSIS</span><h2>Host 容量分析</h2><p>查找容器以外的大目录和文件。</p><small id="hostAgentSourceHint">扫描完成后可生成 Host 报告。</small></div>
           <div class="agent-entry-actions"><label class="agent-concurrency-field">最大并行 Agent 数<input id="hostReportConcurrency" type="number" min="1" max="16" step="1" value="3" aria-label="Host 报告最大并行 Agent 数"></label><button id="generateHostReport" class="primary" disabled>生成 Host 报告</button><button id="viewHostReports">查看 Host 记录</button></div>
         </section>
         <section class="agent-entry panel" aria-label="容器 Agent 分析">
-          <div><span class="eyebrow">CONTAINER AGENT ANALYSIS</span><h2>容器 Agent 分析</h2><p>每 4 个容器一组，聚焦大文件与目录，归并为可删除、有争议、必须保留和放错位置四类。</p><small id="agentSourceHint">完成扫描后，即可基于当前记录生成容器报告。</small></div>
+          <div><span class="eyebrow">CONTAINER AGENT ANALYSIS</span><h2>容器 Agent 分析</h2><p>每 4 个容器一组，按用途和处理建议列出大文件与目录。</p><small id="agentSourceHint">扫描完成后可生成容器报告。</small></div>
           <div class="agent-entry-actions"><label class="agent-concurrency-field">最大并行 Agent 数<input id="reportConcurrency" type="number" min="1" max="16" step="1" value="3" aria-label="容器报告最大并行 Agent 数"></label><button id="generateReport" class="primary" disabled>生成容器报告</button><button id="viewReports">查看容器记录</button></div>
         </section>
       </div>
-      <div id="firstScan" class="first-scan"><div class="empty-symbol" aria-hidden="true">▦</div><h2>先扫描这台机器的空间</h2><p id="firstScanHint">完成扫描后可独立分析 Host 容量；如需分析容器，请在扫描配置中启用 Docker 自动发现。</p><button data-page="scan-settings" data-admin>配置扫描</button></div>
+      <div id="firstScan" class="first-scan"><div class="empty-symbol" aria-hidden="true">▦</div><h2>尚无扫描记录</h2><p id="firstScanHint">先选择宿主机目录。要统计容器用量，请启用 Docker 自动发现。</p><button data-page="scan-settings" data-admin>配置扫描</button></div>
       <div id="resultContent" hidden>
         <section id="storageOverview" class="panel storage-overview" aria-label="磁盘空间分布"></section>
         <section class="stats" aria-label="空间用量概览">
@@ -308,17 +308,17 @@
         <div class="usage-workspace">
           <section class="owners-panel panel" aria-labelledby="ownersTitle">
             <div class="panel-heading"><div><h2 id="ownersTitle">用户用量</h2><p>按归属用量，从高到低</p></div><button id="clearOwner" class="text-button" hidden>全部</button></div>
-            <p class="owner-explanation">同一用户的共享数据只计一次；跨用户共享单列。点击用户查看其容器。</p>
+            <p class="owner-explanation">同一用户的共享数据只计一次。跨用户共享单列。点击用户名查看容器。</p>
             <div id="ownerRanking" class="owner-ranking"></div>
             <div class="shared-summary"><span>跨用户 / 待归属共享</span><strong id="crossOwnerTotal">—</strong><small>未分摊到任何用户的归属用量</small></div>
           </section>
           <section class="containers-panel panel" aria-labelledby="containersTitle">
-            <div class="panel-heading"><div><h2 id="containersTitle">全部容器 <span id="filteredCount" class="count-label"></span></h2><p id="containerSubtitle">点击容器，探索内部空间</p></div><div class="view-switch" role="group" aria-label="容器显示方式"><button data-container-view="chart" aria-pressed="true">占用排行</button><button data-container-view="table" aria-pressed="false">表格明细</button></div></div>
+            <div class="panel-heading"><div><h2 id="containersTitle">全部容器 <span id="filteredCount" class="count-label"></span></h2><p id="containerSubtitle">点击容器查看目录用量</p></div><div class="view-switch" role="group" aria-label="容器显示方式"><button data-container-view="chart" aria-pressed="true">占用排行</button><button data-container-view="table" aria-pressed="false">表格明细</button></div></div>
             <div class="table-toolbar"><label class="search-field"><span class="sr-only">搜索容器、用户或镜像</span><input id="search" type="search" placeholder="搜索容器、用户或镜像"></label><label><span class="sr-only">容器状态</span><select id="stateFilter"><option value="all">全部状态</option><option value="running">运行中</option><option value="stopped">非运行中</option></select></label><label><span class="sr-only">排序</span><select id="sortOrder"><option value="total-desc">引用总量 ↓</option><option value="exclusive-desc">独占用量 ↓</option><option value="exclusive-asc">独占用量 ↑</option><option value="shared-desc">共享引用 ↓</option><option value="writable-desc">可写层实际占用 ↓</option><option value="logical-desc">可写层逻辑大小 ↓</option><option value="name">容器名称</option></select></label></div>
             <div id="containerChart" class="container-chart"></div>
             <div id="containerTable" class="table-scroll" hidden><table class="container-table"><thead><tr><th scope="col">容器</th><th scope="col">所属用户</th><th scope="col">状态</th><th scope="col" class="numeric">可写层实际占用</th><th scope="col" class="numeric">独占用量</th><th scope="col" class="numeric">共享引用</th><th scope="col"><span class="sr-only">操作</span></th></tr></thead><tbody id="tableBody"></tbody></table></div>
             <div class="table-footer"><p id="tableFoot"></p><div class="pagination"><button id="previousPage" aria-label="上一页">←</button><span id="pageNumber"></span><button id="nextPage" aria-label="下一页">→</button></div></div>
-            <p class="table-note">可写层已计入独占或共享用量，无需再次相加；Docker 逻辑大小单独列出。独占用量包括可写层、独占挂载和日志。共享引用不计入独占用量，也不能跨行相加。</p>
+            <p class="table-note">可写层已计入实际占用。独占用量还包括独占挂载和日志。共享引用不能跨行相加。Docker 逻辑大小单列。</p>
           </section>
         </div>
         <details class="accounting-disclosure"><summary>整盘占用对账 <span>文件系统扫描覆盖与统计口径</span></summary><section id="diskAccounting" class="panel disk-accounting" aria-label="整盘占用对账"></section></details>
@@ -334,39 +334,39 @@
   <div class="cleanup-workspace-heading"><h3 id="cleanupWorkspaceTitle">目录清理</h3><div><button id="cleanupCancel" hidden>停止删除</button><button id="cleanupRemoveHistory" hidden>删除清理记录</button></div></div>
   <p id="cleanupSourceHint" class="form-note"></p><p id="cleanupStatus" role="status" class="form-note"></p><p id="cleanupError" role="alert" class="error-text"></p>
   <div class="cleanup-toolbar"><label>分类<select id="cleanupCategory"><option value="">全部分类</option><option value="1">可立即删除</option><option value="2">存在争议</option><option value="3">必须保留</option><option value="4">放错位置</option></select></label><label>搜索条目<input id="cleanupSearch" type="search" placeholder="路径、用途或说明"></label><span id="cleanupSelection" role="status">未选择条目</span><button id="cleanupDelete" class="danger" disabled>删除所选</button></div>
-  <p class="form-note">所有条目默认不勾选。删除会移除宿主机上的实际内容，无法恢复；争议项与放错位置的条目请先核对处理条件。扫描统计是历史记录，清理后需重新扫描。</p>
+  <p class="form-note">删除无法撤销。先核对争议项和放错位置的文件。停止任务不会恢复已删除的内容。清理后重新扫描以更新用量。</p>
   <div class="cleanup-select-all"><input id="cleanupSelectAll" type="checkbox" aria-label="选择当前展开且符合筛选条件的可操作条目" disabled><label for="cleanupSelectAll">选择当前展开的可操作条目</label></div>
   <div id="cleanupEntries" class="cleanup-groups">选择完整报告后读取条目。</div>
 </section>
-<section id="page-history" class="platform-page management-panel" hidden><div class="section-heading"><div><h2>扫描任务与历史</h2><p>任务记录保存在服务器。选择已完成的任务查看当时的存储状态；管理员可删除已结束的记录。</p></div><button id="reloadHistory">刷新记录</button></div><div class="table-scroll"><table class="jobs-table"><thead><tr><th>时间 / 发起人</th><th>状态</th><th>实际占用</th><th>操作</th></tr></thead><tbody id="jobsBody"></tbody></table></div><button id="moreHistory" hidden>加载更早记录</button><section id="jobDetails" class="job-details" hidden></section></section>
-<section id="page-scan-settings" class="platform-page management-panel" hidden><div class="section-heading"><div><h2>扫描配置</h2><p>保存后用于下一次扫描；正在运行的任务保留启动时的配置。</p></div><button id="reloadSettings">重新载入</button></div><form id="settingsForm" class="settings-form">
+<section id="page-history" class="platform-page management-panel" hidden><div class="section-heading"><div><h2>扫描任务与历史</h2><p>选择已完成的扫描查看当时的用量。管理员可以删除已结束的记录。</p></div><button id="reloadHistory">刷新记录</button></div><div class="table-scroll"><table class="jobs-table"><thead><tr><th>时间 / 发起人</th><th>状态</th><th>实际占用</th><th>操作</th></tr></thead><tbody id="jobsBody"></tbody></table></div><button id="moreHistory" hidden>加载更早记录</button><section id="jobDetails" class="job-details" hidden></section></section>
+<section id="page-scan-settings" class="platform-page management-panel" hidden><div class="section-heading"><div><h2>扫描配置</h2><p>保存后从下一次扫描生效。</p></div><button id="reloadSettings">重新载入</button></div><form id="settingsForm" class="settings-form">
 <div class="form-grid"><label>附加宿主机目录 <small>每行一个绝对路径</small><textarea id="cfgRoots" rows="4" placeholder="/srv
 /data"></textarea></label><label>排除目录 <small>每行一个绝对路径</small><textarea id="cfgExcludes" rows="4" placeholder="/data/scratch"></textarea></label></div>
 <div class="form-grid"><label class="checkbox-label"><input id="cfgDocker" type="checkbox">自动发现 Docker 容器与挂载</label><label class="checkbox-label"><input id="cfgDockerRoot" type="checkbox">扫描完整 Docker 数据目录（包括镜像与缓存）</label></div>
 <div class="form-grid"><label>扫描方式<select id="cfgScanBackend"><option value="auto">自动（普通用户使用只读辅助容器）</option><option value="docker">Docker 只读辅助容器</option><option value="host">宿主机直接扫描</option></select><small>辅助容器使用已有 Docker 权限读取目录，无需 sudo 密码。</small></label></div>
-<div class="form-grid"><label>扫描模式<select id="cfgScanMode"><option value="normal">normal · 常规</option><option value="fast">fast · 快速</option></select><small>normal 最多使用 4 核并发；fast 尽可能使用可用 CPU 核心，会增加 CPU 占用。实际速度取决于磁盘和目录结构，保存后对新任务生效。</small></label></div>
+<div class="form-grid"><label>扫描模式<select id="cfgScanMode"><option value="normal">normal · 常规</option><option value="fast">fast · 快速</option></select><small>normal 最多使用 4 核。fast 使用全部可用 CPU，可能影响其他任务。</small></label></div>
 <div class="form-grid three"><label>明细深度<input id="cfgDepth" type="number" min="0" max="32" required></label><label>明细节点预算<input id="cfgNodes" type="number" min="100" max="100000" required></label><label>Docker 操作超时（秒）<input id="cfgTimeout" type="number" min="5" max="3600" required></label><label>容器所属用户标签<input id="cfgOwnerLabel" maxlength="128" required></label></div>
 <p class="form-note">限制明细深度不会减少统计总量。平台数据目录自动排除。</p>
 <h3>自动扫盘计划 · 当前 worker</h3>
-<div class="form-grid"><label>执行方式<select id="cfgScheduleMode"><option value="off">关闭自动扫描</option><option value="interval">按间隔扫描</option><option value="calendar">按时间计划扫描</option></select></label><label>滚动保留记录数<input id="cfgRetainRecords" type="number" min="0" max="10000" required><small>0 为不自动清理；N 为保留最近 N 条已结束的全盘扫描记录（含手动扫描、失败和取消）。</small></label></div>
-<label class="checkbox-label"><input id="cfgAutoAgentAnalyze" type="checkbox">自动启用 Agent 分析</label><p class="form-note">自动扫盘成功后，由总控生成 Host 和容器 Agent 报告并提取清理条目，删除需手动确认。需先配置总控 Agent；报告归保存计划的管理员所有，总控恢复连接后继续处理待分析记录。</p>
-<div id="cfgIntervalFields" class="form-grid" hidden><label>扫描间隔（分钟）<input id="cfgInterval" type="number" min="5" max="10080" required><small>从上一次全盘扫描结束后计时；尚无记录时立即扫描。</small></label></div>
+<div class="form-grid"><label>执行方式<select id="cfgScheduleMode"><option value="off">关闭自动扫描</option><option value="interval">按间隔扫描</option><option value="calendar">按时间计划扫描</option></select></label><label>滚动保留记录数<input id="cfgRetainRecords" type="number" min="0" max="10000" required><small>填 0 保留全部记录。手动、失败和取消的全盘任务也计入保留数量。</small></label></div>
+<label class="checkbox-label"><input id="cfgAutoAgentAnalyze" type="checkbox">自动生成空间报告</label><p class="form-note">先在总控配置 Agent。自动扫描成功后生成 Host 和容器报告，归保存计划的管理员所有。删除文件需手动确认。</p>
+<div id="cfgIntervalFields" class="form-grid" hidden><label>扫描间隔（分钟）<input id="cfgInterval" type="number" min="5" max="10080" required><small>上次全盘扫描结束后开始计时。没有记录时立即扫描。</small></label></div>
 <div id="cfgCalendarFields" hidden><div class="form-grid"><label>执行时刻<textarea id="cfgScheduleTimes" rows="3" placeholder="02:00&#10;14:30"></textarea><small>24 小时制 HH:MM，每行一个，最多 24 个。</small></label><label>计划时区<input id="cfgScheduleTimezone" maxlength="100" placeholder="Asia/Shanghai" required><small>IANA 时区，例如 Asia/Shanghai 或 UTC。</small></label></div><fieldset><legend>执行星期</legend><div class="form-grid three"><label class="checkbox-label"><input id="cfgWeekday1" type="checkbox">周一</label><label class="checkbox-label"><input id="cfgWeekday2" type="checkbox">周二</label><label class="checkbox-label"><input id="cfgWeekday3" type="checkbox">周三</label><label class="checkbox-label"><input id="cfgWeekday4" type="checkbox">周四</label><label class="checkbox-label"><input id="cfgWeekday5" type="checkbox">周五</label><label class="checkbox-label"><input id="cfgWeekday6" type="checkbox">周六</label><label class="checkbox-label"><input id="cfgWeekday0" type="checkbox">周日</label></div></fieldset></div>
-<p class="form-note">计划只作用于当前 worker，由节点独立执行。时间计划在指定分钟触发；节点离线或整分钟内一直有扫描运行时跳过，不补跑。夏令时跳过的时刻不执行，重复的时刻各执行一次。保留策略在节点空闲时生效，超出的旧记录、关联目录任务和结果文件会自动删除，宿主机源文件不受影响。</p><div class="form-actions"><button id="saveSettings" class="primary" type="submit">保存扫描配置</button><span id="settingsStatus" role="status"></span></div></form></section>
+<p class="form-note">计划只对当前节点生效。定时扫描遇到离线或整分钟忙碌时跳过，不补跑。夏令时重复的时刻各执行一次。即使关闭自动扫描，节点空闲时仍会按保留数量删除旧记录、目录任务和结果文件。源文件保留。</p><div class="form-actions"><button id="saveSettings" class="primary" type="submit">保存扫描配置</button><span id="settingsStatus" role="status"></span></div></form></section>
 <section id="page-members" class="platform-page settings-stack" hidden>
   <section class="management-panel"><div class="section-heading"><div><h2>机器使用者</h2><p>管理使用者的节点权限与跳板访问。使用者可在授权节点新建或领养容器，也可暂不创建。</p></div><button id="membersRefresh">刷新列表</button></div>
     <p id="membersError" class="error-text" role="alert"></p><p id="membersStatus" class="form-note" role="status"></p>
     <div class="table-scroll"><table><thead><tr><th>使用者标识</th><th>登记信息</th><th>节点权限</th><th>注册时间</th><th>操作</th></tr></thead><tbody id="membersBody"></tbody></table></div>
   </section>
-  <section class="management-panel"><div class="section-heading"><div><h2>注册信息配置</h2><p>设置需要填写的信息。文本字段由使用者填写，单选字段从给定选项中选择；使用者标识固定必填。</p></div></div>
+  <section class="management-panel"><div class="section-heading"><div><h2>注册信息配置</h2><p>添加文本或单选字段。使用者标识始终必填。</p></div></div>
     <form id="memberSchemaForm"><fieldset id="memberSchemaEditor" disabled><div id="memberSchemaFields" class="member-schema-fields"></div>
       <div class="member-schema-tools"><button id="memberAddField" type="button">添加字段</button><button id="memberExampleFields" type="button">添加姓名、学历、组别示例</button></div>
       <div class="member-schema-preview"><h3>表单预览</h3><div id="memberSchemaPreview" class="form-grid"></div></div>
-      <p class="form-note">保存后应用于新的注册。已登记的信息保留注册时的字段名称与选项。</p>
+      <p class="form-note">更改只影响新注册，已有登记保留原字段和选项。</p>
       <div class="form-actions"><button id="memberSaveSchema" class="primary" type="submit">保存注册配置</button><span id="memberSchemaStatus" role="status"></span></div>
     </fieldset></form><button id="memberReloadSchema" class="text-button" type="button">重新载入配置（放弃未保存修改）</button>
   </section>
-  <section class="management-panel"><div class="section-heading"><div><h2>注册邀请码</h2><p>生成后将邀请码交给使用者。每次成功注册消耗一个名额，用尽后自动失效；注册失败不消耗名额。</p></div></div>
+  <section class="management-panel"><div class="section-heading"><div><h2>注册邀请码</h2><p>每次注册成功扣一个名额，用尽后邀请码失效。</p></div></div>
     <form id="memberInvitationForm" class="member-invitation-form" method="post" action="/admin/member-invitations/create"><label>备注<input id="memberInvitationLabel" name="label" maxlength="100" placeholder="例如：A 组秋季入组"></label><label>可注册人数（quota）<input id="memberInvitationQuota" name="quota" type="number" min="1" max="100000" step="1" value="1" required></label><fieldset id="invitationNodePermissions" class="node-permissions"><legend>允许拥有容器的节点</legend><label class="checkbox-label"><input id="invitationAllNodes" type="checkbox" checked>全部节点（含以后新增节点）</label><div id="invitationNodeChoices" class="node-permission-choices"></div><input type="hidden" name="node_permissions" id="invitationPermissionsValue"><small>取消全部节点后可逐项选择；不选节点表示暂不授权容器。</small></fieldset><button id="memberCreateInvitation" type="submit" class="primary">生成邀请码</button></form>
     <div id="memberInvitationsPanel"></div>
   </section>
@@ -384,7 +384,7 @@
 </section>
 <section id="page-mihomo" class="platform-page settings-stack" hidden>
  <section class="management-panel">
-  <div class="section-heading"><div><h2>集群代理服务</h2><p>总控、registry 与 worker 的订阅、配置和节点选择，统一在这里管理。</p></div><button id="mihomoRefreshAll">刷新全部订阅</button></div>
+  <div class="section-heading"><div><h2>集群代理服务</h2><p>选择要配置的总控、registry 或 worker。</p></div><button id="mihomoRefreshAll">刷新全部订阅</button></div>
   <p id="mihomoSummary" role="status">正在读取节点状态…</p>
   <div class="table-scroll"><table class="mihomo-nodes"><thead><tr><th>节点</th><th>配置来源</th><th>代理服务</th><th>配置下发</th><th>操作</th></tr></thead><tbody id="mihomoNodes"></tbody></table></div>
  </section>
@@ -393,7 +393,7 @@
   <label>管理节点<select id="mihomoTarget"><option value="control">control · 本机总控</option></select></label>
   <p id="mihomoServiceStatus" role="status"></p><p id="mihomoNodeError" class="error-text" role="alert"></p>
   <div class="mihomo-actions"><button data-mihomo-service="start" disabled>启动代理</button><button data-mihomo-service="stop" disabled>停止代理</button><button data-mihomo-service="restart" disabled>重启代理</button><button id="mihomoRefresh" disabled>刷新此节点订阅</button></div>
-  <p class="form-note">启停状态和策略选择按节点保存，重启平台服务后恢复。服务操作使用已应用的配置。</p>
+  <p class="form-note">各节点独立保存启停状态和策略选择。重启后恢复。</p>
   <div id="mihomoGroups" class="mihomo-groups"></div>
  </section>
  <section class="management-panel">
@@ -407,7 +407,7 @@
      <div id="mihomoSubscriptions" class="mihomo-edit-list"></div>
      <div class="section-heading"><div><h3>命名过滤规则</h3><p>包含与排除使用正则表达式；协议类型和订阅来源同时参与筛选。留空表示不限。</p></div><button id="mihomoAddFilter" type="button">添加规则</button></div>
      <div id="mihomoFilters" class="mihomo-edit-list"></div>
-     <label>全局过滤规则<input id="mihomoGlobalFilter" placeholder="all（保留全部），或填写规则名称"><small>先筛选全部节点；模板中的 names 可继续按规则筛选。</small></label>
+     <label>全局过滤规则<input id="mihomoGlobalFilter" placeholder="all（保留全部），或填写规则名称"><small>先执行全局过滤，再用模板中的 names 筛选。</small></label>
      <div class="section-heading"><h3>配置模板</h3><button id="mihomoDefaultTemplate" type="button">恢复默认模板</button></div>
      <label>YAML 模板<textarea id="mihomoTemplate" class="mono" rows="18" spellcheck="false" required aria-describedby="mihomoTemplateHelp"></textarea></label>
      <details id="mihomoTemplateHelp"><summary>模板语法与过滤示例</summary><p>支持 Go template 的 if、range、变量与管道。变量：.Proxies、.Names、.MixedPort、.Node.ID、.Node.Name、.Node.Role。函数：names、yaml、quote、indent。all 表示全部已过滤节点。</p><pre>proxies:
@@ -426,9 +426,9 @@ proxy-groups:
  </section>
 </section>
 <section id="page-update-settings" class="platform-page management-panel" hidden>
- <div class="section-heading"><div><h2>更新设置</h2><p>管理总控、registry 和 worker 的更新。新版本经 registry 通知总控，再通知计算节点。</p></div><button id="updateReload">刷新设置与状态</button></div>
+ <div class="section-heading"><div><h2>更新设置</h2><p>选择要更新的总控、registry 或 worker。</p></div><button id="updateReload">刷新设置与状态</button></div>
  <form id="updateTokenForm" class="settings-form"><fieldset id="updateTokenFields" disabled>
-  <label>统一 GitHub Token<input id="updateToken" type="password" maxlength="4096" autocomplete="new-password"><small id="updateTokenState"></small><small>在总控配置一次，统一下发给 registry 和 worker，用于手动和自动更新。各节点加密保存，页面不回显；留空保留已有 Token。未保存时使用总控服务的 GH_TOKEN 或 GITHUB_TOKEN。</small></label>
+  <label>统一 GitHub Token<input id="updateToken" type="password" maxlength="4096" autocomplete="new-password"><small id="updateTokenState"></small><small>总控将 Token 发给所有 registry 和 worker。各节点加密保存，页面不回显。留空保留原值。未配置时使用总控的 GH_TOKEN 或 GITHUB_TOKEN。</small></label>
   <label class="checkbox-label"><input id="updateClearToken" type="checkbox">清除已保存的统一 Token（若总控环境中有 Token，将下发该值）</label>
   <button class="primary" type="submit">保存统一 Token</button>
  </fieldset></form><p id="updateTokenStatus" role="status"></p><p id="updateTokenError" class="error-text" role="alert"></p>
@@ -447,7 +447,7 @@ proxy-groups:
   </div>
   <button class="primary" type="submit">保存更新设置</button>
  </fieldset></form>
- <p class="form-note">手动更新使用已保存的设置，查询最新 release。更新时服务会短暂离线，保留数据并按原参数重启；此页自动刷新更新结果，完整输出保存在目标数据目录的 update.log。节点停机期间无法读取新报告，恢复通信后继续展示。</p>
+ <p class="form-note">手动更新使用已保存的设置。安装时服务会短暂离线，随后按原参数重启。恢复连接后自动刷新结果。完整日志见目标数据目录的 update.log。</p>
  <button id="updateNow" disabled>立即更新到最新版本</button><p id="updateStatus" role="status" aria-live="polite"></p><p id="updateError" class="error-text" role="alert"></p>
  <p id="updateFailure" class="error-text" role="alert"></p><p id="updateDeliveryError" class="error-text"></p><p id="updateConnectionError" class="error-text" role="status"></p>
  <section id="updateRecovery" hidden>
@@ -459,14 +459,14 @@ proxy-groups:
 <section id="page-settings" class="platform-page" hidden>
   <div id="settings-accounts" class="settings-stack">
     <section class="management-panel"><div class="section-heading"><div><h2>当前账号</h2><p>查看登录身份，管理账号密码。</p></div><button id="passwordButton">修改密码</button></div><div class="account-summary"><strong id="settingsUsername"></strong><span id="settingsRole" class="pill"></span></div></section>
-<section class="management-panel" data-admin><div class="section-heading"><div><h2>平台账号</h2><p>管理员可配置并发起任务；只读账号可查看空间用量与扫描记录。账号权限覆盖本集群的所有节点；机器使用者登记不授予平台登录权限。</p></div></div>
+<section class="management-panel" data-admin><div class="section-heading"><div><h2>平台账号</h2><p>管理员可配置和启动任务。只读账号可查看用量和记录。权限覆盖全部节点。成员注册不授予平台登录权限。</p></div></div>
 <form id="createUserForm" class="user-form"><label>新账号<input id="newUsername" required minlength="3" maxlength="48" pattern="[A-Za-z0-9_.-]+" autocomplete="off"></label><label>初始密码<input id="newPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="••••••"></label><label>角色<select id="newRole"><option value="viewer">只读</option><option value="admin">管理员</option></select></label><button class="primary" type="submit">创建账号</button></form>
 <div class="table-scroll"><table><thead><tr><th>账号</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody id="usersBody"></tbody></table></div><div class="section-heading"><h2>最近操作记录</h2><button id="reloadAudit">刷新记录</button></div><div id="auditList" class="audit-list"></div></section>
   </div>
  </section>
  <section id="page-agent-settings" class="platform-page" hidden>
   <div class="agent-settings-layout"><section id="settings-model" class="management-panel">
-    <div class="section-heading"><div><h2>API Key 与模型</h2><p>配置模型服务连接，供各功能页的智能分析使用。</p></div></div>
+    <div class="section-heading"><div><h2>API Key 与模型</h2><p>配置模型服务连接，供各功能页的空间报告使用。</p></div></div>
     <form id="agentSettingsForm" class="settings-form">
       <p id="agentSettingsError" class="error-text" role="alert"></p>
       <label>Provider<select id="agentProvider"><option value="openai">OpenAI / 兼容服务</option><option value="opencode">OpenCode</option></select><small>使用 OpenCode 服务时请选择 OpenCode；此配置同时用于空间分析与运维助理。</small></label>
@@ -478,10 +478,10 @@ proxy-groups:
       <p class="form-note">分析会把问题、目录路径和统计结果发送至所配置的模型服务。统计工具只读取文件元数据。</p>
       <div class="form-actions"><button class="primary" id="agentSaveSettings" type="submit">保存模型配置</button><button id="agentReloadSettings" type="button">重新载入</button><span id="agentSettingsStatus" role="status"></span></div>
     </form>
-  </section><aside class="agent-guide"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-agent"/></svg></span><span class="eyebrow">AN INTELLIGENT ASSISTANT</span><h2>让数据，给出线索。</h2><p>在总控统一配置模型服务。总控运行 Agent 并调用所选节点的工具，在节点存储模块生成空间报告、查看证据并继续追问。</p><ol><li><span>01</span><div><strong>连接模型</strong><p>填写接口、模型和访问凭据。</p></div></li><li><span>02</span><div><strong>完成一次扫描</strong><p>为分析准备真实的空间数据。</p></div></li><li><span>03</span><div><strong>获取空间报告</strong><p>定位重点占用，梳理清理候选。</p></div></li></ol><button id="agentGuideStorage" data-page="overview">前往存储分析 ↗</button><button id="agentGuideNodes" data-page="cluster" hidden>选择节点开始分析 ↗</button></aside></div>
+  </section><aside class="agent-guide"><span class="module-icon"><svg class="ui-icon" aria-hidden="true"><use href="#icon-agent"/></svg></span><span class="eyebrow">STORAGE REPORTS</span><h2>生成空间报告</h2><p>配置模型后，在节点的空间用量页生成 Host 或容器报告。</p><ol><li><span>01</span><div><strong>连接模型</strong><p>填写接口、模型和访问凭据。</p></div></li><li><span>02</span><div><strong>选择扫描记录</strong><p>选择一条已完成的扫描记录。</p></div></li><li><span>03</span><div><strong>获取空间报告</strong><p>核对大文件的路径和用途。</p></div></li></ol><button id="agentGuideStorage" data-page="overview">前往存储分析 ↗</button><button id="agentGuideNodes" data-page="cluster" hidden>选择节点开始分析 ↗</button></aside></div>
 </section>
  <section id="page-containers" class="platform-page settings-stack" hidden>
-  <section class="management-panel"><div class="section-heading"><div><h2>容器管理</h2><p>查看已登记容器的 Docker 实时状态。已有容器通过命令行导入。</p></div><button id="containersRefresh">刷新容器</button></div>
+  <section class="management-panel"><div class="section-heading"><div><h2>容器管理</h2><p>这里显示 Docker 实时状态。用 containers import 导入已有容器，默认未归属。</p></div><button id="containersRefresh">刷新容器</button></div>
    <p id="containersError" role="alert" class="error-text"></p><p id="containersStatus" role="status" class="form-note"></p>
    <div class="table-scroll"><table><thead><tr><th>所属用户 / 容器</th><th>状态</th><th>配置 / SSH</th><th>操作</th></tr></thead><tbody id="managedContainerRows"></tbody></table></div>
 
@@ -530,7 +530,7 @@ proxy-groups:
   <div id="processEmpty" class="first-scan" hidden><div class="empty-symbol"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg></div><h2 id="processEmptyTitle">暂未观测到活动进程</h2><p id="processEmptyHint">连接进程监控后，容器与进程关系会显示在这里。</p><button id="processRetry">重新连接</button></div>
   <div id="processWorkspace" class="process-workspace" hidden><aside class="panel process-containers"><div class="panel-heading"><h2>容器列表</h2><span id="processGroupCount" class="count-label"></span></div><div id="processContainers"></div></aside><section class="panel process-tree-panel"><div class="panel-heading"><div><span class="eyebrow">PROCESS TREE</span><h2 id="processTreeTitle">活动进程</h2><small id="processTreeID" class="process-container-id"></small><p id="processTreeHint"></p></div><button id="processExpand">展开全部</button></div><div class="table-scroll"><table class="process-table"><thead><tr><th>进程 / 命令行</th><th>PID</th><th>UID</th><th>启动时间</th></tr></thead><tbody id="processTree"></tbody></table></div><p id="processTreeFoot" class="table-note"></p></section></div>
  </section>
-    <footer><span>project alpha <span class="footer-separator">/</span> 主机工作台</span><span>有序管理，从这里开始。</span></footer>
+    <footer><span>project alpha <span class="footer-separator">/</span> 主机工作台</span><span>Linux 主机管理</span></footer>
   </div>
 </main>
 <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
@@ -564,7 +564,7 @@ proxy-groups:
   <p id="agentReportSource" class="form-note"></p>
   <div class="agent-status-line"><strong id="agentRunStatus" role="status" aria-live="polite">准备分析</strong><button id="stopAgent" hidden>停止分析</button></div>
   <p id="agentError" class="error-text" role="alert"></p>
-  <p id="agentEmpty" class="agent-empty">在空间用量页生成报告，Agent 会定位占用大头、补查目录并整理清理候选。分析在后台进行，可随时关闭此窗口。</p>
+  <p id="agentEmpty" class="agent-empty">在空间用量页选择扫描记录并生成报告。关闭窗口后分析继续。</p>
   <div id="agentWorkspace" class="agent-workspace" hidden>
     <aside class="agent-sidebar" aria-label="诊断 Agent 列表">
       <button id="agentConversationTab" class="agent-sidebar-link" aria-pressed="true">总览与追问</button>
@@ -589,35 +589,35 @@ proxy-groups:
   </div>
 </dialog>
 <dialog id="containerDialog" class="container-dialog" aria-labelledby="detailTitle"><div class="dialog-heading"><div><span class="eyebrow">STORAGE EXPLORER / 存储分析</span><h2 id="detailTitle">容器详情</h2></div><button id="closeContainer" aria-label="关闭容器详情">✕</button></div><div id="detail"></div></dialog>
-<dialog id="cleanupDeleteDialog" aria-labelledby="cleanupDeleteTitle"><h2 id="cleanupDeleteTitle">清空所选目录 / 删除文件？</h2><p class="form-note">以下列出报告中的物理路径。目录会清理可删除内容，保留目录本身及其权限；socket、字符设备及其所在目录会保留。普通文件会被删除。容器条目清理对应容器内路径，镜像本身不变。此操作无法恢复。</p><div id="cleanupDeletePaths" class="cleanup-delete-paths"></div><label for="cleanupSudoPassword">服务账号的 sudo 密码<input id="cleanupSudoPassword" type="password" autocomplete="off" maxlength="1024" spellcheck="false" autocapitalize="none" data-lpignore="true" data-1p-ignore required aria-describedby="cleanupSudoHint"></label><p id="cleanupSudoHint" class="form-note">输入所选节点上运行 worker 服务的系统账号 sudo 密码。仅用于本次删除，提交或关闭后立即清空，不保存、不记住授权；下次删除需要重新输入。</p><p id="cleanupDeleteError" class="error-text" role="alert"></p><div class="form-actions"><button id="cleanupDeleteClose" autofocus>取消</button><button id="cleanupDeleteConfirm" class="danger">确认永久删除</button></div></dialog>
-<dialog id="cleanupHistoryDialog" aria-labelledby="cleanupHistoryTitle"><h2 id="cleanupHistoryTitle">删除这次清理记录？</h2><p id="cleanupHistoryDetails" class="form-note"></p><p class="form-note">清理条目和处理状态将被移除。完整报告会保留，可以重新读取条目；已清理的磁盘内容无法恢复。</p><p id="cleanupHistoryError" class="error-text" role="alert"></p><div class="form-actions"><button id="cleanupHistoryClose">取消</button><button id="cleanupHistoryConfirm" class="danger">删除清理记录</button></div></dialog>
+<dialog id="cleanupDeleteDialog" aria-labelledby="cleanupDeleteTitle"><h2 id="cleanupDeleteTitle">清空所选目录 / 删除文件？</h2><p class="form-note">删除无法撤销。请核对下列物理路径。所选目录及其权限保留，里面的普通文件会删除。socket、字符设备及其所在目录保留。容器内的清理不改变镜像。</p><div id="cleanupDeletePaths" class="cleanup-delete-paths"></div><label for="cleanupSudoPassword">服务账号的 sudo 密码<input id="cleanupSudoPassword" type="password" autocomplete="off" maxlength="1024" spellcheck="false" autocapitalize="none" data-lpignore="true" data-1p-ignore required aria-describedby="cleanupSudoHint"></label><p id="cleanupSudoHint" class="form-note">输入目标节点上 worker 系统账号的 sudo 密码。密码仅用于本批删除，不保存。</p><p id="cleanupDeleteError" class="error-text" role="alert"></p><div class="form-actions"><button id="cleanupDeleteClose" autofocus>取消</button><button id="cleanupDeleteConfirm" class="danger">确认永久删除</button></div></dialog>
+<dialog id="cleanupHistoryDialog" aria-labelledby="cleanupHistoryTitle"><h2 id="cleanupHistoryTitle">删除这次清理记录？</h2><p id="cleanupHistoryDetails" class="form-note"></p><p class="form-note">此操作删除条目和处理状态，保留完整报告。已清理的磁盘内容无法恢复。</p><p id="cleanupHistoryError" class="error-text" role="alert"></p><div class="form-actions"><button id="cleanupHistoryClose">取消</button><button id="cleanupHistoryConfirm" class="danger">删除清理记录</button></div></dialog>
 <dialog id="deleteJobDialog" aria-labelledby="deleteJobTitle" aria-describedby="deleteJobHint"><h2 id="deleteJobTitle">删除扫描记录？</h2><p id="deleteJobSummary" class="form-note"></p><p id="deleteJobHint" class="form-note"></p><p class="form-note">仅清理平台保存的扫描数据，不会删除宿主机文件或容器。</p><p id="deleteJobError" class="error-text" role="alert"></p><div class="form-actions"><button type="button" id="closeDeleteJob" autofocus>取消</button><button type="button" id="confirmDeleteJob" class="danger">确认删除</button></div></dialog>
 <dialog id="ownerDialog"><form id="ownerForm"><h2>设置容器所属用户</h2><p id="ownerContainer" class="mono"></p><label>所属用户<input id="ownerInput" list="clusterMemberOptions" maxlength="100" placeholder="留空则使用容器标签"></label><p class="form-note">保存平台内的归属映射，用于所有扫描结果的展示。</p><div class="form-actions"><button type="button" id="closeOwner">取消</button><button type="submit" class="primary">保存归属</button></div></form></dialog>
 <dialog id="passwordDialog"><form id="passwordForm"><h2>修改登录密码</h2><label>原密码<input id="oldPassword" type="password" autocomplete="current-password" required maxlength="256" placeholder="••••••"></label><label>新密码<input id="changedPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required placeholder="••••••"></label><p class="form-note">修改后所有设备的登录会话失效，需要使用新密码重新登录。</p><p id="passwordError" class="error-text" role="alert"></p><div class="form-actions"><button type="button" id="closePassword">取消</button><button type="submit" class="primary">修改密码</button></div></form></dialog>
-<dialog id="memberPasswordDialog" aria-labelledby="memberPasswordTitle"><form id="memberPasswordForm"><h2 id="memberPasswordTitle">重置密码</h2><p class="form-note">将使用者登录密码与其已接管容器的 root 密码设为同一新密码，包括领养和管理员分配的容器。旧登录会话会失效。请确保计算节点在线、容器运行中；失败项需修复后重试。</p><div id="memberPasswordFields"><label>新密码<input id="memberPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>确认新密码<input id="memberPasswordConfirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><p class="form-note">12–256 字节，不能含换行、冒号或 NUL。</p></div><p id="memberPasswordStatus" role="status"></p><p id="memberPasswordError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPasswordCancel" type="button">取消</button><button id="memberPasswordSubmit" type="submit" class="primary">重置密码</button></div></form></dialog>
-<dialog id="memberPermissionsDialog" aria-labelledby="memberPermissionsTitle"><form id="memberPermissionsForm"><h2 id="memberPermissionsTitle">节点权限</h2><p class="form-note">允许使用者在所选节点创建或领养容器。撤销权限后，已有容器和数据保留；后续分配和失败重试将被阻止。</p><label class="checkbox-label"><input id="memberAllNodes" type="checkbox">全部节点（含以后新增节点）</label><div id="memberNodeChoices" class="node-permission-choices"></div><p class="form-note">不选任何节点表示暂不授权容器。</p><p id="memberPermissionsError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPermissionsCancel" type="button">取消</button><button id="memberPermissionsSave" type="submit" class="primary">保存权限</button></div></form></dialog>
-<dialog id="memberDeleteDialog" aria-labelledby="memberDeleteTitle"><form id="memberDeleteForm"><h2 id="memberDeleteTitle">删除使用者</h2><p class="form-note">撤销 Tailscale 分享、移除跳板公钥。容器及数据保留，归属清空为未归属，等待管理员手动回收。</p><label>输入使用者标识，确认删除使用者<input id="memberDeleteConfirm" required autocomplete="off"></label><p id="memberDeleteError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberDeleteCancel" type="button">取消</button><button id="memberDeleteSubmit" type="submit" class="danger">删除使用者</button></div></form></dialog>
+<dialog id="memberPasswordDialog" aria-labelledby="memberPasswordTitle"><form id="memberPasswordForm"><h2 id="memberPasswordTitle">重置密码</h2><p class="form-note">重置登录密码并注销所有会话。所有已接管容器的 root 密码也会改为新密码，包括领养和管理员分配的容器。先确认节点在线、容器运行中。部分失败时用相同密码重试。</p><div id="memberPasswordFields"><label>新密码<input id="memberPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>确认新密码<input id="memberPasswordConfirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><p class="form-note">12–256 字节，不能含换行、冒号或 NUL。</p></div><p id="memberPasswordStatus" role="status"></p><p id="memberPasswordError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPasswordCancel" type="button">取消</button><button id="memberPasswordSubmit" type="submit" class="primary">重置密码</button></div></form></dialog>
+<dialog id="memberPermissionsDialog" aria-labelledby="memberPermissionsTitle"><form id="memberPermissionsForm"><h2 id="memberPermissionsTitle">节点权限</h2><p class="form-note">成员可在所选节点创建或领养容器。撤销权限会阻止新分配和失败重试，保留已有容器和数据。</p><label class="checkbox-label"><input id="memberAllNodes" type="checkbox">全部节点（含以后新增节点）</label><div id="memberNodeChoices" class="node-permission-choices"></div><p class="form-note">不选任何节点表示暂不授权容器。</p><p id="memberPermissionsError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPermissionsCancel" type="button">取消</button><button id="memberPermissionsSave" type="submit" class="primary">保存权限</button></div></form></dialog>
+<dialog id="memberDeleteDialog" aria-labelledby="memberDeleteTitle"><form id="memberDeleteForm"><h2 id="memberDeleteTitle">删除使用者</h2><p class="form-note">撤销 Tailscale 分享及跳板和容器内的成员公钥，清空容器归属。容器和数据保留，需另行回收。</p><label>输入使用者标识，确认删除使用者<input id="memberDeleteConfirm" required autocomplete="off"></label><p id="memberDeleteError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberDeleteCancel" type="button">取消</button><button id="memberDeleteSubmit" type="submit" class="danger">删除使用者</button></div></form></dialog>
 <dialog id="memberInvitationDialog" aria-labelledby="memberInvitationTitle"><h2 id="memberInvitationTitle">邀请码已生成</h2><p class="form-note">请复制邀请码并发给使用者，也可在节点目录的 registry 卡片中选择此邀请码生成共享注册链接。</p><label>邀请码<input id="memberInvitationCode" readonly autocomplete="off" spellcheck="false"></label><p id="memberInvitationCopyStatus" role="status"></p><div class="form-actions"><button id="memberInvitationCopy" type="button">复制邀请码</button><button id="memberInvitationClose" type="button" class="primary">已保存，关闭</button></div></dialog>
 <dialog id="registryShareDialog" aria-labelledby="registryShareTitle"><h2 id="registryShareTitle">共享注册链接</h2><p id="registryShareNode" class="form-note"></p><div class="registry-invitation-picker"><label>邀请码<select id="registryShareInvitation" disabled><option value="">正在读取邀请码…</option></select></label><button id="registryShareCreate" type="button" aria-label="创建邀请码" title="创建邀请码">＋</button></div><p id="registryShareHint" class="form-note"></p><label id="registryShareResult" hidden>注册链接<input id="registryShareURL" readonly autocomplete="off" spellcheck="false"></label><p id="registryShareError" class="error-text" role="alert"></p><p id="registryShareStatus" class="form-note" role="status"></p><div class="form-actions"><button id="registryShareClose" type="button">关闭</button><button id="registryShareCopy" type="button" class="primary" disabled>复制链接</button></div></dialog>
 <dialog id="nodeUnavailableDialog" aria-labelledby="nodeUnavailableTitle"><h2 id="nodeUnavailableTitle">节点不可用</h2><p id="nodeUnavailableDescription"></p><p id="nodeUnavailableError" class="error-text"></p><div class="form-actions"><a id="nodeUnavailableHome" href="/">返回总控</a><button id="nodeUnavailableClose" autofocus>关闭</button><button id="nodeUnavailableRetry" class="primary">重试连接</button></div></dialog>
 <datalist id="clusterMemberOptions"></datalist>
 <dialog id="scanPlanDialog" aria-labelledby="scanPlanTitle">
-<form id="scanPlanForm"><h2 id="scanPlanTitle">扫盘计划一键下发</h2>
-<p class="form-note">将统一计划应用到选中的 worker，保留各节点的扫描目录、排除项和扫描方式。新加入的节点需再次下发。</p>
+<form id="scanPlanForm"><h2 id="scanPlanTitle">批量设置扫盘计划</h2>
+<p class="form-note">只更新所选节点的计划、保留数量和自动分析设置。新节点需另行设置。</p>
 <fieldset id="scanPlanFields">
-<div class="form-grid"><label>执行方式<select id="planMode"><option value="calendar">按时间计划扫描</option><option value="interval">按间隔扫描</option><option value="off">关闭自动扫描</option></select></label><label>滚动保留记录数<input id="planRetain" type="number" min="0" max="10000" value="0" required><small>0 不自动清理；大于 0 时，节点空闲后清理超出的已结束扫描记录。</small></label></div>
-<label class="checkbox-label"><input id="planAutoAgentAnalyze" type="checkbox">自动启用 Agent 分析</label><p class="form-note">自动扫盘成功后，由总控生成 Host 和容器 Agent 报告并提取清理条目，删除需手动确认。需先配置总控 Agent；报告归保存计划的管理员所有，总控恢复连接后继续处理待分析记录。</p>
+<div class="form-grid"><label>执行方式<select id="planMode"><option value="calendar">按时间计划扫描</option><option value="interval">按间隔扫描</option><option value="off">关闭自动扫描</option></select></label><label>滚动保留记录数<input id="planRetain" type="number" min="0" max="10000" value="0" required><small>填 0 保留全部记录。否则节点空闲时删除超出数量的旧记录。</small></label></div>
+<label class="checkbox-label"><input id="planAutoAgentAnalyze" type="checkbox">自动生成空间报告</label><p class="form-note">先在总控配置 Agent。自动扫描成功后生成 Host 和容器报告，归保存计划的管理员所有。删除文件需手动确认。</p>
 <label id="planIntervalFields" hidden>扫描间隔（分钟）<input id="planInterval" type="number" min="5" max="10080" value="1440" required disabled></label>
 <div id="planCalendarFields"><div class="form-grid"><label>执行时刻<textarea id="planTimes" rows="3" required placeholder="02:00&#10;14:30">02:00</textarea><small>24 小时制 HH:MM，每行一个，最多 24 个。</small></label><label>计划时区<input id="planTimezone" maxlength="100" required placeholder="Asia/Shanghai"><small>IANA 时区，例如 Asia/Shanghai 或 UTC。</small></label></div>
 <fieldset><legend>执行星期</legend><div class="form-grid three"><label class="checkbox-label"><input id="planWeekday1" type="checkbox" checked>周一</label><label class="checkbox-label"><input id="planWeekday2" type="checkbox" checked>周二</label><label class="checkbox-label"><input id="planWeekday3" type="checkbox" checked>周三</label><label class="checkbox-label"><input id="planWeekday4" type="checkbox" checked>周四</label><label class="checkbox-label"><input id="planWeekday5" type="checkbox" checked>周五</label><label class="checkbox-label"><input id="planWeekday6" type="checkbox" checked>周六</label><label class="checkbox-label"><input id="planWeekday0" type="checkbox" checked>周日</label></div></fieldset></div>
 <fieldset><legend>下发目标</legend><div class="actions"><button id="scanPlanSelectAll" type="button">全选 worker</button><button id="scanPlanSelectNone" type="button">清空选择</button></div><div id="scanPlanTargets" class="form-grid"></div></fieldset>
 </fieldset>
 <p id="scanPlanError" class="error-text" role="alert"></p><p id="scanPlanStatus" class="form-note" role="status"></p><div id="scanPlanResults" aria-live="polite"></div>
-<div class="form-actions"><button id="scanPlanClose" type="button">关闭</button><button id="scanPlanRetry" type="button" hidden>重试失败节点</button><button id="scanPlanSubmit" class="primary" type="submit" disabled>一键下发</button></div>
+<div class="form-actions"><button id="scanPlanClose" type="button">关闭</button><button id="scanPlanRetry" type="button" hidden>重试失败节点</button><button id="scanPlanSubmit" class="primary" type="submit" disabled>应用到所选节点</button></div>
 </form></dialog>
-<dialog id="nodeDialog" aria-labelledby="nodeDialogTitle"><form id="nodeForm"><h2 id="nodeDialogTitle">添加节点</h2><p>填写节点地址和启动时配置的令牌。</p><label>节点类型<select id="nodeKind"><option value="worker">worker · 计算节点</option><option value="registry">registry · 公网注册入口</option></select></label><p id="nodeKindHint" class="form-note"></p><label>节点名称<input id="nodeName" required maxlength="80" placeholder="例如 GPU 服务器 01"></label><label>节点地址<input id="nodeURL" type="url" required placeholder="http://10.0.0.11:8765"></label><label id="nodeInternalIPLabel">节点内网 IP<input id="nodeInternalIP" required maxlength="45" spellcheck="false" placeholder="例如 10.0.0.11"><small class="form-note">用于成员 SSH 教程，填写 share node 可访问的计算节点 IP。</small></label><label>节点令牌<input id="nodeToken" type="password" minlength="32" maxlength="256" autocomplete="new-password" placeholder="••••••"></label><p id="nodeTokenHint" class="form-note"></p><p id="nodeFormError" class="error-text" role="alert"></p><div class="form-actions"><button type="button" id="nodeCancel">取消</button><button type="submit" id="nodeSave" class="primary">验证并保存</button></div></form></dialog>
+<dialog id="nodeDialog" aria-labelledby="nodeDialogTitle"><form id="nodeForm"><h2 id="nodeDialogTitle">添加节点</h2><p>填写节点名称、地址和连接令牌。</p><label>节点类型<select id="nodeKind"><option value="worker">worker · 计算节点</option><option value="registry">registry · 公网注册入口</option></select></label><p id="nodeKindHint" class="form-note"></p><label>节点名称<input id="nodeName" required maxlength="80" placeholder="例如 GPU 服务器 01"></label><label>节点地址<input id="nodeURL" type="url" required placeholder="http://10.0.0.11:8766"></label><label id="nodeInternalIPLabel">节点内网 IP<input id="nodeInternalIP" required maxlength="45" spellcheck="false" placeholder="例如 10.0.0.11"><small class="form-note">填写分享节点能访问的计算节点 IP，供成员 SSH 连接使用。</small></label><label>节点令牌<input id="nodeToken" type="password" minlength="32" maxlength="256" autocomplete="new-password" placeholder="••••••"></label><p id="nodeTokenHint" class="form-note"></p><p id="nodeFormError" class="error-text" role="alert"></p><div class="form-actions"><button type="button" id="nodeCancel">取消</button><button type="submit" id="nodeSave" class="primary">验证并保存</button></div></form></dialog>
 <dialog id="nodeRemoveDialog"><form id="nodeRemoveForm"><h2>移除节点连接</h2><p id="nodeRemoveDescription"></p><p>节点上的数据库、容器和任务会保留。该节点将从集群统计中移除。</p><p id="nodeRemoveError" class="error-text" role="alert"></p><div class="form-actions"><button type="button" id="nodeRemoveCancel">取消</button><button type="submit" id="nodeRemoveConfirm">移除连接</button></div></form></dialog>
-<dialog id="bastionNodeDialog" aria-labelledby="bastionNodeTitle"><form id="bastionNodeForm"><h2 id="bastionNodeTitle">加入 share node</h2><fieldset id="bastionNodeFields"><label>分享节点 Tailscale IP<select id="bastionNodeHost" required></select></label><label>SSH 端口<input id="bastionNodeSSHPort" type="number" min="1" max="65535" value="22" required></label><p class="form-note">保存时自动读取网页入口端口和总控代理地址，并校验连接；已有成员引用时不能更改 SSH 或网页入口地址。</p><p id="bastionNodeError" class="error-text" role="alert"></p><div class="form-actions"><button id="bastionNodeClose" type="button">取消</button><button id="bastionNodeSubmit" type="submit" class="primary">校验并保存</button></div></fieldset></form></dialog>
-<dialog id="bastionMemberDialog" class="bastion-dialog"><div class="section-heading"><h2 id="bastionMemberTitle">使用者资源</h2><button id="bastionMemberClose" type="button">关闭</button></div><div id="bastionMemberContent"></div><p id="bastionMemberError" class="error-text" role="alert"></p><div class="actions"><button id="bastionMemberRefresh">刷新</button><button id="bastionShareRefresh">更新分享状态</button><button id="bastionMemberRetry">重试失败分配</button></div><form id="bastionResolveForm" hidden><label>关联待核对的 Tailscale 邀请 ID<input id="bastionResolveID" required></label><button>确认关联邀请</button><p class="form-note">仅填写本次分配创建的单次邀请 ID。可在 Tailscale 控制台或节点邀请列表中核对。</p><button id="bastionListInvites" type="button">查看节点邀请列表</button><button id="bastionConfirmAbsent" type="button">确认未生成邀请或已在 Tailscale 撤销</button><div id="bastionInviteCandidates"></div></form><form id="bastionDeleteForm"><label>输入使用者标识，确认删除使用者<input id="bastionDeleteConfirm" required autocomplete="off"></label><button class="danger">删除使用者</button><p class="form-note">撤销 Tailscale 分享、移除跳板公钥。容器及数据保留，归属清空为未归属，等待管理员手动回收。</p></form></dialog>
+<dialog id="bastionNodeDialog" aria-labelledby="bastionNodeTitle"><form id="bastionNodeForm"><h2 id="bastionNodeTitle">加入分享节点</h2><fieldset id="bastionNodeFields"><label>分享节点 Tailscale IP<select id="bastionNodeHost" required></select></label><label>SSH 端口<input id="bastionNodeSSHPort" type="number" min="1" max="65535" value="22" required></label><p class="form-note">保存时自动读取网页入口端口和总控代理地址，并校验连接；已有成员引用时不能更改 SSH 或网页入口地址。</p><p id="bastionNodeError" class="error-text" role="alert"></p><div class="form-actions"><button id="bastionNodeClose" type="button">取消</button><button id="bastionNodeSubmit" type="submit" class="primary">校验并保存</button></div></fieldset></form></dialog>
+<dialog id="bastionMemberDialog" class="bastion-dialog"><div class="section-heading"><h2 id="bastionMemberTitle">使用者资源</h2><button id="bastionMemberClose" type="button">关闭</button></div><div id="bastionMemberContent"></div><p id="bastionMemberError" class="error-text" role="alert"></p><div class="actions"><button id="bastionMemberRefresh">刷新</button><button id="bastionShareRefresh">更新分享状态</button><button id="bastionMemberRetry">重试失败分配</button></div><form id="bastionResolveForm" hidden><label>关联待核对的 Tailscale 邀请 ID<input id="bastionResolveID" required></label><button>确认关联邀请</button><p class="form-note">仅填写本次分配创建的单次邀请 ID。可在 Tailscale 控制台或节点邀请列表中核对。</p><button id="bastionListInvites" type="button">查看节点邀请列表</button><button id="bastionConfirmAbsent" type="button">确认未生成邀请或已在 Tailscale 撤销</button><div id="bastionInviteCandidates"></div></form><form id="bastionDeleteForm"><label>输入使用者标识，确认删除使用者<input id="bastionDeleteConfirm" required autocomplete="off"></label><button class="danger">删除使用者</button><p class="form-note">撤销 Tailscale 分享及跳板和容器内的成员公钥，清空容器归属。容器和数据保留，需另行回收。</p></form></dialog>
 </body>
 </html>

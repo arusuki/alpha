@@ -39,10 +39,10 @@ function showAuth(setup,error='') {
   clearTimeout(platform.poll);platform.generation++;platform.user=null;platform.csrf='';platform.setup=setup;
   $('console').hidden=true;$('sessionControls').hidden=true;$('authPanel').hidden=false;
   for (const id of ['containerDialog','ownerDialog','passwordDialog','deleteJobDialog']) if ($(id).open) $(id).close();
-  $('authTitle').textContent=setup?'初始化管理员':'欢迎回来。';
-  $('authEyebrow').textContent=setup?'MAKE YOURSELF AT HOME':'YOUR WORKSPACE AWAITS';
-  $('authHint').textContent=setup?'创建首个管理员账号，开启你的主机工作台。':'登录，回到你的主机工作台。';
-  $('authSubmit').textContent=setup?'创建管理员并进入平台':'进入工作台';
+  $('authTitle').textContent=setup?'初始化管理员':'登录总控';
+  $('authEyebrow').textContent=setup?'INITIAL SETUP':'SIGN IN';
+  $('authHint').textContent=setup?'创建首个管理员账号，用于添加节点和管理成员。':'使用平台账号登录。成员请打开个人状态页。';
+  $('authSubmit').textContent=setup?'创建管理员':'登录总控';
   $('authPassword').minLength=setup?12:1;$('authPassword').autocomplete=setup?'new-password':'current-password';
   $('authPasswordHint').hidden=!setup;
   $('authError').textContent=error;
@@ -75,8 +75,8 @@ async function enter(session,restorePage=false) {
   document.querySelectorAll('[data-admin]').forEach(e=>e.hidden=session.user.role!=='admin');
   snapshot=null;usage=null;selected=null;query='';ownerFilter=null;stateFilter='all';tablePage=0;$('resultContent').hidden=true;$('firstScan').hidden=false;
   $('sourceBadge').textContent='尚未扫描';
-  $('hostInfo').textContent='尚未完成扫描 · 启用 Docker 自动发现后开始扫描';message('');
-  $('firstScanHint').textContent=session.user.role==='admin'?'完成扫描后可独立分析 Host 容量；如需分析容器，请在扫描配置中启用 Docker 自动发现。':'管理员完成首次扫描后，这里会显示 Host 和容器的空间用量。';
+  $('hostInfo').textContent='尚无已完成的扫描';message('');
+  $('firstScanHint').textContent=session.user.role==='admin'?'先选择宿主机目录。要统计容器用量，请启用 Docker 自动发现。':'管理员完成扫描后即可查看空间用量。';
   window.ClusterUI?.configure();
   const home=!platform.nodeID?'cluster':'dashboard';
   showPage(home,false);
@@ -360,7 +360,27 @@ function showPage(page,navigate=true) {
   platform.page=page;
   $('console').dataset.page=page;
   const storage=['overview','history','cleanup','scan-settings'].includes(page);
-  const headings={interconnect:['CLUSTER / NETWORK','容器互联','管理容器的专用 IPv4 地址和访问规则。'],assistant:['AGENT / OPERATIONS','运维助理','跨节点巡检、连续对话与长期记忆。'],services:['NODE / SERVICES','节点服务','管理节点服务的启停、独立配置与使用者容器挂载。'],mihomo:['CLUSTER / PROXY','代理管理','统一管理订阅、模板和各节点的 mihomo 服务。'],gpus:['GPU / MONITORING','GPU 管理','查看 GPU 状态、进程归属和最近 72 小时的使用记录。'],'update-settings':['SYSTEM / UPDATES','更新设置','统一配置更新器、HTTP 代理和 GitHub webhook，查看版本及更新状态。'],bastion:['CLUSTER / SHARE NODES','Share node 管理','按节点查看连接信息、账号、公钥池和使用者资源。'],cluster:['CLUSTER OVERVIEW','集群总控','查看节点状态，进入每台主机的工作台。'],allocations:['CLUSTER / USER CONTAINERS','使用者容器','按使用者查看各节点的容器归属与数量。'],members:['CLUSTER / MEMBERS','集群使用者','配置登记信息，管理使用者与注册名额。'],containers:['CONTAINER MANAGEMENT','容器管理','创建工作环境，管理容器运行状态。'],cleanup:['STORAGE / DIAGNOSTIC CLEANUP','诊断清理','读取完整报告，逐项核对并清理目录。'],dashboard:['WORKSPACE OVERVIEW','总面板','主机的每个侧面，都在这里。'],overview:['STORAGE / SPACE USAGE','空间用量','从整盘到目录，看清空间的去向。'],history:['STORAGE / SCAN HISTORY','扫描记录','回看每次扫描，掌握空间变化。'],'scan-settings':['STORAGE / CONFIGURATION','扫描配置','按主机需要，定义扫描范围与节奏。'],processes:['PROCESS MANAGEMENT','进程管理','追踪活动进程，看清容器内的运行关系。'],'agent-settings':['AGENT / CONFIGURATION','Agent 设置','连接模型服务，供运维助理与空间分析使用。'],settings:['WORKSPACE / SETTINGS','设置','配置总控访问地址，管理工作台账号与权限。']};
+  const headings={
+    interconnect:['CLUSTER / NETWORK','容器互联','管理容器的专用 IPv4 地址和访问规则。'],
+    assistant:['AGENT / OPERATIONS','运维助理','查询节点状态，排查容器和进程问题。'],
+    services:['NODE / SERVICES','节点服务','启停服务，设置采集参数和容器挂载。'],
+    mihomo:['CLUSTER / PROXY','代理管理','配置订阅、模板和各节点的代理出口。'],
+    gpus:['GPU / MONITORING','GPU 管理','查看 GPU 状态、进程归属和最近 72 小时的使用记录。'],
+    'update-settings':['SYSTEM / UPDATES','更新设置','选择更新目标，查看版本和安装结果。'],
+    bastion:['CLUSTER / SHARE NODES','分享节点管理','查看成员的分享邀请和公钥状态。'],
+    cluster:['CLUSTER OVERVIEW','集群总控','选择节点查看资源和运行状态。'],
+    allocations:['CLUSTER / USER CONTAINERS','使用者容器','按使用者查看各节点的容器归属与数量。'],
+    members:['CLUSTER / MEMBERS','集群使用者','管理注册表、邀请码和节点权限。'],
+    containers:['CONTAINER MANAGEMENT','容器管理','创建、启停容器，查看 SSH 连接信息。'],
+    cleanup:['STORAGE / DIAGNOSTIC CLEANUP','诊断清理','按报告核对待删除的目录和文件。'],
+    dashboard:['WORKSPACE OVERVIEW','总面板','查看当前节点的资源和运行状态。'],
+    overview:['STORAGE / SPACE USAGE','空间用量','查看分区、目录和容器的磁盘占用。'],
+    history:['STORAGE / SCAN HISTORY','扫描记录','查看过去的磁盘用量。'],
+    'scan-settings':['STORAGE / CONFIGURATION','扫描配置','设置扫描目录、时间和记录保留数量。'],
+    processes:['PROCESS MANAGEMENT','进程管理','查看进程树和所属容器。'],
+    'agent-settings':['AGENT / CONFIGURATION','Agent 设置','连接模型服务，供运维助理与空间分析使用。'],
+    settings:['WORKSPACE / SETTINGS','设置','配置总控访问地址，管理工作台账号与权限。']
+  };
   $('pageEyebrow').textContent=headings[page][0];$('pageTitle').textContent=headings[page][1];
   $('pageDescription').textContent=headings[page][2];$('moduleCrumb').textContent=storage?'存储':headings[page][1];
   document.title=`project alpha · ${headings[page][1]}`;

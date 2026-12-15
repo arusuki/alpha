@@ -42,7 +42,7 @@ function render(){
   $('clusterHealth').parentElement.dataset.state=!data.nodes.length?'empty':unavailable?'partial':'online';
   $('clusterChecked').textContent=`检查于 ${dateTime(data.checked_at)}`;
   $('clusterPartial').hidden=!data.partial;
-  $('clusterPartial').textContent='部分计算节点离线、协议不一致或详情读取失败，容器统计仅包含已成功读取的节点。';
+  $('clusterPartial').textContent='仅统计已读取详情的计算节点。请检查离线节点和协议版本。';
   renderNodes();
   $('allocationContainerCount').textContent=data.container_count;
   $('allocationOwnerCount').textContent=owners;
@@ -94,7 +94,7 @@ function renderNodes(){
     const owners=inventory?new Set(inventory.containers.map(c=>c.owner).filter(Boolean)).size:0;
     const scanned=inventory?.observed_at?new Date(inventory.observed_at).toLocaleString('zh-CN'):'';
     return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}"><div class="node-card-heading"><span class="node-index">${String(data.nodes.indexOf(n)+1).padStart(2,'0')} / WORKER</span><span class="node-status"><i></i>${!n.online?'离线':!inventory?'详情不可用':'在线'}</span></div><h3>${esc(n.name)}</h3><p class="mono node-address">${esc(n.url)}</p><p class="mono node-address">内网 IP · ${esc(n.internal_ip)}</p><div class="node-metrics"><div><strong>${inventory?inventory.containers.length:'—'}</strong><span>容器记录</span></div><div><strong>${inventory?owners:'—'}</strong><span>有容器的使用者</span></div><svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></div>${renderNodeServices(n)}${inventory?`${renderNodeDisks(inventory)}${renderNodeGPUs(n)}<dl class="node-details"><div><dt>未归属容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div><div><dt>主机</dt><dd>${esc(inventory.host||'尚未获取')}</dd></div><div><dt>扫描任务</dt><dd ${inventory.active?'class="node-scanning"':''}>${inventory.active?'扫描进行中':'当前空闲'}</dd></div></dl><p class="node-observed">${scanned?'最近扫描 · '+esc(scanned):'尚无完成的扫描'}</p>`:`<div class="node-unavailable"><strong>${n.online?'节点在线，详情暂不可用':'暂时无法连接此节点'}</strong><p>${esc(state.reconnectErrors.get(n.id)||n.error)}</p></div>`}<div class="node-actions"><a class="node-open" data-open-node="${n.id}" href="/nodes/${n.id}/" aria-label="进入节点 ${esc(n.name)}">进入节点 <span aria-hidden="true">↗</span></a>${admin()?`<a data-open-node="${n.id}" href="/nodes/${n.id}/#scan-settings">扫盘计划</a><button data-page="update-settings">更新设置</button>`:''}${reconnectButton(n)}${admin()?`<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button><button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button>`:''}</div></article>`;
-  }).join('')||(!data.nodes.length?`<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'连接你的第一个节点':'等待节点接入'}</h3><p>${admin()?'添加主机后，在这里统一查看状态并进入管理。':'管理员添加节点后，这里会显示你的主机。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:'<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
+  }).join('')||(!data.nodes.length?`<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:'<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
   const active=document.activeElement;
@@ -128,8 +128,8 @@ async function reconnectNode(id){
 function nodeKindControls(){
   const registry=$('nodeKind').value==='registry';
   $('nodeInternalIPLabel').hidden=registry;$('nodeInternalIP').required=!registry;
-  $('nodeURL').placeholder=registry?'https://register.example.com':'http://10.0.0.11:8765';
-  $('nodeKindHint').textContent=registry?'公网注册入口：总控主动连接，支持多个入口各自设置令牌。公网地址需使用 HTTPS。':'计算节点：提供容器、存储扫描与进程管理。';
+  $('nodeURL').placeholder=registry?'https://register.example.com':'http://10.0.0.11:8766';
+  $('nodeKindHint').textContent=registry?'总控主动连接公网注册入口。公网地址须用 HTTPS。':'填写总控能访问的计算节点根地址。';
 }
 function clearShareResult(){
   $('registryShareURL').value='';$('registryShareResult').hidden=true;
@@ -202,7 +202,7 @@ function edit(id=null){
   $('nodeForm').reset();$('nodeName').value=n?.name||'';$('nodeURL').value=n?.url||'';$('nodeInternalIP').value=n?.internal_ip||'';
   $('nodeKind').value=n?.kind||'worker';$('nodeKind').disabled=!!id;nodeKindControls();
   $('nodeToken').required=!id;$('nodeDialogTitle').textContent=id?'编辑节点':'添加节点';
-  $('nodeTokenHint').textContent=id?'未输入新令牌时保留原值；更换地址时会核对节点身份。':'输入此节点的连接令牌；令牌只保存在总控服务端。';
+  $('nodeTokenHint').textContent=id?'留空保留原令牌。新地址必须指向同一节点。':'使用节点启动时打印或自行指定的令牌。';
   $('nodeFormError').textContent='';$('nodeDialog').showModal();
 }
 function busy(value){state.busy=value;for(const id of ['nodeSave','nodeCancel','nodeRemoveConfirm','nodeRemoveCancel'])$(id).disabled=value;}

@@ -22,10 +22,9 @@ func rootlessOwnersCLI(ctx context.Context, args []string) error {
   project-alpha containers rootless-owner --data-dir DIR --owner USER [--all | 完整容器 ID ...]
   project-alpha containers rootless-owner --data-dir DIR --clear 完整容器 ID ...
 
-为当前节点的 rootless 容器单独登记归属，多个子容器可关联同一使用者的主容器。
-子容器跟随主容器当前归属；不会占用主容器名额，也不会重写 GPU 历史。
---clear 撤销手动关联，恢复按可信创建来源识别；已删除容器的记录也可清除。
-必须使用已初始化且完成升级的 worker 数据目录；可在 worker 运行时操作。
+使用已初始化并升级的 worker 目录，无需停服。
+多个子容器可关联同一主容器，跟随其当前归属。主容器名额和 GPU 历史不变。
+--clear 撤销关联，恢复按创建来源识别。也可清除已删除容器的记录。
 
 选项：
 `)

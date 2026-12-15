@@ -46,7 +46,9 @@ try:
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         calls = mock_api(page)
-        page.clock.install()
+        # Keep screenshots and keyboard input from advancing the animation clock.
+        page.clock.install(time=1710000000000)
+        page.clock.pause_at(1710000001000)
         page.goto(url)
         page.wait_for_selector('#authSkip', state='visible')
         page.clock.run_for(650)
@@ -67,6 +69,11 @@ try:
         page.clock.run_for(1000)
         page.screenshot(path=str(artifacts / '03-complete-alpha.png'))
         page.clock.run_for(1800)
+        # CSS transitions run on the browser's timeline, independently of requestAnimationFrame.
+        page.locator('#authPanel').evaluate("""panel => Promise.all(
+            panel.getAnimations({subtree: true}).filter(a => a instanceof CSSTransition).map(a => a.finished)
+        )""")
+        assert '个人状态页' in page.locator('#authHint').inner_text()
         assert page.locator('#authCard').is_visible()
         assert not page.locator('#authCard').evaluate('(e) => e.inert')
         emblem = page.locator('.auth-emblem').bounding_box()
@@ -113,6 +120,7 @@ try:
         assert setup.locator('#authPassword').get_attribute('autocomplete') == 'new-password'
         assert setup.locator('#authPassword').evaluate('(e) => e.minLength') == 12
         assert setup.locator('#authPasswordHint').is_visible()
+        assert '首个管理员' in setup.locator('#authHint').inner_text()
         setup.locator('#authUsername').fill('admin')
         setup.locator('#authPassword').fill('short')
         setup.locator('#authSubmit').click()

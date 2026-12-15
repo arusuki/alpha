@@ -78,7 +78,7 @@
   }
   function renderGuide(data){
     const control=data.control,access=data.access;
-    $('controlStatusAddress').textContent=control.status_url?'我的总控入口 · '+control.status_url:'尚未分配 share node，请联系管理员。';
+    $('controlStatusAddress').textContent=control.status_url?'我的总控入口 · '+control.status_url:'尚未分配分享节点，请联系管理员。';
     $('sshAccessState').textContent=access.key_state==='ready'?'当前公钥已同步到跳板。':'跳板公钥尚未就绪，请联系管理员。'+(access.error||'');
     const config=access.share_host?['Host alpha-jump','  HostName '+access.share_host,'  User alpha-jump','  Port '+access.share_ssh_port,'  # 自定义私钥路径时，取消下面两行注释并修改路径','  # IdentityFile ~/.ssh/id_ed25519','  # IdentitiesOnly yes']:[];
     const connections=[];
@@ -90,7 +90,7 @@
     }
     $('sshConfig').textContent=config.join('\n')+'\n';
     $('sshCommands').innerHTML=connections.map(({node,alias})=>`<p>${esc(node.node_name)} · <code>ssh ${esc(alias)}</code>${node.online?'':' <span class="muted">（节点离线，恢复后连接）</span>'}</p>`).join('');
-    $('sshGuideNote').textContent=connections.length?'跳板地址为分配到的 share node，计算节点内网 IP 由管理员维护，容器端口来自你的分配记录。管理员另外分配的容器如未显示端口，请联系管理员获取连接信息。':'尚无容器时，在上方在线节点申请，成功后这里会自动补齐节点 IP、容器端口和连接命令。已有管理员分配的容器但未显示端口时，请联系管理员获取连接信息。';
+    $('sshGuideNote').textContent=connections.length?'配置已填好跳板地址、节点内网 IP 和容器端口。缺少端口时请联系管理员。':'尚无容器时先在上方申请。已分配但缺少端口时请联系管理员。';
   }
   function containerChoices(node){
     const candidates=node.candidates||[];

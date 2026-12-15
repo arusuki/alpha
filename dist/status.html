@@ -17,10 +17,10 @@
 <body>
   <header class="topbar"><span class="brand"><b>α</b> Project Alpha</span><span>总控 / 个人工作空间</span></header>
   <main>
-    <div class="heading"><p class="eyebrow">CONTROL / 日常管理入口</p><h1>你的计算空间</h1><p class="entry-note">注册已经完成。收藏这个总控页面，以后从这里管理工作空间，无需返回注册页。</p><p id="memberIdentity" class="muted"></p></div>
+    <div class="heading"><p class="eyebrow">CONTROL / 日常管理入口</p><h1>你的计算空间</h1><p class="entry-note">收藏此页，用来申请容器和查看 SSH 配置。</p><p id="memberIdentity" class="muted"></p></div>
     <section id="loginPanel" class="login-panel" aria-labelledby="loginTitle">
-      <h2 id="loginTitle">登录我的总控</h2>
-      <p class="muted">保持本机 Tailscale 已连接，输入 Project Alpha 注册时设置的密码（不是 Tailscale 密码）。无需管理员账号。登录会话仅保留在当前标签页，12 小时后需重新登录。</p>
+      <h2 id="loginTitle">登录个人状态页</h2>
+      <p class="muted">连接 Tailscale，输入 Project Alpha 注册时设置的密码。登录只在当前标签页有效，12 小时后过期。</p>
       <form id="loginForm">
         <label for="loginPassword">密码</label>
         <div class="login-row"><input id="loginPassword" type="password" autocomplete="current-password" required maxlength="256" placeholder="注册时设置的密码"><button id="loginSubmit" class="primary">登录</button></div>
@@ -28,15 +28,15 @@
     </section>
     <p id="statusError" class="error" role="alert"></p>
     <section id="statusContent" hidden aria-label="我的节点资源">
-      <div class="workspace-intro"><strong>日常管理，就在这里</strong><p>查看容器、申请容器、获取 SSH 配置、管理公钥和修改密码，都在此总控页面完成。保持 Tailscale 已连接；注册页现在可以关闭。</p><p id="controlStatusAddress" class="muted"></p><p class="muted">收藏此地址：macOS 按 ⌘D，Windows / Linux 按 Ctrl+D。</p><nav class="quick-links" aria-label="使用指引"><a href="#statusNodes">查看我的容器 ↓</a><a href="#memberKeysTitle">管理 SSH 公钥 ↓</a><a href="#accessGuideTitle">配置 SSH 连接 ↓</a><a href="#connectionHelp">连接问题排查 ↓</a></nav></div>
-      <div class="gpu-entry"><div><strong>先看 GPU，再选计算节点</strong><p>查看谁在使用 GPU，以及实时进程、显存和占用曲线。</p></div><button id="toggleGPU" class="primary" type="button" aria-expanded="false" aria-controls="gpuPanel">查看节点 GPU 使用情况 <span aria-hidden="true">→</span></button></div>
+      <div class="workspace-intro"><strong>我的资源</strong><p>保持 Tailscale 连接。现在可以关闭注册页。</p><p id="controlStatusAddress" class="muted"></p><p class="muted">收藏此地址：macOS 按 ⌘D，Windows / Linux 按 Ctrl+D。</p><nav class="quick-links" aria-label="使用指引"><a href="#statusNodes">查看我的容器 ↓</a><a href="#memberKeysTitle">管理 SSH 公钥 ↓</a><a href="#accessGuideTitle">配置 SSH 连接 ↓</a><a href="#connectionHelp">连接问题排查 ↓</a></nav></div>
+      <div class="gpu-entry"><div><strong>GPU 用量</strong><p>查看进程归属、显存和利用率。</p></div><button id="toggleGPU" class="primary" type="button" aria-expanded="false" aria-controls="gpuPanel">查看节点 GPU 使用情况 <span aria-hidden="true">→</span></button></div>
       <section id="gpuPanel" class="member-gpu-panel" hidden aria-labelledby="gpuTitle">
-        <div class="directory-heading"><div><h2 id="gpuTitle" tabindex="-1">节点 GPU 使用情况</h2><p class="muted">选择计算节点，查看所有使用者的 GPU 占用及最近 72 小时历史。</p></div><label class="gpu-node-select">计算节点 <select id="gpuNode"></select></label></div>
+        <div class="directory-heading"><div><h2 id="gpuTitle" tabindex="-1">节点 GPU 使用情况</h2><p class="muted">按节点查看所有使用者近 72 小时的 GPU 用量。</p></div><label class="gpu-node-select">计算节点 <select id="gpuNode"></select></label></div>
         <div id="statusGPUView"></div>
       </section>
       <div class="disk-entry"><div><strong>磁盘空间用量</strong><p>查看节点磁盘容量，展开自己的容器定位空间占用。</p></div><button id="toggleDisk" class="primary" type="button" aria-expanded="false" aria-controls="diskPanel">查看磁盘空间用量 <span aria-hidden="true">→</span></button></div>
       <section id="diskPanel" class="member-disk-panel" hidden aria-labelledby="diskTitle">
-        <div class="directory-heading"><div><h2 id="diskTitle" tabindex="-1">节点磁盘空间用量</h2><p class="muted">磁盘数据来自最近一次完成的扫描；只能展开自己的容器用量。</p></div><label class="disk-node-select">计算节点 <select id="diskNode"></select></label></div>
+        <div class="directory-heading"><div><h2 id="diskTitle" tabindex="-1">节点磁盘空间用量</h2><p class="muted">数据取自最近一次扫描。只能展开自己的容器。</p></div><label class="disk-node-select">计算节点 <select id="diskNode"></select></label></div>
         <div id="statusDiskView"></div>
       </section>
       <div class="summary" aria-label="资源汇总">
@@ -47,10 +47,10 @@
       <div class="directory-heading"><div><h2>我的容器</h2><p id="checkedAt" class="muted"></p></div><div class="actions"><button id="refreshStatus">刷新状态</button><button id="logout">退出登录</button></div></div>
       <p id="statusMessage" class="message" role="status" aria-live="polite"></p>
       <div id="statusNodes" class="nodes"></div>
-      <p class="footnote">每个节点选择新建或领养，再点击「申请容器」。领养保留原数据和密码。节点离线时保留已有分配记录，容器运行状态以最近一次采集为准。</p>
+      <p class="footnote">选择新建或领养，再点击“申请容器”。领养保留原数据和密码。离线节点显示上次采集的状态。</p>
       <section class="guide" aria-labelledby="memberKeysTitle">
         <h2 id="memberKeysTitle">SSH 公钥</h2>
-        <p class="muted">一行一个，最多 64 个；至少保留一个公钥。保存后自动同步到跳板和你的容器，移除的公钥会撤销。私钥留在本机。</p>
+        <p class="muted">每行一把公钥，保留 1 至 64 把。保存后同步到跳板和容器，撤销移除的公钥。切勿粘贴私钥。</p>
         <form id="keysForm" class="keys-form">
           <label for="memberKeys">我的公钥</label>
           <textarea id="memberKeys" required rows="6" maxlength="32768" spellcheck="false" placeholder="ssh-ed25519 AAAA…"></textarea>
@@ -62,7 +62,7 @@
       </section>
       <details class="guide">
         <summary>修改密码</summary>
-        <p class="muted">修改后所有状态页会话退出，新建容器使用新密码；已有容器的密码不变。</p>
+        <p class="muted">修改后所有设备须重新登录。新建容器使用新密码，已有容器密码不变。</p>
         <form id="passwordForm" class="password-form">
           <label>当前密码<input id="currentPassword" type="password" required maxlength="256" autocomplete="current-password"></label>
           <label>新密码<input id="newMemberPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
@@ -74,12 +74,12 @@
       </details>
       <section class="guide" aria-labelledby="accessGuideTitle">
         <p class="eyebrow">GET STARTED / 首次连接教程</p><h2 id="accessGuideTitle">从本机连接到你的容器</h2>
-        <p>总控负责管理资源；实际运行代码时，在自己的电脑通过 SSH 连接容器。完成以下配置后，日常只需保持 Tailscale 连接并运行 SSH 命令。</p>
+        <p>在自己的电脑上连接 Tailscale，再用 SSH 登录容器。</p>
         <div class="connection-path" aria-label="SSH 连接路径"><span>你的电脑<small>Tailscale 已连接</small></span><b aria-hidden="true">→</b><span>分享节点<small>alpha-jump 跳板</small></span><b aria-hidden="true">→</b><span>你的容器<small>root 用户</small></span></div>
         <ol class="usage-steps">
-          <li><strong>确认容器已经分配</strong><p>查看上方「我的容器」。尚无容器时，在在线节点选择「新建一个」或领养已有容器，再点击「申请容器」。申请成功后，下方会自动生成连接配置和命令。</p></li>
+          <li><strong>确认容器已经分配</strong><p>在“我的容器”中申请容器。分配成功后，下方会显示配置和命令。</p></li>
           <li><strong>将配置保存到自己的电脑</strong><p>复制下方 SSH config，追加到 <code>~/.ssh/config</code>，不要覆盖已有的其他主机配置。Windows 对应用户目录下的 <code>.ssh/config</code>（例如 <code>C:\Users\你的用户名\.ssh\config</code>）；没有文件时新建一个，文件名为 <code>config</code>，不带 <code>.txt</code> 后缀。</p><p>默认私钥或 SSH agent 中已有对应密钥时，可直接使用示例。若注册公钥对应的私钥位于其他路径，取消 <code># IdentityFile</code> 的注释并修改路径；按需同时启用 <code>IdentitiesOnly yes</code>。填私钥文件路径，不是 <code>.pub</code> 路径。</p></li>
-          <li><strong>运行下方对应节点的 SSH 命令</strong><p>在本机终端或 PowerShell 执行命令。SSH 会自动经过跳板到达容器，无需单独登录跳板 shell。首次连接时，向管理员核对主机指纹后再确认。</p><p>若容器提示输入 <code>root</code> 密码：新建容器使用创建时的 Project Alpha 密码；领养容器保留原密码。本页修改登录密码不会同步修改已有容器的密码。</p></li>
+          <li><strong>运行下方对应节点的 SSH 命令</strong><p>在本机终端或 PowerShell 运行命令。SSH 会自动经过跳板。首次连接先向管理员核对主机指纹。</p><p>若容器提示输入 <code>root</code> 密码：新建容器使用创建时的 Project Alpha 密码；领养容器保留原密码。本页修改登录密码不会同步修改已有容器的密码。</p></li>
         </ol>
         <p id="sshAccessState" class="muted"></p>
         <div class="guide-heading"><h3>SSH config 示例</h3><button id="copySSHConfig" type="button">复制配置</button></div>
@@ -87,12 +87,12 @@
         <p id="sshCopyStatus" class="message" role="status" aria-live="polite"></p>
         <h3 class="commands-title">配置保存后，运行对应命令</h3><div id="sshCommands" class="ssh-commands"></div>
         <p id="sshGuideNote" class="muted"></p>
-        <p class="muted">配置中的地址和端口来自你的实际分配记录，直接复制本页生成的值即可。不要使用教程截图里的示例地址。</p>
+        <p class="muted">复制本页生成的地址和端口，别用截图里的示例。</p>
         <details class="connection-help" id="connectionHelp"><summary>连接失败时，按这个顺序检查</summary>
-          <dl><div><dt>总控或 SSH 连接超时</dt><dd>检查本机 Tailscale 客户端是否已连接，登录账号是否与接受分享邀请的账号一致。Machines 页面中远程节点的 Connected 仅说明那台节点在线。</dd></div>
+          <dl><div><dt>总控或 SSH 连接超时</dt><dd>检查本机 Tailscale 是否已连接，登录账号须与接受邀请的账号一致。Machines 里的远程节点在线不代表本机已连接。</dd></div>
           <div><dt>Permission denied (publickey)</dt><dd>确认当前电脑的公钥已添加到上方公钥列表，并使用对应的私钥；自定义文件名时填写 IdentityFile。如果失败的是容器认证，请向管理员确认容器内公钥或使用该容器的密码。</dd></div>
           <div><dt>提示输入密码</dt><dd>私钥 passphrase 是你本机密钥的口令；容器 root 密码则遵循上方新建 / 领养的规则。两者都不是 Tailscale 密码。</dd></div>
-          <div><dt>没有连接命令，或节点离线</dt><dd>先完成容器分配并等待节点恢复。已有容器但缺少端口时，请联系管理员补充连接信息，无需返回注册页。</dd></div></dl>
+          <div><dt>没有连接命令，或节点离线</dt><dd>等待节点恢复并完成分配。仍缺少端口时，请联系管理员。</dd></div></dl>
           <a href="https://tailscale.com/download" target="_blank" rel="noopener noreferrer">在新电脑安装 Tailscale ↗</a>
         </details>
       </section>

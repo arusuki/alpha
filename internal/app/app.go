@@ -112,19 +112,19 @@ func Run(ctx context.Context, args []string) error {
 	if directory == "" {
 		directory = "data"
 	}
-	p.StringVar(&directory, "data-dir", directory, "当前服务的数据目录；默认取 PROJECT_ALPHA_DATA_DIR，否则为 data；总控和各节点须使用独立目录")
+	p.StringVar(&directory, "data-dir", directory, "服务独占的数据目录。可用 PROJECT_ALPHA_DATA_DIR 设置默认值")
 	host := p.String("host", "127.0.0.1", "监听地址")
 	port := p.Int("port", 8765, "HTTP 端口")
-	control := p.Bool("control", false, "启动集群总控 Web 服务（默认）；与 --worker、--registry 互斥")
-	worker := p.Bool("worker", false, "启动 API-only 节点；与 --control、--registry 互斥")
-	registryMode := p.Bool("registry", false, "启动公网注册节点；由 control 主动建立长连接；无默认页面")
-	registryTokenFile := p.String("registry-token-file", "", "registry 连接令牌文件（仅用于 --registry）；未指定时读取 PROJECT_ALPHA_REGISTRY_TOKEN，否则自动生成并保存到数据目录；在 control 网页填写相同令牌")
-	regPassFile := p.String("reg-pass-file", "", "registry 的 8 位字母数字入口密码文件；否则读取 REG_PASS")
-	workerTokenFile := p.String("worker-token-file", "", "节点令牌文件（仅用于 --worker）；未指定时读取 PROJECT_ALPHA_WORKER_TOKEN，否则自动生成并保存到数据目录")
+	control := p.Bool("control", false, "启动总控网页和管理服务（默认）")
+	worker := p.Bool("worker", false, "启动计算节点，只提供 API")
+	registryMode := p.Bool("registry", false, "启动公网注册入口，由总控主动连接")
+	registryTokenFile := p.String("registry-token-file", "", "registry 连接令牌文件。未指定时读 PROJECT_ALPHA_REGISTRY_TOKEN，缺省时自动生成并保存")
+	regPassFile := p.String("reg-pass-file", "", "registry 入口密码文件，限 8 位 ASCII 字母或数字。未指定时读 REG_PASS")
+	workerTokenFile := p.String("worker-token-file", "", "worker 连接令牌文件。未指定时读 PROJECT_ALPHA_WORKER_TOKEN，缺省时自动生成并保存")
 	secure := p.Bool("secure-cookie", false, "为 HTTPS 启用 Secure 会话 Cookie")
 	tetragonSocket := p.String("tetragon-socket", process.DefaultSocket, "容器进程监控使用的 Tetragon gRPC Unix socket")
 	var hosts stringFlags
-	p.Var(&hosts, "allowed-host", "额外允许访问的主机名；可重复指定")
+	p.Var(&hosts, "allowed-host", "允许访问的其他主机名，可重复指定")
 	if err := p.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

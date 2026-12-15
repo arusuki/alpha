@@ -129,7 +129,7 @@
     $('summary').textContent = `${done} / ${rows.length} 项已完成`;
     $('progressTitle').textContent = percent === 100 ? '你的工作空间已就绪' : failed ? '部分资源需要处理' : '正在准备你的工作空间';
     $('retry').hidden = !failed;
-    message(failed ? '已完成的资源会保留。可重试未完成项；分享结果未知时需管理员核对。' : percent === 100 ? '注册与资源分配已完成。' : '注册已完成，资源分配进度会自动更新。');
+    message(failed ? '已分配的资源会保留。分享结果未知时请管理员核对，其余失败项可重试。' : percent === 100 ? '注册与资源分配已完成。' : '注册已完成，资源分配进度会自动更新。');
     const problems = rows.filter(row => !['ready','invited','accepted'].includes(row.state) && (row.error || ['failed','unknown'].includes(row.state)))
       .map(row => `${row.name}：${row.error || labels[row.state]}`).join('\n');
     if (problems && problems !== progressError) showError(`${problems}\n\n注册信息和已完成的资源会保留，请处理后重试未完成项。`);
@@ -137,7 +137,7 @@
     let link;
     try { link = new URL(access.invite_url); } catch (_) { /* No link yet. */ }
     $('share').hidden = !(link && link.protocol === 'https:' && link.host === 'login.tailscale.com' && !link.username && !link.password && ['invited','accepted'].includes(access.invite_state));
-    if (!$('share').hidden) { $('shareLink').href = link.href; $('shareState').textContent = access.invite_state === 'accepted' ? '分享邀请已接受。请继续确认本机客户端已连接。' : '分享链接已生成，请打开并接受邀请；已接受时可直接继续下一步。'; }
+    if (!$('share').hidden) { $('shareLink').href = link.href; $('shareState').textContent = access.invite_state === 'accepted' ? '已接受邀请。请检查本机客户端是否已连接。' : '打开链接接受邀请。已接受可跳到下一步。'; }
     let statusURL;
     try { statusURL = new URL(value.control.status_url); } catch (_) { /* Not available. */ }
     const guideReady = access.key_state === 'ready' && ['invited','accepted'].includes(access.invite_state)
@@ -145,10 +145,10 @@
     $('controlGuide').hidden = !guideReady;
     $('proxyFix').hidden = !guideReady;
     $('pageTitle').textContent = '注册已提交，继续连接总控';
-    $('pageIntro').textContent = '资料已登记，无需再次注册。完成 Tailscale 连接并登录总控后，就可以关闭本页；之后统一在总控管理。';
+    $('pageIntro').textContent = '用接受邀请的账号连接本机 Tailscale，再登录总控。';
     $('journeyRegister').removeAttribute('aria-current');
     $('journeyNetwork').setAttribute('aria-current', 'step');
-    $('registrationFooter').textContent = guideReady ? '请先确认能登录总控，再关闭本页。尚未完成的资源分配可在总控查看。' : '资源分配仍在处理中，可刷新恢复进度；已提交的信息无需重复填写。';
+    $('registrationFooter').textContent = guideReady ? '登录总控后可关闭本页，在状态页查看分配进度。' : '资源分配中。刷新可恢复进度，无需重新注册。';
     if (guideReady) {
       $('controlStatusLink').href = statusURL.href;
       $('controlAddress').textContent = statusURL.href;
@@ -163,7 +163,7 @@
     stream = new EventSource(`${base}/api/events`);
     stream.addEventListener('progress', event => { render(JSON.parse(event.data)); });
     stream.addEventListener('problem', event => { showError(JSON.parse(event.data).error); });
-    stream.onerror = () => message('进度连接中断，正在自动重连；已提交的注册会继续处理。');
+    stream.onerror = () => message('正在重连。注册仍在处理中。');
   }
   async function register(body) {
     $('submit').disabled = true; $('resume').hidden = true;

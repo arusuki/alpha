@@ -29,8 +29,8 @@ func ScanCLI(ctx context.Context, args []string) error {
 		fmt.Fprint(p.Output(), `用法：
   project-alpha scan [选项]
 
-独立扫描 Docker 资源和显式指定的宿主路径，导出 JSON 存储快照，无需启动 Web 服务。
---root 和 --exclude 可重复指定；--no-docker 仅扫描宿主路径。
+扫描 Docker 资源和 --root 指定的宿主机目录，导出 JSON 快照。
+只扫描宿主机目录时加 --no-docker。
 
 示例：
   project-alpha scan --output snapshots/latest.json
@@ -44,8 +44,8 @@ func ScanCLI(ctx context.Context, args []string) error {
 	p.StringVar(&output, "output", output, "快照 JSON 输出路径")
 	p.StringVar(&output, "o", output, "--output 的简写")
 	var roots, excludes stringFlags
-	p.Var(&roots, "root", "额外扫描的宿主路径；可重复指定")
-	p.Var(&excludes, "exclude", "排除的路径；可重复指定")
+	p.Var(&roots, "root", "宿主机扫描目录，可重复指定")
+	p.Var(&excludes, "exclude", "排除路径，可重复指定")
 	p.BoolVar(&c.NoDocker, "no-docker", false, "仅扫描宿主路径，不扫描 Docker")
 	p.BoolVar(&c.IncludeDockerRoot, "include-docker-root", false, "扫描整个 Docker 数据目录")
 	p.StringVar(&c.ScanBackend, "scan-backend", "auto", "扫描后端：auto、host、docker（只读辅助容器）")

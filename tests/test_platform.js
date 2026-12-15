@@ -43,8 +43,13 @@ SnapshotLoader.read=async function(path){const data=await api(path.split('?')[0]
 const run=code=>vm.runInContext(code,sandbox);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
+  run('showAuth(false)');
+  assert(element('authHint').textContent.includes('平台账号'));
+  assert(element('authHint').textContent.includes('个人状态页'));
   run('showAuth(true)');assert(element('authTitle').textContent.includes('初始化'));assert(element('console').hidden);
+  assert(element('authHint').textContent.includes('首个管理员'));
   await run('enter({user:{id:"admin-id",username:"admin",role:"admin"},csrf:"test"})');
+  assert(element('firstScanHint').textContent.includes('Docker 自动发现'));
   assert.equal(run('platform.page'),'dashboard');assert.equal(run('platform.loaded'),null);
   assert(!run('calls.some(c=>c.path.endsWith("/view"))'),'login must not download a snapshot');
   run('showPage("overview")');await run('syncState()');if(run('platform.resultLoad'))await run('platform.resultLoad.promise');
