@@ -7,3 +7,10 @@ repos:
         language: system
         types: [go]
         pass_filenames: false
+      - id: architecture
+        name: Architecture check against HEAD
+        entry: make check-staged
+        language: system
+        always_run: true
+        pass_filenames: false
+        verbose: true

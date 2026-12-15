@@ -1,0 +1,95 @@
+"""Verify progress and commit decisions with the real scanner and isolated Git index."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from check import HERE, ZERO_POINT, project_score
+
+
+class ProgressTest(unittest.TestCase):
+    def test_fixed_scale(self):
+        self.assertEqual(project_score(0), 100)
+        self.assertEqual(project_score(1), 99.75)
+        self.assertEqual(project_score(398), 0.5)
+        self.assertEqual(project_score(ZERO_POINT), 0)
+        self.assertEqual(project_score(ZERO_POINT+1), 0)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        # Never inherit the calling hook's index or repository.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        self.env['GIT_CONFIG_GLOBAL'] = os.devnull
+        self.git('init', '-q')
+        self.source = self.root/'internal/storage/scan.go'
+        self.source.parent.mkdir(parents=True)
+        rules = json.loads((HERE/'rules.json').read_text())
+        rules.update(remote_calls={}, max_complexity=1)
+        (self.root/'rules.json').write_text(json.dumps(rules))
+
+    def git(self, *args):
+        subprocess.run(['git', *args], cwd=self.root, env=self.env, check=True, capture_output=True)
+
+    def write(self, body):
+        self.source.write_text('package storage\n'+body+'\n')
+
+    def baseline(self, body):
+        self.write(body)
+        self.git('add', 'internal')
+        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgSign=false', 'commit', '-qm', 'fixture')
+
+    def check(self, code, *args):
+        cmd = [sys.executable, HERE/'check.py', '--binary', Path('bin/archcheck').resolve(),
+               '--rules', 'rules.json', *args]
+        run = subprocess.run(cmd, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, code, run.stdout+run.stderr)
+        out = self.root/'bin/check'
+        report = json.loads((out/'report.json').read_text())
+        for text in [run.stdout, (out/'report.md').read_text(), (out/'index.html').read_text()]:
+            self.assertIn(report['summary'], text)
+        return report
+
+    def test_unchanged_debt_only_passes_incremental_check(self):
+        self.baseline('func old(){ if a {} }')
+        self.write('\nfunc old(){ if b {} }')
+        full = self.check(1, '--base-ref', 'HEAD')
+        self.assertFalse(full['passed'])
+        self.assertNotIn('incremental_passed', full)
+        result = self.check(0, '--changed')
+        self.assertTrue(result['incremental_passed'])
+        self.assertFalse(result['passed'])
+        self.assertEqual(result['changes'], [])
+        self.assertEqual(result['findings'][0]['touched'], 'internal/storage/scan.go:3')
+
+    def test_improving_total_cannot_hide_new_or_worsening_violation(self):
+        self.baseline('func old(){ if a {} }\nfunc other(){ if b {} }')
+        for body in ('func newName(){ if a {} }', 'func old(){ if a && b {} }'):
+            self.write(body)
+            result = self.check(1, '--changed')
+            self.assertGreater(result['score'], result['baseline_score'])
+            self.assertFalse(result['incremental_passed'])
+        self.write('func old(){}')
+        result = self.check(0, '--changed')
+        self.assertTrue(result['passed'])
+        self.assertEqual(result['score'], 100)
+
+    def test_clean_baseline_rejects_staged_error_even_if_fixed_locally(self):
+        self.baseline('func clean(){}')
+        self.write('func clean(){ if a {} }')
+        self.git('add', 'internal')
+        self.write('func clean(){}')
+        self.assertTrue(self.check(0, '--changed')['passed'])
+        result = self.check(1, '--changed', '--staged')
+        self.assertEqual(result['baseline_score'], 100)
+        self.assertFalse(result['passed'])
+        self.assertFalse(result['incremental_passed'])
+        self.git('add', 'internal')
+        self.source.with_name('extra.go').write_text('package storage\nfunc extra(){ if a {} }')
+        self.assertTrue(self.check(0, '--changed', '--staged')['passed'])
+        self.assertFalse(self.check(1, '--changed')['passed'])

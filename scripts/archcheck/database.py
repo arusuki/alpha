@@ -1,0 +1,137 @@
+"""Collect SQL evidence without opening application databases."""
+import hashlib
+import itertools
+import re
+import sqlite3
+from collections import defaultdict
+from contextlib import closing
+
+from sqlitefacts import DML, Schema, statements, tokens, transitions
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def overlap(groups, kind, rules, emit):
+    for a, b in itertools.combinations(groups, 2):
+        x, y = set(a['fields']), set(b['fields'])
+        same = x & y
+        if len(same) < rules['shared_fields'] or len(same)/len(x | y) < rules['field_jaccard']:
+            continue
+        names = sorted([a['name'], b['name']])
+        subject = ' ~ '.join(names)
+        note = f'共有 {len(same)}/{len(x | y)} 个同名同类型字段'
+        if kind == 'TABLE' and a['references'] != b['references']:
+            note += '，外键不同 ' + ' / '.join(
+                ', '.join(f"{r['column']} → {r['table']}.{r['target']}" for r in t['references']) or '无'
+                for t in (a, b))
+        emit(kind, subject, len(same), [a['loc'], b['loc']], note, fields=sorted(same))
+
+
+def analyze(records, files, functions, rules, edge, emit):
+    sources = [(str(p), 1, p.read_text()) for p in files if p.suffix == '.sql']
+    sources.extend((rec['File'], s['Line'], s['Text']) for rec in records
+                   for s in rec['Strings'] or [] if s['Text'].lstrip().lower().startswith('create'))
+    with closing(Schema()) as db:
+        db.install(sources)
+        return scan(db, records, functions, rules, edge, emit)
+
+
+def scan(db, records, functions, rules, edge, emit):
+    tables = db.tables
+    for table in tables:
+        for ref in table['references']:
+            edge('db:'+table['name'], 'db:'+ref['table'], 'fk', table['loc'])
+    overlap(tables, 'TABLE', rules, emit)
+    shapes = []
+    for rec in records:
+        for t in rec['Types'] or []:
+            name = t['Name'] or 'anonymous-' + digest(str(sorted(t['Fields'])))
+            shapes.append(dict(name=f"{rec['File']}/{name}", fields=t['Fields'],
+                               loc=f"{rec['File']}:{t['Line']}"))
+    overlap(shapes, 'FIELDS', rules, emit)
+    pattern = re.compile(rules['state_fields'])
+    mutations, states, duplicates = defaultdict(list), defaultdict(list), defaultdict(list)
+
+    def record_access(owner, accesses, loc, dynamic=False):
+        for (kind, table), columns in sorted(accesses.items()):
+            rel = edge(owner, 'db:'+table, kind, loc)
+            if rel is not None:
+                if columns:
+                    rel['columns'] = sorted(columns)
+                if dynamic:
+                    rel['dynamic'] = True
+
+    def record_states(owner, table, loc, ts, args, updated=()):
+        assigned = set()
+        for key, event in transitions(ts, db.columns[table], pattern, args, db.defaults[table]):
+            assigned.add(key)
+            states[table+'.'+key].append(dict(writer=owner, loc=loc, **event))
+        # Keep an unresolved state write when SQLite found an UPDATE target
+        # but we could not recover its SQL expression (e.g. tuple subquery).
+        for key in sorted(set(updated) - assigned):
+            if pattern.search(key):
+                states[table+'.'+key].append(dict(writer=owner, loc=loc, guard='*',
+                    target='expression', expression='unknown'))
+
+    for trigger, (table, loc, sql) in db.triggers.items():
+        owner = 'trigger:'+trigger
+        edge('db:'+table, owner, 'trigger', loc)
+        record_access(owner, db.effects[trigger], loc)
+        # SQLite reports writes by trigger, but not their assigned values.
+        # The trigger SQL grammar limits each body statement to a single DML.
+        body = re.split(r'\bbegin\b', sql, maxsplit=1, flags=re.I)[-1]
+        for _, stmt in statements(body):
+            ts = list(tokens(stmt))
+            if ts and ts[0] in ('update', 'insert', 'replace'):
+                i = ts.index('into')+1 if 'into' in ts else (3 if ts[1] == 'or' else 1)
+                target = ts[i].strip('"`[]')
+                if ('write', target) in db.effects[trigger]:
+                    record_states(owner, target, loc, ts, [])
+
+    for name, fn in functions.items():
+        for lit in fn['SQL'] or []:
+            if not lit['Text'] and lit.get('Partial'):
+                emit('SQL_UNRESOLVED', name, 1, [f"{fn['file']}:{lit['Line']}"], 'SQL 执行入口缺少可静态追踪的语句来源')
+            for offset, stmt in statements(lit['Text']):
+                ts = list(tokens(stmt))
+                if not ts or ts[0] not in DML:
+                    continue
+                # CLI/help text also contains sentences beginning with "update".
+                if ts[0] == 'update' and 'set' not in ts and not lit.get('Partial'):
+                    continue
+                loc = f"{fn['file']}:{lit['Line']+offset}"
+                sql = ' '.join(ts)
+                try:
+                    accesses = db.compile(stmt)
+                except sqlite3.Error:
+                    accesses = {}
+                    partial = True
+                else:
+                    partial = lit.get('Partial')
+                if partial:
+                    emit('SQL_UNRESOLVED', name+' / '+digest(sql), 1, [loc],
+                         'SQL 展开不完整或预编译失败 ' + sql[:120])
+                record_access(name, accesses, loc, lit.get('Dynamic'))
+                for kind, table in sorted(accesses):
+                    if kind == 'write':
+                        mutations[table].append((name, loc))
+                        record_states(name, table, loc, ts, lit.get('Args') or [], accesses[kind, table])
+                if len(sql) >= rules.get('sql_min_chars', 60) and not partial:
+                    duplicates[sql].append((name, loc))
+    for sql, sites in duplicates.items():
+        if len(set(sites)) > 1:
+            emit('SQL', digest(sql), len(sites), [loc for _, loc in sites],
+                 sql[:120], symbols=sorted(set(n for n, _ in sites)))
+    for table, sites in mutations.items():
+        packages = sorted(set(n.split('.')[0] for n, _ in sites))
+        if len(packages) >= rules['table_packages']:
+            emit('SHARED', 'db:'+table, len(packages), [loc for _, loc in sites],
+                 '写入包 ' + ', '.join(packages), symbols=sorted(set(n for n, _ in sites)))
+    for key, events in states.items():
+        writers = sorted(set(e['writer'] for e in events))
+        if len(writers) >= rules['state_writers']:
+            emit('STATE', key, len(writers), [e['loc'] for e in events],
+                 f'{len(writers)} 个写入函数，{len(events)} 处赋值', symbols=writers)
+    return tables, states

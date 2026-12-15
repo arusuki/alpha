@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Alpha · 代码关系与检查</title>
+<style>
+*{box-sizing:border-box}
+:root{font:14px/1.55 system-ui,sans-serif;color:#162e35;background:#f6f8fa;--line:#dfe6ea;--ink:#0b675c}
+body,h1,h2,h3,p{margin:0}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid var(--line);border-radius:7px;padding:8px 11px}
+button,select{cursor:pointer}
+button:hover,button.active{color:var(--ink);background:#e3f4ef;border-color:#89c5b7}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 22px;padding:16px 24px;background:#11363b;color:white}
+h1{font-size:18px;letter-spacing:.4px}
+header span{color:#c4e2df}
+#verdict{background:#fcf0d9;color:#773c03;border-radius:5px;padding:3px 8px}
+.bad{color:#a33717}.good{color:#087062}
+.metric{margin-top:8px;color:#526876}
+details summary{cursor:pointer}
+#state{overflow-wrap:anywhere}
+.side{max-height:480px;overflow:auto}
+main{display:grid;grid-template-columns:330px minmax(0,1fr);height:calc(100vh - 60px)}
+aside{border-right:1px solid var(--line);background:white;display:flex;flex-direction:column;padding:16px;gap:10px;min-height:0}
+#list,article{overflow:auto;scrollbar-width:thin}
+#list button{display:block;text-align:left;width:100%;margin-bottom:5px;overflow-wrap:anywhere}
+article{padding:24px min(3vw,48px) 80px}
+h2{font-size:21px;overflow-wrap:anywhere;margin:5px 0 8px}
+h3{font-size:15px;margin:22px 0 9px}
+small{display:block;color:#60747e;font-size:12px}
+strong{color:var(--ink);font-size:13px}
+code,.node{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+.node{text-align:left;max-width:100%}
+.node:hover{text-decoration:underline}
+.flow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.flow .node:last-child{background:#fff4df;color:#784707;border-color:#eed3a3}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.84fr) minmax(0,1fr);align-items:center;gap:16px}
+.side{display:grid;gap:6px;min-width:0}
+.side .node{width:100%}
+.center{padding:12px;background:#0b675c;color:white;text-align:center;border-radius:8px}
+.center small{color:#daf2ed}
+.panel{background:white;padding:16px;border:1px solid var(--line);border-radius:9px;margin:12px 0;overflow-wrap:anywhere}
+#search,select{width:100%;min-width:0}
+#detail:empty{display:none}
+#back{margin-left:auto;font-size:12px;background:transparent;color:white;border-color:#72999c;padding:4px 10px}
+@media(max-width:800px){header{flex-wrap:wrap;gap:5px}main{display:block;height:auto}aside{height:310px}article{padding:14px}.grid{display:block}.center{margin:10px 0}}
+</style>
+<header><h1>Alpha / 代码关系与检查</h1><strong id="verdict"></strong><span id="stats"></span><button id="back">返回上一节点</button></header>
+<main>
+<aside>
+<select id="rule" aria-label="检查规则"></select>
+<input id="search" placeholder="搜索函数、表名、路由或文件" aria-label="搜索">
+<small id="count"></small><div id="list"></div>
+</aside>
+<article>
+<div id="detail"></div>
+<h3>关系图</h3>
+<small>点击节点展开上下游。箭头表示源码中的引用方向，路径只说明静态可达。</small>
+<div class="panel grid" id="graph"></div>
+<div id="state"></div>
+</article>
+</main>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+const $ = id => document.getElementById(id);
+const data = JSON.parse($('report').textContent);
+const labels = Object.fromEntries(data.labels);
+const nodes = new Set([...Object.keys(data.functions),...Object.keys(data.budgets)]);
+const verdict={resolved:'唯一目标',ambiguous:'多目标违规',unknown:'目标不完整',checked:'已证明',
+  unproven:'证明失败',invalid:'违反契约',undeclared:'未声明'};
+function locationOf(name) {
+  return data.functions[name]?.location || data.budgets[name]?.location || '';
+}
+const historyNodes = [];
+const functionsByFile = new Map();
+for (const [id,fn] of Object.entries({...data.functions,...data.budgets})) {
+  const [file,line]=fn.location.split(':');
+  if(!functionsByFile.has(file))functionsByFile.set(file,[]);
+  functionsByFile.get(file).push({id,line:+line,end:fn.end});
+}
+const kinds = {callback:'回调',candidate:'可能调用',register:'绑定',trigger:'触发器',transition:'状态转换',spawn:'启动', state:'状态写入', fk:'外键', bind:'注册', call:'调用', import:'导入', route:'引用路由', write:'写入', read:'读取',
+               http:'请求', lock:'持锁', method:'方法', reset:'重置', open:'打开', close:'关闭', leave:'离开'};
+for (const e of data.edges) {nodes.add(e.from); nodes.add(e.to)}
+function add(root, tag, text, cls='') {
+  const child = document.createElement(tag);
+  child.className = cls;
+  child.textContent = text;
+  root.append(child);
+  return child;
+}
+function button(root,name,caption) {
+  const b = add(root,'button',name,'node');
+  if (caption) add(b,'small',caption);
+  b.onclick = () => navigate(name);
+}
+function flow(row,path) {
+  button(row,path[0].from);
+  for (const e of path) {
+    add(row,'small',(kinds[e.kind]||e.kind)+' →');
+    button(row,e.to,e.loc);
+  }
+}
+function choose(x) {
+  let name=x.node || x.paths?.[0]?.[0].from || x.subject;
+  if(x.rule==='ENTRY') name=x.paths[0].at(-1).from;
+  if(x.rule.startsWith('STATE')) name='db:'+x.subject.split('.')[0];
+  if(x.rule.startsWith('CALLBACK')) name=data.callbacks.find(c=>c.slot===x.subject)?.caller || name;
+  navigate(name,x);
+}
+function navigate(name,item) {
+  if (Object.hasOwn(data.states,name)) name='db:'+name.split('.')[0];
+  historyNodes.push([name,item]);
+  show(name,item);
+}
+function show(name,x) {
+  $('back').disabled = historyNodes.length<2;
+  for(const b of $('list').children) b.classList.toggle('active',b.item===x && !!x);
+  const detail=$('detail');
+  detail.replaceChildren();
+  add(detail,'strong',x ? x.rule+'  /  '+(labels[x.rule]||'回调绑定') : '节点详情');
+  add(detail,'h2',x?.subject||name);
+  if (x) {
+    add(detail,'p',x.detail);
+    for (const path of x.paths||[]) flow(add(detail,'div','','flow'),path);
+    if (x.fields) add(detail,'code',x.fields.join('  ·  '));
+    const panel = add(detail,'details','','panel');
+    add(panel,'summary','源码位置 · '+x.locations.length);
+    for (const loc of x.locations) add(panel,'div',loc,'node');
+  }
+  const budget=data.budgets[name];
+  if(budget) add(detail,'p','圈复杂度 '+budget.complexity+' / '+data.rules.max_complexity+
+    '　嵌套深度 '+budget.depth+' / '+data.rules.max_depth+'　'+budget.location,'metric');
+  if(name.startsWith('pkg:')) {
+    const pkg=data.packages[name.slice(4)];
+    if(pkg) {
+      add(detail,'p',pkg.role+'　直接依赖 '+pkg.imports.length+'　被依赖 '+pkg.dependents.length,'metric');
+      const panel=add(detail,'details','','panel');
+      add(panel,'summary','跨包引用符号');
+      for(const [target,uses] of Object.entries(pkg.uses)) {
+        button(panel,'pkg:'+target,Object.keys(uses).join(' · '));
+      }
+    }
+  }
+  const sites=data.callbacks.filter(c=>x?.rule.startsWith('CALLBACK') ? c.slot===x.subject : c.caller===name);
+  if(sites.length){
+    const panel=add(detail,'details','','panel');
+    panel.open=!!x?.rule.startsWith('CALLBACK');
+    add(panel,'summary','回调绑定 · '+sites.length);
+    for(const c of sites){
+      add(panel,'p',verdict[c.status]+'　'+c.slot+' · '+c.loc,c.status==='resolved'?'good':'bad');
+      for(const gap of c.gaps) add(panel,'small',gap);
+      for(const t of c.targets) button(panel,t,c.bindings[t].join(' · '));
+    }
+  }
+  const graph=$('graph');
+  graph.replaceChildren();
+  const incoming=data.edges.filter(e=>e.to===name);
+  const outgoing=data.edges.filter(e=>e.from===name);
+  if (!incoming.length && !outgoing.length && x) {
+    if (x.rule==='LONG_JS') {
+      for (const loc of x.locations) {
+        const f=loc.split(':')[0];
+        const hooks=[...nodes].filter(n=>n.startsWith(f+'/'));
+        for (const hook of hooks) outgoing.push({to:hook,kind:'同文件',loc:f});
+      }
+    }
+    for (const loc of x.locations) {
+      const [file,line] = loc.split(':');
+      const owner=(functionsByFile.get(file)||[]).filter(f=>
+        f.id!==name && f.line<=parseInt(line) && f.end>=parseInt(line)).sort((a,b)=>(a.end-a.line)-(b.end-b.line))[0];
+      if (owner) outgoing.push({to:owner.id,kind:'所在函数',loc});
+    }
+    if (x.rule==='TABLE') for (const t of name.split(' ~ ')) outgoing.push({to:'db:'+t,kind:'表定义',loc:''});
+  }
+  function side(edges,key,title) {
+    const col=add(graph,'div','','side');
+    const groups=new Map();
+    for (const e of edges) {
+      const label=(kinds[e.kind]||e.kind)+' '+e.loc+
+        (e.columns?.length?' · '+e.columns.join(', '):'')+(e.dynamic?' · 动态展开':'');
+      if (!groups.has(e[key])) groups.set(e[key],new Set());
+      groups.get(e[key]).add(label);
+    }
+    add(col,'small',title+' · '+groups.size);
+    for (const [id,refs] of groups) button(col,id,[...refs].join(' · '));
+  }
+  side(incoming,'from','上游 →');
+  const mid=add(graph,'div',name,'center node');
+  add(mid,'small',locationOf(name));
+  side(outgoing,'to','→ 下游');
+  const state=$('state');
+  state.replaceChildren();
+  if (name.startsWith('db:')) {
+    for (const t of data.tables.filter(t=>'db:'+t.name===name))
+      add(state,'p',t.loc+' · '+t.fields.concat(t.references.map(r=>r.column+' → '+r.table+'.'+r.target)).join(' / '),'panel node');
+    for (const [key,events] of Object.entries(data.states)) {
+      if (!key.startsWith(name.slice(3)+'.')) continue;
+      add(state,'h3',key+' · 写入证据');
+      const spec=data.rules.state_contracts[key];
+      if(spec) {
+        const panel=add(state,'details','','panel');
+        add(panel,'summary','允许的转换 · 初始状态 '+JSON.stringify(spec.initial));
+        for(const [old,values] of Object.entries(spec.transitions)) {
+          const row=add(panel,'div','','flow');
+          button(row,'state:'+key+'='+old);
+          add(row,'code','→ '+JSON.stringify(values));
+        }
+      }
+      add(state,'small','* 表示无前态限制，? 表示绑定参数。无法证明的写入直接失败。');
+      for (const e of events) {
+        const row=add(state,'div','','flow');
+        button(row,e.writer,e.loc);
+        add(row,'code',e.guard+' → '+(e.targets?.length?JSON.stringify(e.targets):e.expression));
+        add(row,'strong',verdict[e.check],e.check==='checked'?'good':'bad');
+      }
+    }
+  }
+  document.querySelector('article').scrollTop=0;
+}
+$('back').onclick=()=>{if(historyNodes.length>1){historyNodes.pop();show(...historyNodes.at(-1))}};
+function filter() {
+  const list=$('list'), q=$('search').value.toLowerCase(), mode=$('rule').value;
+  list.replaceChildren();
+  let n=0;
+  if (mode==='graph') {
+    for (const id of [...nodes].sort()) {
+      if (!(id+' '+(locationOf(id))).toLowerCase().includes(q)) continue;
+      n++;
+      if(n<=150) button(list,id,locationOf(id));
+    }
+  } else if(mode==='bindings'){
+    for(const c of data.callbacks) {
+      if(!JSON.stringify(c).toLowerCase().includes(q))continue;
+      const b=add(list,'button','');
+      add(b,'strong',verdict[c.status],c.status==='resolved'?'good':'bad');
+      add(b,'div',c.slot,'node');
+      add(b,'small',c.loc);
+      b.onclick=()=>navigate(c.caller,{rule:'CALLBACK',subject:c.slot,detail:c.caller,locations:[c.loc]});
+      n++;
+    }
+  } else {
+    for (const key of Object.keys(labels)) {
+      if (mode && mode!==key) continue;
+      for (const x of data.findings) {
+        if (x.rule!==key || !JSON.stringify(x).toLowerCase().includes(q)) continue;
+        const b=add(list,'button','');
+        add(b,'strong',key+' · '+x.score);
+        add(b,'div',x.subject,'node');
+        add(b,'small',x.touched?'本次涉及 · '+x.touched:x.locations[0]);
+        b.item=x;
+        b.onclick=()=>choose(x);
+        n++;
+      }
+    }
+  }
+  $('count').textContent=n+' 项'+(mode==='graph' && n>150?'，显示前 150 项，请缩小搜索范围':'');
+}
+$('stats').textContent=Object.keys(data.functions).length+' 个函数及回调 · '+data.tables.length+' 张表 · '+data.edges.length+' 条关系';
+$('verdict').textContent=data.summary;
+$('rule').add(new Option('全部违规 · '+data.findings.length,''));
+$('rule').add(new Option('浏览全部关系节点','graph'));
+$('rule').add(new Option('全部回调绑定 · '+data.callbacks.length,'bindings'));
+for(const [k,v] of Object.entries(labels))
+  $('rule').add(new Option(v+' · '+data.findings.filter(x=>x.rule===k).length,k));
+$('search').oninput=filter;
+$('rule').onchange=()=>{
+  $('search').value='';
+  filter();
+  if($('list').firstChild) $('list').firstChild.click();
+  else show('当前规则无违规');
+};
+filter();
+if ($('list').firstChild) $('list').firstChild.click(); else show('检查通过');
+</script>
+</html>

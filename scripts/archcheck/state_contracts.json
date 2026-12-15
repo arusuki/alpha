@@ -1,0 +1,216 @@
+{
+  "jobs.status": {
+    "initial": ["queued"],
+    "transitions": {
+      "queued": ["running", "cancelling", "failed", "interrupted"],
+      "running": ["completed", "cancelling", "failed", "interrupted"],
+      "cancelling": ["cancelled", "interrupted"],
+      "completed": ["queued"],
+      "failed": ["queued"],
+      "cancelled": ["queued"],
+      "interrupted": ["queued"]
+    },
+    "writers": {
+      "storage.Manager.startPlanLocked": ["queued"],
+      "storage.Manager.startPlanLocked#fail": ["failed"],
+      "storage.Manager.cancelLocked": ["cancelling"],
+      "storage.RunWorker": ["running", "failed"],
+      "storage.Manager.finishLocked": ["cancelled", "failed"],
+      "storage.directoryPublisher.publish": ["completed"],
+      "storage.NewManager": ["interrupted"]
+    },
+    "required": [
+      ["storage.Manager.startPlanLocked", "queued", ["INSERT"]],
+      ["storage.Manager.cancelLocked", "cancelling", ["queued", "running"]],
+      ["storage.RunWorker", "running", ["queued"]],
+      ["storage.RunWorker", "failed", ["running"]],
+      ["storage.NewManager", "interrupted", ["queued", "running", "cancelling"]]
+    ]
+  },
+  "jobs.analysis_status": {
+    "initial": [""],
+    "transitions": {
+      "": ["pending"],
+      "pending": ["failed", "completed"],
+      "completed": [],
+      "failed": []
+    },
+    "writers": {
+      "storage.Manager.startPlanLocked": ["", "pending"],
+      "storage.Handler.scheduledAnalysis": ["completed", "failed"]
+    }
+  },
+  "agent_sessions.status": {
+    "initial": ["queued"],
+    "transitions": {
+      "queued": ["running", "scanning", "cancelling", "cancelled", "failed", "interrupted"],
+      "running": ["running", "scanning", "cancelling", "cancelled", "failed", "completed", "interrupted"],
+      "scanning": ["running", "cancelling", "cancelled", "failed", "interrupted"],
+      "cancelling": ["cancelling", "cancelled", "interrupted"],
+      "completed": ["queued", "running"],
+      "cancelled": ["queued", "running"],
+      "failed": ["queued", "running"],
+      "interrupted": ["queued", "running"]
+    },
+    "writers": {
+      "agent.Manager.start": ["queued"],
+      "agent.Manager.run": ["running"],
+      "agent.Manager.retryGroups": ["running"],
+      "agent.Manager.stop": ["cancelling"],
+      "agent.Manager.scan": ["running", "scanning"],
+      "agent.Manager.flushCompletionLocked": ["cancelled", "failed", "completed"],
+      "agent.Recover": ["interrupted"]
+    },
+    "preserve": {
+      "agent.Manager.run": ["cancelling"],
+      "agent.Manager.scan": ["cancelling"]
+    },
+    "required": [
+      ["agent.Manager.start", "queued", ["INSERT"]],
+      ["agent.Manager.run", "running", ["queued"]],
+      ["agent.Recover", "interrupted", ["queued", "running", "cancelling", "scanning"]]
+    ]
+  },
+  "agent_cleanups.status": {
+    "initial": ["ready"],
+    "transitions": {
+      "ready": ["running"],
+      "running": ["cancelling", "cancelled", "failed", "completed", "interrupted"],
+      "cancelling": ["cancelling", "cancelled", "interrupted"],
+      "cancelled": ["running"],
+      "completed": ["running"],
+      "failed": ["running"],
+      "interrupted": ["running"]
+    },
+    "writers": {
+      "agent.Manager.prepareCleanup": ["ready"],
+      "agent.Manager.deleteCleanup": ["running"],
+      "agent.Manager.stopCleanup": ["cancelling"],
+      "agent.Manager.flushCompletionLocked": ["cancelled", "failed", "completed"],
+      "agent.Recover": ["interrupted"]
+    },
+    "required": [
+      ["agent.Manager.prepareCleanup", "ready", ["INSERT"]],
+      ["agent.Recover", "interrupted", ["running", "cancelling"]]
+    ]
+  },
+  "agent_cleanup_entries.status": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["deleting"],
+      "deleting": ["deleted", "failed", "uncertain"],
+      "deleted": [],
+      "failed": ["deleting"],
+      "uncertain": []
+    },
+    "writers": {
+      "agent.Manager.prepareCleanup": ["pending"],
+      "agent.Manager.deleteCleanup": ["deleting"],
+      "agent.Manager.deleteCleanup#agent.Manager.launchLocked.arg2": ["failed", "uncertain"],
+      "agent.Manager.deleteCleanup#agent.Manager.launchLocked.arg2#deletePaths.arg5": ["failed", "deleted"],
+      "agent.Recover": ["uncertain"]
+    },
+    "required": [
+      ["agent.Recover", "uncertain", ["deleting"]]
+    ]
+  },
+  "member_node_resources.state": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["pending", "running", "failed", "deleting"],
+      "running": ["running", "pending", "failed", "ready", "deleting"],
+      "failed": ["pending", "deleting"],
+      "ready": ["deleting"],
+      "deleting": ["deleting", "failed", "deleted"],
+      "deleted": []
+    },
+    "writers": {
+      "cluster.Control.initProvision#h.Members.Reserve": ["pending"],
+      "cluster.Control.initProvision": ["pending"],
+      "cluster.Control.applyMemberNode": ["running", "failed", "ready", "pending", "deleting", "deleted"],
+      "cluster.Control.dispatchMemberResource": ["pending"]
+    },
+    "required": [
+      ["cluster.Control.initProvision#h.Members.Reserve", "pending", ["INSERT"]],
+      ["cluster.Control.initProvision", "pending", ["running"]],
+      ["cluster.Control.dispatchMemberResource", "pending", ["failed"]]
+    ]
+  },
+  "member_access.invite_state": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["creating", "deleted"],
+      "creating": ["unknown", "invited", "accepted", "pending"],
+      "unknown": ["invited", "accepted", "pending"],
+      "invited": ["invited", "accepted", "deleted"],
+      "accepted": ["accepted", "deleted"],
+      "deleted": []
+    },
+    "writers": {
+      "bastion.Handler.Reserve": ["pending"],
+      "bastion.Handler.Apply": ["creating", "pending", "unknown", "invited", "deleted"],
+      "bastion.Handler.Refresh": ["pending", "invited", "accepted"],
+      "cluster.Control.initProvision": ["unknown"]
+    },
+    "required": [
+      ["cluster.Control.initProvision", "unknown", ["creating"]]
+    ]
+  },
+  "member_access.key_state": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["pending", "ready", "deleted"],
+      "ready": ["pending", "ready", "deleted"],
+      "deleted": []
+    },
+    "writers": {
+      "bastion.Handler.Reserve": ["pending"],
+      "bastion.Handler.ChangeMemberKeys": ["pending"],
+      "bastion.Handler.SyncKeys": ["ready"],
+      "bastion.Handler.Apply": ["ready", "deleted"]
+    }
+  },
+  "member_cli_sync.state": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["pending", "ready", "failed"],
+      "ready": ["pending"],
+      "failed": ["pending"]
+    },
+    "writers": {
+      "cluster.queueChatCLI": ["pending"],
+      "cluster.Control.syncMemberCLI": ["ready", "failed"]
+    }
+  },
+  "member_key_sync.state": {
+    "initial": ["pending"],
+    "transitions": {
+      "pending": ["pending", "ready", "failed"],
+      "ready": ["pending"],
+      "failed": ["pending", "failed", "ready"]
+    },
+    "writers": {
+      "cluster.Control.changeMemberKeys#bastion.Handler.ChangeMemberKeys.arg2": ["pending"],
+      "cluster.Control.syncMemberKeys": ["ready", "failed"]
+    }
+  },
+  "member_work.pending": {
+    "initial": ["1"],
+    "transitions": {"0": ["1"], "1": ["1", "0"]},
+    "writers": {
+      "cluster.Control.initProvision#h.Members.Reserve": ["1"],
+      "cluster.Control.initProvision": ["1"],
+      "cluster.Control.changeMemberKeys#bastion.Handler.ChangeMemberKeys.arg2": ["1"],
+      "cluster.Control.dispatchMemberResource": ["1", "0"],
+      "cluster.Control.provisionLoop": ["0"]
+    }
+  },
+  "members.status": {
+    "initial": ["active"],
+    "transitions": {"active": ["deleting"], "deleting": ["deleting"]},
+    "writers": {
+      "members.Store.registerWithToken": ["active"],
+      "cluster.Control.dispatchMemberResource": ["deleting"]
+    }
+  }
+}

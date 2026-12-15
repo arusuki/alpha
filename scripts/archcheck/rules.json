@@ -1,0 +1,27 @@
+{
+  "remote_calls": {
+    "cluster.Control.call": [2, 3],
+    "cluster.Control.request": [2, 3],
+    "cluster.Control.proxy": null
+  },
+  "read_names": "^(get|list|load|probe|read|lookup|fetch|overview|query)([A-Z]|$)",
+  "state_fields": "(^|_)(status|state|phase|pending)$",
+  "sql_min_chars": 60,
+  "hub_methods": 25,
+  "hub_files": 5,
+  "max_complexity": 25,
+  "max_depth": 4,
+  "fanout": 18,
+  "state_writers": 3,
+  "table_packages": 2,
+  "route_mentions": 3,
+  "duplicate_tokens": 60,
+  "duplicate_lines": 5,
+  "clone_similarity": 0.82,
+  "clone_nodes": 75,
+  "shared_fields": 4,
+  "field_jaccard": 0.7,
+  "assertions": 3,
+  "long_js_line": 500,
+  "ui_calls": 5
+}

@@ -1,0 +1,81 @@
+// Only compiled through the check-state test overlay.
+package platform
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/mattn/go-sqlite3"
+)
+
+// Do not include SQL arguments, user data, or raw queries in the evidence.
+func observeChange(field, before, after string) int {
+	var pcs [80]uintptr
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	for {
+		f, more := frames.Next()
+		if strings.HasPrefix(f.Function, "project-alpha/internal/") && !strings.HasPrefix(f.Function, "project-alpha/internal/platform.") {
+			if strings.HasSuffix(f.File, "_test.go") {
+				return 0
+			}
+			path := filepath.Base(filepath.Dir(f.File)) + "/" + filepath.Base(f.File)
+			b, err := json.Marshal([]string{field, before, after, fmt.Sprintf("internal/%s:%d", path, f.Line)})
+			if err != nil {
+				panic(err)
+			}
+			out, err := os.OpenFile(os.Getenv("ALPHA_STATE_TRACE"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				panic(err)
+			}
+			if _, err = out.Write(append(b, '\n')); err != nil {
+				panic(err)
+			}
+			if err = out.Close(); err != nil {
+				panic(err)
+			}
+			return 1
+		}
+		if !more {
+			return 0
+		}
+	}
+}
+
+func observeStates(db *sql.DB) error {
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err = conn.Raw(func(c any) error {
+		return c.(*sqlite3.SQLiteConn).RegisterFunc("alpha_observe", observeChange, false)
+	}); err != nil {
+		return err
+	}
+	for _, field := range strings.Split(os.Getenv("ALPHA_STATE_FIELDS"), ",") {
+		table, col, _ := strings.Cut(field, ".")
+		var present bool
+		if err = conn.QueryRowContext(context.Background(), "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name=?)", table, col).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		query := fmt.Sprintf(`
+CREATE TEMP TRIGGER observe_insert_%[1]s_%[2]s AFTER INSERT ON main."%[1]s"
+BEGIN SELECT alpha_observe('%[1]s.%[2]s','INSERT',CAST(NEW."%[2]s" AS TEXT)); END;
+CREATE TEMP TRIGGER observe_set_%[1]s_%[2]s AFTER UPDATE OF "%[2]s" ON main."%[1]s"
+WHEN OLD."%[2]s" IS NOT NEW."%[2]s"
+BEGIN SELECT alpha_observe('%[1]s.%[2]s',CAST(OLD."%[2]s" AS TEXT),CAST(NEW."%[2]s" AS TEXT)); END;`, table, col)
+		if _, err = conn.ExecContext(context.Background(), query); err != nil {
+			return err
+		}
+	}
+	return nil
+}

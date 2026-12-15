@@ -26,3 +26,28 @@ fmt-check: tools
 lint: fmt-check
 	"$(GOLANGCI_LINT)" config verify
 	"$(GOLANGCI_LINT)" run ./...
+
+# Full check stays strict. Incremental checks reject new and worsening violations.
+.PHONY: check check-changed check-staged check-test
+
+bin/archcheck: $(wildcard scripts/archcheck/*.go) go.mod
+	mkdir -p bin
+	go build -o "$@" ./scripts/archcheck
+
+bin/arch-tools/.ready: scripts/archcheck/tools.json scripts/archcheck/install.py
+	python3 scripts/archcheck/install.py
+	touch "$@"
+
+check check-changed: bin/archcheck bin/arch-tools/.ready
+	python3 scripts/archcheck/check.py $(if $(filter check-changed,$@),--changed) $(if $(BASELINE),--baseline "$(BASELINE)") $(if $(BASE_REF),--base-ref "$(BASE_REF)") $(if $(CHECK_OUT),--out "$(CHECK_OUT)")
+
+check-staged: bin/archcheck bin/arch-tools/.ready
+	python3 scripts/archcheck/check.py --staged --changed --out bin/check-staged
+
+check-test: bin/archcheck bin/arch-tools/.ready
+	python3 -m unittest discover -s scripts/archcheck -p 'test_*.py'
+
+# Observe actual database transitions only in the Linux test binaries.
+.PHONY: check-state
+check-state:
+	python3 scripts/archcheck/observe.py
