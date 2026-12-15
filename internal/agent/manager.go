@@ -352,7 +352,8 @@ func (a *Manager) run(ctx context.Context, id, userID, actor string, c Config, s
 	if err = a.message(id, "status", fmt.Sprintf("扫描记录 %s（版本 %v）已就绪，正在分析；已有目录明细优先复用。", snapshotID, overview["revision"]), ""); err != nil {
 		return err
 	}
-	if _, err = a.db.SQL.Exec("UPDATE agent_sessions SET status='running',updated_at=? WHERE id=?", platform.Now(), id); err != nil {
+	// stop can commit cancelling while the overview request is in flight.
+	if _, err = a.db.SQL.Exec("UPDATE agent_sessions SET status='running',updated_at=? WHERE id=? AND status IN ('queued','running')", platform.Now(), id); err != nil {
 		return err
 	}
 	if source != nil {

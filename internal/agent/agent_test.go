@@ -180,6 +180,11 @@ func TestAgentInterfacesScanToolLoopAndFollowup(t *testing.T) {
 			if !reflect.DeepEqual(normalized, fresh) {
 				t.Fatal("tool and web returned different records")
 			}
+			// A real tool call runs within an active turn. The preceding HTTP
+			// turn has already completed, so set up that precondition explicitly.
+			if _, err = p.db.SQL.Exec("UPDATE agent_sessions SET status='running' WHERE id=?", id); err != nil {
+				t.Fatal(err)
+			}
 			if _, err = tool.call(context.Background(), "scan_directory", httpapi.JSONText(object{"path": dir, "depth": 1})); err != nil {
 				t.Fatalf("tool did not resolve latest revision: %v", err)
 			}
