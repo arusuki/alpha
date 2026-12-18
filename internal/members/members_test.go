@@ -245,6 +245,33 @@ func TestInvitationCodeIntegrityAndIndependentCreation(t *testing.T) {
 	}
 }
 
+func TestCreateInvitationForRegistry(t *testing.T) {
+	s := testStore(t)
+	first, err := s.CreateInvitation("同名", 2, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{"label": {"同名"}, "quota": {"3"}, "node_permissions": {`{"all_nodes":false,"node_ids":[]}`}}
+	r := httptest.NewRequest("POST", invitationPage+"/create?view=select", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	if _, _, err := NewHandler(s.Database).invitationView(w, r, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	body := w.Body.String()
+	selected := regexp.MustCompile(`<option value="([a-f0-9]{32})" selected>`).FindAllStringSubmatch(body, -1)
+	if len(selected) != 1 || selected[0][1] == first.ID || !strings.Contains(body, first.ID) {
+		t.Fatal("expected only the newly issued invitation to be selected")
+	}
+	code, err := s.InvitationCode(selected[0][1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, code) || strings.Contains(body, first.Code) || strings.Contains(body, "data-issued-invitation") {
+		t.Fatal("registry selector leaked a code")
+	}
+}
+
 func TestInvitationLabelUpdates(t *testing.T) {
 	s := testStore(t)
 	for _, status := range []string{"active", "exhausted", "revoked"} {

@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 
 	"project-alpha/internal/httpapi"
@@ -27,59 +28,30 @@ var (
 )
 
 func (h *Handler) invitationView(w http.ResponseWriter, r *http.Request, actor string) (int, any, error) {
-	code := ""
+	var issued Invitation
+	options := r.URL.Path == invitationPage+"/select"
 	switch {
-	case r.Method == "GET" && r.URL.Path == invitationPage:
-	case r.Method == "GET" && r.URL.Path == invitationPage+"/select":
-	case r.Method == "POST" && (r.URL.Path == invitationPage+"/create" || r.URL.Path == invitationPage+"/update" || r.URL.Path == invitationPage+"/revoke" || r.URL.Path == invitationPage+"/delete"):
-		typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || typ != "application/x-www-form-urlencoded" {
-			return 0, nil, httpapi.NewError(415, "请通过管理员页面提交邀请码表单")
+	case r.Method == "GET" && (r.URL.Path == invitationPage || options):
+	case r.Method == "POST" && r.URL.Path == invitationPage+"/create":
+		if err := parseInvitationForm(w, r, "label", "quota", "node_permissions"); err != nil {
+			return 0, nil, err
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16384)
-		if err = r.ParseForm(); err != nil {
-			return 0, nil, httpapi.NewError(400, "邀请码表单无效或过大")
+		quota, err := strconv.Atoi(r.PostForm.Get("quota"))
+		if err != nil {
+			return 0, nil, httpapi.NewError(400, "可注册人数必须是整数")
 		}
-		create := r.URL.Path == invitationPage+"/create"
-		update := r.URL.Path == invitationPage+"/update"
-		for key, values := range r.PostForm {
-			if len(values) != 1 || (create && key != "label" && key != "quota" && key != "node_permissions") || (update && key != "id" && key != "label") || (!create && !update && key != "id") {
-				return 0, nil, httpapi.NewError(400, "邀请码表单字段无效")
-			}
+		var permissions NodePermissions
+		if err := json.Unmarshal([]byte(r.PostForm.Get("node_permissions")), &permissions); err != nil {
+			return 0, nil, httpapi.NewError(400, "请指定邀请码的节点权限")
 		}
-		if update && !r.PostForm.Has("label") {
-			return 0, nil, httpapi.NewError(400, "邀请码表单缺少备注字段")
+		issued, err = h.store.CreateInvitation(r.PostForm.Get("label"), quota, actor, permissions)
+		if err != nil {
+			return 0, nil, err
 		}
-		if create {
-			quota, err := strconv.Atoi(r.PostForm.Get("quota"))
-			if err != nil {
-				return 0, nil, httpapi.NewError(400, "可注册人数必须是整数")
-			}
-			var permissions NodePermissions
-			if err := json.Unmarshal([]byte(r.PostForm.Get("node_permissions")), &permissions); err != nil {
-				return 0, nil, httpapi.NewError(400, "请指定邀请码的节点权限")
-			}
-			invitation, err := h.store.CreateInvitation(r.PostForm.Get("label"), quota, actor, permissions)
-			if err != nil {
-				return 0, nil, err
-			}
-			code = invitation.Code
-		} else {
-			id := r.PostForm.Get("id")
-			if !invitationID.MatchString(id) {
-				return 0, nil, httpapi.NewError(400, "邀请码标识无效")
-			}
-			var err error
-			if update {
-				err = h.store.UpdateInvitationLabel(id, r.PostForm.Get("label"), actor)
-			} else if r.URL.Path == invitationPage+"/delete" {
-				err = h.store.DeleteInvitation(id, actor)
-			} else {
-				err = h.store.RevokeInvitation(id, actor)
-			}
-			if err != nil {
-				return 0, nil, err
-			}
+		options = r.URL.Query().Get("view") == "select"
+	case r.Method == "POST" && (r.URL.Path == invitationPage+"/update" || r.URL.Path == invitationPage+"/revoke" || r.URL.Path == invitationPage+"/delete"):
+		if err := h.changeInvitation(w, r, actor); err != nil {
+			return 0, nil, err
 		}
 	default:
 		return 0, nil, httpapi.NewError(404, "页面不存在")
@@ -88,27 +60,17 @@ func (h *Handler) invitationView(w http.ResponseWriter, r *http.Request, actor s
 	if err != nil {
 		return 0, nil, err
 	}
-	for i := range rows {
-		for _, id := range rows[i].NodePermissions.NodeIDs {
-			var name string
-			err := h.store.SQL.QueryRow("SELECT name FROM cluster_nodes WHERE id=? AND kind='worker'", id).Scan(&name)
-			if err == sql.ErrNoRows {
-				name = "已移除节点"
-			} else if err != nil {
-				return 0, nil, err
-			}
-			rows[i].NodeNames = append(rows[i].NodeNames, name)
-		}
+	view := "invitations"
+	if options {
+		view = "invitation-options"
+	} else if err := h.resolveInvitationNodes(rows); err != nil {
+		return 0, nil, err
 	}
 	var body bytes.Buffer
-	view := "invitations"
-	if r.URL.Path == invitationPage+"/select" {
-		view = "invitation-options"
-	}
 	if err = invitationTemplate.ExecuteTemplate(&body, view, struct {
 		Invitations []Invitation
-		Code        string
-	}{rows, code}); err != nil {
+		Issued      Invitation
+	}{rows, issued}); err != nil {
 		return 0, nil, err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -116,4 +78,64 @@ func (h *Handler) invitationView(w http.ResponseWriter, r *http.Request, actor s
 	w.WriteHeader(http.StatusOK)
 	_, err = w.Write(body.Bytes())
 	return 0, nil, err
+}
+
+func parseInvitationForm(w http.ResponseWriter, r *http.Request, fields ...string) error {
+	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || typ != "application/x-www-form-urlencoded" {
+		return httpapi.NewError(415, "请通过管理员页面提交邀请码表单")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16384)
+	if err = r.ParseForm(); err != nil {
+		return httpapi.NewError(400, "邀请码表单无效或过大")
+	}
+	for key, values := range r.PostForm {
+		if len(values) != 1 || !slices.Contains(fields, key) {
+			return httpapi.NewError(400, "邀请码表单字段无效")
+		}
+	}
+	return nil
+}
+
+func (h *Handler) changeInvitation(w http.ResponseWriter, r *http.Request, actor string) error {
+	fields := []string{"id"}
+	if r.URL.Path == invitationPage+"/update" {
+		fields = append(fields, "label")
+	}
+	if err := parseInvitationForm(w, r, fields...); err != nil {
+		return err
+	}
+	id := r.PostForm.Get("id")
+	if !invitationID.MatchString(id) {
+		return httpapi.NewError(400, "邀请码标识无效")
+	}
+	switch r.URL.Path {
+	case invitationPage + "/update":
+		if !r.PostForm.Has("label") {
+			return httpapi.NewError(400, "邀请码表单缺少备注字段")
+		}
+		return h.store.UpdateInvitationLabel(id, r.PostForm.Get("label"), actor)
+	case invitationPage + "/revoke":
+		return h.store.RevokeInvitation(id, actor)
+	case invitationPage + "/delete":
+		return h.store.DeleteInvitation(id, actor)
+	default:
+		return httpapi.NewError(404, "页面不存在")
+	}
+}
+
+func (h *Handler) resolveInvitationNodes(rows []Invitation) error {
+	for i := range rows {
+		for _, id := range rows[i].NodePermissions.NodeIDs {
+			var name string
+			err := h.store.SQL.QueryRow("SELECT name FROM cluster_nodes WHERE id=? AND kind='worker'", id).Scan(&name)
+			if err == sql.ErrNoRows {
+				name = "已移除节点"
+			} else if err != nil {
+				return err
+			}
+			rows[i].NodeNames = append(rows[i].NodeNames, name)
+		}
+	}
+	return nil
 }

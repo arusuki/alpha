@@ -88,29 +88,27 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             expect(admin.locator('#clusterOnline')).to_have_text('1 / 1')
             expect(admin.locator('#clusterContainers')).to_have_text('0')
             assert sql('control', 'SELECT kind,token FROM cluster_nodes')[0] == ('registry', registry_token)
-            card.locator('[data-share-registry]').click()
+            expect(card.locator('[data-share-registry]')).to_contain_text('创建邀请链接')
+            admin.locator('#clusterInvite').click()
             expect(admin.locator('#registryShareHint')).to_contain_text('暂无可用邀请码')
             expect(admin.locator('#registryShareInvitation')).to_be_disabled()
             admin.locator('#registryShareCreate').click()
-            expect(admin.locator('#registryShareDialog')).not_to_be_visible()
-            expect(admin.locator('#page-members')).to_be_visible()
-            expect(admin.locator('#memberInvitationLabel')).to_be_focused()
+            expect(admin.locator('#registryShareDialog')).to_be_visible()
+            expect(admin.locator('#page-members')).to_be_hidden()
+            label = admin.locator('#registryShareForm [name=label]')
+            expect(label).to_be_focused()
             invitation_label = 'browser </option><img src=x onerror=alert(1)> " & <'
-            admin.locator('#memberInvitationLabel').fill(invitation_label)
-            admin.locator('#memberCreateInvitation').click()
-            expect(admin.locator('#memberInvitationDialog')).to_be_visible()
-            code = admin.locator('#memberInvitationCode').input_value()
-            admin.locator('#memberInvitationClose').click()
-            admin.locator('.platform-nav [data-page="cluster"]').click()
-            card.locator('[data-share-registry]').click()
-            expect(admin.locator('#registryShareInvitation')).to_be_enabled()
-            invitation_id = sql('control', 'SELECT id FROM member_invitations')[0][0]
-            expect(admin.locator(f'#registryShareInvitation option[value="{invitation_id}"]')).to_have_text(
-                f'{invitation_label} · 剩余 1 / 1 · {invitation_id}')
-            admin.locator('#registryShareInvitation').select_option(invitation_id)
-            entry = registry_url + '/registry/Abcd1234/' + code
-            expect(admin.locator('#registryShareURL')).to_have_value(entry)
+            label.fill(invitation_label)
+            admin.locator('#registryShareSubmit').click()
             expect(admin.locator('#registryShareCopy')).to_be_enabled()
+            invitation_id = sql('control', 'SELECT id FROM member_invitations')[0][0]
+            expect(admin.locator('#registryShareInvitation')).to_have_value(invitation_id)
+            expect(admin.locator(f'#registryShareInvitation option[value="{invitation_id}"]')).to_have_text(
+                f'{invitation_label} · 全部节点 · 剩余 1 / 1 · {invitation_id}')
+            entry = admin.locator('#registryShareURL').input_value()
+            code = entry.rsplit('/', 1)[1]
+            assert re.fullmatch('[a-f0-9]{48}', code)
+            assert entry == registry_url + '/registry/Abcd1234/' + code
             context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=control_url)
             admin.evaluate("() => { navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); }; }")
             admin.locator('#registryShareCopy').click()
@@ -141,6 +139,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             expect(admin.locator('#registryShareInvitation')).to_be_enabled()
             admin.locator('#registryShareInvitation').select_option(invitation_id)
             expect(admin.locator('#registryShareError')).not_to_be_empty()
+            expect(admin.locator('#registryShareRetry')).to_be_visible()
             expect(admin.locator('#registryShareCopy')).to_be_disabled()
             admin.locator('#registryShareClose').click()
             environment['PROJECT_ALPHA_REGISTRY_TOKEN'] = secrets.token_hex(32)
@@ -287,7 +286,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
 
             # Responses arriving after a dialog closes must not reveal a link.
             extra = context.request.post(control_url + '/admin/member-invitations/create',
-                form=dict(label='stale response', quota='1'), headers={'X-CSRF-Token': admin.evaluate('platform.csrf')})
+                form=dict(label='stale response', quota='1', node_permissions=json.dumps(dict(all_nodes=True, node_ids=[]))), headers={'X-CSRF-Token': admin.evaluate('platform.csrf')})
             assert extra.status == 200
             extra_id = re.search(r'name="id" value="([a-f0-9]{32})"', extra.text()).group(1)
             # Await the same API promise as the UI, after its handler has resumed.

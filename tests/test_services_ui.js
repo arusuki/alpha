@@ -5,7 +5,7 @@ function element(id){
   if(!elements.has(id))elements.set(id,{value:'',dataset:{},parentElement:{dataset:{}},innerHTML:'',textContent:'',addEventListener(){},setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
   return elements.get(id);
 }
-const sandbox={console,AbortSignal,document:{activeElement:null,querySelectorAll(){return [];}},window:{},$:element,
+const sandbox={console,AbortSignal,directoryPager:()=>({slice:rows=>rows}),document:{activeElement:null,querySelectorAll(){return [];}},window:{},$:element,
   platform:{user:{role:'viewer'}},dateTime:n=>String(n),esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
   GPUUI:{view:()=>({devices:[],unavailable:false,note:''})}};
 vm.createContext(sandbox);

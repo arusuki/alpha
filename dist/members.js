@@ -1,7 +1,48 @@
 'use strict';
+function directoryPage(rows,requested){
+  const size=10,pages=Math.max(1,Math.ceil(rows.length/size));
+  const page=Math.max(0,Math.min(requested,pages-1));
+  return {page,pages,items:rows.slice(page*size,(page+1)*size)};
+}
+function directoryPager(prefix,render) {
+  const search=$(prefix+'Search'),pager=$(prefix+'Pager');
+  const previous=pager.querySelector('[data-prev]'),next=pager.querySelector('[data-next]');
+  let page=0;
+  function change(delta){
+    page+=delta;
+    render();
+    search.scrollIntoView({block:'nearest'});
+  }
+  previous.addEventListener('click',()=>change(-1));
+  next.addEventListener('click',()=>change(1));
+  search.addEventListener('input',()=>{page=0;render();});
+  return {
+    reset(){search.value='';page=0;pager.hidden=true;},
+    slice(rows){
+      const result=directoryPage(rows,page);
+      page=result.page;
+      const pages=result.pages;
+      pager.hidden=pages===1;
+      previous.disabled=page===0;
+      next.disabled=page===pages-1;
+      pager.querySelector('span').textContent=`第 ${page+1} / ${pages} 页`;
+      return result.items;
+    }
+  };
+}
 (()=>{
 const state={schema:null,busy:false,epoch:0,deleting:null,resetting:null,permissions:null,nodes:[],members:[]};
 const admin=()=>platform.user?.role==='admin';
+const pager=directoryPager('members',renderMembers);
+function invitationFields(form,prefix){
+  form.prepend($('invitationFields').content.cloneNode(true));
+  form.querySelector('input[type=checkbox]').id=prefix+'AllNodes';
+  form.querySelector('.node-permission-choices').id=prefix+'NodeChoices';
+}
+invitationFields($('memberInvitationForm'),'invitation');
+invitationFields($('registryShareForm'),'share');
+$('memberInvitationForm').elements.label.id='memberInvitationLabel';
+$('memberInvitationForm').elements.quota.id='memberInvitationQuota';
 function controls(){
   $('memberSchemaEditor').disabled=state.busy||!state.schema;
   for(const id of ['membersRefresh','memberReloadSchema','memberCreateInvitation','memberDeleteSubmit','memberDeleteCancel','memberDeleteConfirm','memberPasswordSubmit','memberPasswordCancel','memberPassword','memberPasswordConfirm','memberPermissionsSave','memberPermissionsCancel','memberAllNodes','invitationAllNodes'])$(id).disabled=state.busy;
@@ -16,15 +57,15 @@ function readPermissions(prefix){
   const all_nodes=$(prefix+'AllNodes').checked;
   return {all_nodes,node_ids:all_nodes?[]:[...$(prefix+'NodeChoices').querySelectorAll('input:checked')].map(el=>el.value)};
 }
-function renderPermissionChoices(prefix,p){
+function renderPermissionChoices(prefix,p,nodes=state.nodes){
   $(prefix+'AllNodes').checked=p.all_nodes;
-  $(prefix+'NodeChoices').innerHTML=state.nodes.map(n=>`<label class="checkbox-label"><input type="checkbox" value="${esc(n.id)}" ${p.node_ids.includes(n.id)?'checked':''}>${esc(n.name)}</label>`).join('')||'<p class="form-note">暂无计算节点。</p>';
+  $(prefix+'NodeChoices').innerHTML=nodes.map(n=>`<label class="checkbox-label"><input type="checkbox" value="${esc(n.id)}" ${p.node_ids.includes(n.id)?'checked':''}>${esc(n.name)}</label>`).join('')||'<p class="form-note">暂无计算节点。</p>';
   permissionControls();
 }
 function permissionControls(){
-  for(const prefix of ['member','invitation'])$(prefix+'NodeChoices').querySelectorAll('input').forEach(el=>el.disabled=state.busy||$(prefix+'AllNodes').checked);
+  for(const prefix of ['member','invitation','share'])$(prefix+'NodeChoices').querySelectorAll('input').forEach(el=>el.disabled=(prefix!=='share'&&state.busy)||$(prefix+'AllNodes').checked);
 }
-for(const prefix of ['member','invitation'])$(prefix+'AllNodes').addEventListener('change',permissionControls);
+for(const prefix of ['member','invitation','share'])$(prefix+'AllNodes').addEventListener('change',permissionControls);
 function openPermissions(id){
   task(async epoch=>{
     const [p,nodes]=await Promise.all([api(`/api/members/${id}/node-permissions`),api('/api/cluster/nodes')]);
@@ -57,7 +98,11 @@ function preview(value){
   $('memberSchemaPreview').innerHTML='<label>使用者标识 *<input disabled placeholder="例如 alice"></label><label>SSH 公钥 *<input disabled placeholder="ssh-ed25519 …"></label>'+value.map(f=>`<label>${esc(f.label||'未命名字段')}${f.required?' *':''}${f.type==='select'?`<select disabled><option>请选择</option>${(f.options||[]).map(o=>`<option>${esc(o)}</option>`).join('')}</select>`:'<input disabled placeholder="自行填写">'}</label>`).join('');
 }
 function renderFields(value){
-  $('memberSchemaFields').innerHTML=value.map((f,i)=>`<div class="member-schema-field" data-member-field="${i}"><div class="member-field-heading"><strong>字段 ${i+1}</strong><button type="button" data-remove-field="${i}">移除</button></div><div class="form-grid three"><label>字段标识<input data-field-key value="${esc(f.key)}" required maxlength="48" pattern="[a-z][a-z0-9_]*" placeholder="例如 full_name"></label><label>显示名称<input data-field-label value="${esc(f.label)}" required maxlength="80" placeholder="例如 姓名"></label><label>填写方式<select data-field-type><option value="text" ${f.type==='text'?'selected':''}>文本填写</option><option value="select" ${f.type==='select'?'selected':''}>单选</option></select></label></div><label class="checkbox-label"><input data-field-required type="checkbox" ${f.required?'checked':''}>必填</label><label class="member-field-options" ${f.type==='select'?'':'hidden'}>可选项（每行一项）<textarea data-field-options rows="3" ${f.type==='select'?'required':'disabled'}>${esc((f.options||[]).join('\n'))}</textarea></label></div>`).join('')||'<p class="form-note">尚未设置附加字段。注册时需使用者标识、邀请码和 SSH 公钥。</p>';
+  $('memberSchemaFields').innerHTML=value.map((f,i)=>`<div class="member-schema-field" data-member-field="${i}">
+    <div class="member-field-heading"><strong>字段 ${i+1}</strong><button type="button" data-remove-field="${i}">移除</button></div>
+    <div class="form-grid three"><label>字段标识<input data-field-key value="${esc(f.key)}" required maxlength="48" pattern="[a-z][a-z0-9_]*" placeholder="例如 full_name"></label><label>显示名称<input data-field-label value="${esc(f.label)}" required maxlength="80" placeholder="例如 姓名"></label>
+    <label>填写方式<select data-field-type><option value="text" ${f.type==='text'?'selected':''}>文本填写</option><option value="select" ${f.type==='select'?'selected':''}>单选</option></select></label></div><label class="checkbox-label"><input data-field-required type="checkbox" ${f.required?'checked':''}>必填</label>
+    <label class="member-field-options" ${f.type==='select'?'':'hidden'}>可选项（每行一项）<textarea data-field-options rows="3" ${f.type==='select'?'required':'disabled'}>${esc((f.options||[]).join('\n'))}</textarea></label></div>`).join('')||'<p class="form-note">尚未设置附加字段。注册时需使用者标识、邀请码和 SSH 公钥。</p>';
   $('memberAddField').disabled=value.length>=32;
   preview(value);
 }
@@ -66,10 +111,20 @@ function renderSchema(schema){
   $('memberSchemaStatus').textContent=`已保存 · 版本 ${schema.revision}`;
 }
 function changed(){ $('memberSchemaStatus').textContent='有未保存的修改';preview(fields()); }
-function renderMembers(members){
-  state.members=members;
-  $('membersBody').innerHTML=members.map(m=>`<tr><td><strong>${esc(m.username)}</strong><small class="sub mono">${esc(m.id)}</small><a class="sub" href="/status/${encodeURIComponent(m.username)}" target="_blank" rel="noopener">使用者状态页 ↗</a></td><td>${m.schema.fields.filter(f=>Object.hasOwn(m.profile,f.key)).map(f=>`<span class="sub">${esc(f.label)}：${esc(m.profile[f.key])}</span>`).join('')||'—'}</td><td>${esc(permissionSummary(m.node_permissions))}</td><td>${esc(dateTime(m.created_at))}</td><td><button data-member-permissions="${esc(m.id)}">节点权限</button> <button data-reset-member="${esc(m.id)}" data-username="${esc(m.username)}">重置密码</button> <button class="danger" data-delete-member="${esc(m.id)}" data-username="${esc(m.username)}">删除</button></td></tr>`).join('')||'<tr><td colspan="5" class="empty">暂无使用者。配置注册信息并发放邀请码后，可通过注册 API 登记。</td></tr>';
-
+function renderMembers(){
+  const query=$('membersSearch').value.trim().toLowerCase();
+  const rows=state.members.filter(m=>!query||[m.username,m.id,...Object.values(m.profile),permissionSummary(m.node_permissions)].some(v=>String(v).toLowerCase().includes(query)));
+  $('membersCount').textContent=(query?`${rows.length} / `:'')+state.members.length+' 人';
+  const empty=query?'没有匹配的使用者，请尝试其他关键词。':'暂无使用者。发放邀请链接后，注册成功的使用者会显示在这里。';
+  $('membersBody').innerHTML=pager.slice(rows).map(m=>`<tr>
+    <td><strong>${esc(m.username)}</strong><small class="sub mono">${esc(m.id)}</small>
+      <a class="sub" href="/status/${encodeURIComponent(m.username)}" target="_blank" rel="noopener">使用者状态页 ↗</a></td>
+    <td data-label="登记信息">${m.schema.fields.filter(f=>Object.hasOwn(m.profile,f.key)).map(f=>`<span class="sub">${esc(f.label)}：${esc(m.profile[f.key])}</span>`).join('')||'—'}</td>
+    <td data-label="节点权限">${esc(permissionSummary(m.node_permissions))}</td><td data-label="注册时间">${esc(dateTime(m.created_at))}</td>
+    <td><button data-member-permissions="${esc(m.id)}">节点权限</button>
+      <button data-reset-member="${esc(m.id)}" data-username="${esc(m.username)}">重置密码</button>
+      <button class="danger" data-delete-member="${esc(m.id)}" data-username="${esc(m.username)}">删除</button></td>
+    </tr>`).join('')||`<tr><td colspan="5" class="empty">${empty}</td></tr>`;
 }
 async function load(epoch,reloadSchema=false){
   const [members,invitations,schema,nodes]=await Promise.all([api('/api/members'),invitationPage(),reloadSchema||!state.schema?api('/api/members/registration-schema'):null,api('/api/cluster/nodes')]);
@@ -77,13 +132,18 @@ async function load(epoch,reloadSchema=false){
   const selected=readPermissions('invitation');
   state.nodes=nodes.nodes.filter(n=>n.kind==='worker');
   renderPermissionChoices('invitation',selected);
-  renderMembers(members.members);$('memberInvitationsPanel').innerHTML=invitations;
+  state.members=members.members;renderMembers();$('memberInvitationsPanel').innerHTML=invitations;
   if(schema)renderSchema(schema);
 }
 async function task(fn){
   if(state.busy||!admin())return;
   const epoch=state.epoch;state.busy=true;controls();$('membersError').textContent='';
-  try{await fn(epoch);}catch(error){if(epoch===state.epoch)$(state.permissions?'memberPermissionsError':state.resetting?'memberPasswordError':state.deleting?'memberDeleteError':'membersError').textContent=error.message;}
+  try{await fn(epoch);}
+  catch(error){
+    if(epoch!==state.epoch)return;
+    const dialog=['memberPermissions','memberPassword','memberDelete'].find(id=>$(id+'Dialog').open);
+    $((dialog||'members')+'Error').textContent=error.message;
+  }
   finally{if(epoch===state.epoch){state.busy=false;controls();}}
 }
 function clearCode(){ $('memberInvitationCode').value='';$('memberInvitationCopyStatus').textContent=''; }
@@ -103,8 +163,13 @@ window.MembersUI={
     $('memberPasswordTitle').textContent='重置密码 · '+username;
     $('memberPasswordDialog').showModal();$('memberPassword').focus();
   },
-  invitationOptions(){return invitationPage(null,'/admin/member-invitations/select');},
+  prepareShare(nodes){
+    $('registryShareForm').reset();
+    renderPermissionChoices('share',{all_nodes:true,node_ids:[]},nodes.filter(n=>n.kind==='worker'));
+  },
+  invitationOptions(form=null){return invitationPage(form,'/admin/member-invitations/select');},
   reset(){
+    pager.reset();$('membersCount').textContent='';
     state.permissions=null;state.nodes=[];state.members=[];$('memberPermissionsDialog').close();$('invitationNodeChoices').replaceChildren();state.epoch++;state.schema=null;state.busy=false;state.deleting=null;state.resetting=null;$('memberDeleteDialog').close();$('memberPasswordDialog').close();$('memberPasswordForm').reset();
     if($('memberInvitationDialog').open)$('memberInvitationDialog').close();clearCode();
     for(const id of ['membersBody','memberInvitationsPanel','memberSchemaFields','memberSchemaPreview'])$(id).innerHTML='';
@@ -187,6 +252,10 @@ $('memberSchemaForm').addEventListener('submit',event=>{event.preventDefault();t
 });});
 // Invitation operations submit admin forms and receive a server-rendered view.
 async function invitationPage(form=null,path='/admin/member-invitations'){
+  if(form?.elements.node_permissions){
+    const prefix=form.id==='memberInvitationForm'?'invitation':'share';
+    form.elements.node_permissions.value=JSON.stringify(readPermissions(prefix));
+  }
   const response=await fetch(form?form.action:path,{credentials:'same-origin',cache:'no-store',method:form?'POST':'GET',headers:{'X-CSRF-Token':platform.csrf},...(form?{body:new URLSearchParams(new FormData(form))}:{})});
   if(!response.ok){
     const error=await response.json();
@@ -197,7 +266,6 @@ async function invitationPage(form=null,path='/admin/member-invitations'){
 }
 function submitInvitation(event){
   const form=event.target;event.preventDefault();
-  if(form.id==='memberInvitationForm')$('invitationPermissionsValue').value=JSON.stringify(readPermissions('invitation'));
   task(async epoch=>{
     let html;
     try{html=await invitationPage(form);}

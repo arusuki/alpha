@@ -41,7 +41,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 ```
 
 3. 在总控添加 **registry**，填入 HTTPS 根地址和启动日志中的连接令牌。自动生成的令牌保存在 `registry-token`。如用 `--registry-token-file` 或 `PROJECT_ALPHA_REGISTRY_TOKEN` 指定令牌，日志不会打印它。
-4. 配置[注册表和邀请码](members.md)及[成员资源](bastion.md)。在 registry 卡片点击**共享链接**，选择邀请码。仅将含入口密码和邀请码的完整链接交给受邀人。
+4. 配置[注册表和邀请码](members.md)及[成员资源](bastion.md)。在集群总控点击**创建邀请链接**，选择或新建邀请码。仅将含入口密码和邀请码的完整链接交给受邀人。
 
 ## 配置与数据
 

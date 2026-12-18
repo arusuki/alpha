@@ -64,21 +64,25 @@
     <a class="brand" href="/" aria-label="project alpha 首页">project <b>alpha</b><span class="alpha-mark" aria-hidden="true">α</span></a>
     <span class="nav-label">工作空间 <span class="nav-caption">WORKSPACE</span></span>
     <div id="nodeContext" class="node-context" hidden><a href="/">← 返回集群</a><strong id="nodeContextName"></strong><small id="nodeContextStatus" role="status"></small></div>
-    <nav class="platform-nav" aria-label="平台导航">
+    <button type="button" id="controlMenu" aria-controls="platformNav" aria-expanded="false"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>菜单</button>
+    <nav class="platform-nav" id="platformNav" aria-label="平台导航">
+      <span class="control-group">集群管理</span>
       <button data-page="cluster" data-control-only hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-dashboard"/></svg>集群总控</button>
       <button data-page="allocations" data-control-only hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>使用者容器</button>
       <button class="active" data-page="dashboard"><svg class="ui-icon" aria-hidden="true"><use href="#icon-dashboard"/></svg>总面板</button>
       <button data-page="overview"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>存储</button>
       <button data-page="containers"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>容器管理</button>
       <button data-page="services" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>节点服务</button>
-      <button data-page="interconnect" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#ic-link"/></svg>容器互联</button>
-      <button data-page="bastion" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>分享节点管理</button>
       <button data-page="members" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-user"/></svg>集群使用者</button>
+      <span class="control-group" data-admin hidden>网络与访问</span>
+      <button data-page="interconnect" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#ic-link"/></svg>容器互联</button>
+      <button data-page="bastion" data-admin hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><rect x="2" y="15" width="7" height="6" rx="1"/><rect x="15" y="15" width="7" height="6" rx="1"/><path d="M12 8v4H5.5v3m6.5-3h6.5v3"/></svg>分享节点管理</button>
       <button data-page="gpus"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor"/><circle cx="9" cy="12" r="3" fill="none" stroke="currentColor"/><path d="M15 10h3m-3 4h3M6 18v3m4-3v3" fill="none" stroke="currentColor"/></svg>GPU 管理</button>
       <button data-page="processes"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>进程管理</button>
-      <button data-page="mihomo" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>代理管理</button>
-      <button data-page="update-settings" data-admin hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg>更新设置</button>
-      <button class="account-nav" data-page="settings"><svg class="ui-icon" aria-hidden="true"><use href="#icon-user"/></svg>设置</button>
+      <button data-page="mihomo" data-admin hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>代理管理</button>
+      <span class="control-group">系统</span>
+      <button data-page="update-settings" data-admin hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6M12 16V8m-3 3 3-3 3 3"/></svg>更新设置</button>
+      <button class="account-nav" data-page="settings"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>设置</button>
     </nav>
     <div class="sidebar-note"><span class="status-dot"></span><span>集群管理<small>存储 · 进程 · 容器</small></span></div>
     <div class="sidebar-bottom"><span class="nav-label">当前账号</span><div id="sessionControls" hidden><span id="sessionUser"></span><div class="session-actions"><button id="logoutButton">退出登录 ↗</button></div></div><p>project alpha <span>/ 主机工作台</span></p></div>
@@ -89,14 +93,42 @@
     <div id="message" role="status" aria-live="polite" hidden></div>
     <section id="page-gpus" class="platform-page" hidden></section>
     <section id="page-cluster" class="platform-page" hidden>
-      <div class="cluster-hero">
-        <div class="cluster-hero-copy"><span class="cluster-kicker"><i></i> CLUSTER CONTROL</span><h1 id="clusterTitle" tabindex="-1">集群<span>节点</span></h1><p>选择计算节点进入工作台。<br>在注册入口生成邀请链接。</p><div class="cluster-connection"><span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span></div></div>
-        <div class="cluster-figure" aria-hidden="true"><span class="figure-caption">FIG. 02 / CONNECTED BY ALPHA</span><svg viewBox="0 0 480 300" fill="none"><g class="cluster-orbits"><circle cx="240" cy="148" r="100"/><circle cx="240" cy="148" r="124" stroke-dasharray="2 6"/><path d="M80 148h75m170 0h75M240 20v50m0 156v54"/><path d="M143 57v10m-5-5h10m178 175v10m-5-5h10"/></g><svg x="155" y="73" width="170" height="145" viewBox="0 0 620 500" class="signature"><use href="#alphaSignature"/></svg><g class="figure-node" transform="translate(101 128)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><g class="figure-node" transform="translate(339 128)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><g class="figure-node" transform="translate(220 28)"><rect width="40" height="40" rx="5"/><path d="M11 12h18v6H11zm0 10h18v6H11zm4-7h1m-1 10h1"/></g><circle class="figure-signal" cx="139" cy="130" r="3"/><circle class="figure-signal" cx="258" cy="30" r="3"/><circle class="figure-signal" cx="377" cy="130" r="3"/></svg><span class="figure-caption figure-caption-bottom">ONE WORKSPACE / EVERY NODE</span></div>
+      <header class="cluster-hero">
+        <div>
+          <h1 id="clusterTitle" tabindex="-1">集群总控</h1>
+          <div class="cluster-connection">
+            <span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span>
+            <button id="clusterRefresh" type="button" aria-label="刷新状态" title="刷新状态">
+              <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg><span>刷新状态</span>
+            </button>
+          </div>
+        </div>
+        <button id="clusterInvite" class="primary" type="button" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1-1"/></svg>创建邀请链接</button>
+      </header>
+      <div class="cluster-stats" aria-label="集群概览">
+        <article><span>在线节点</span><strong id="clusterOnline">—</strong></article>
+        <article><span>容器记录</span><strong id="clusterContainers">—</strong></article>
+        <article><span>有容器的使用者</span><strong id="clusterOwners">—</strong></article>
+        <article><span>未归属容器</span><strong id="clusterUnassigned">—</strong></article>
       </div>
-      <div class="cluster-stats" aria-label="集群概览"><article><span>在线节点 <small>CONNECTED NODES</small></span><strong id="clusterOnline">—</strong></article><article><span>容器记录 <small>CONTAINERS</small></span><strong id="clusterContainers">—</strong></article><article><span>有容器的使用者 <small>MEMBERS</small></span><strong id="clusterOwners">—</strong></article><article><span>未归属容器 <small>UNASSIGNED</small></span><strong id="clusterUnassigned">—</strong></article></div>
       <p id="clusterError" class="error-text" role="alert"></p><p id="clusterPartial" class="cluster-notice" hidden></p>
-      <div class="cluster-directory-heading"><div><span class="cluster-kicker">YOUR NODES</span><h2>节点目录 <span id="clusterNodeCount"></span></h2></div><div class="actions"><button id="clusterRefresh">刷新状态 ↻</button><button id="clusterScanSchedule" data-admin>批量设置扫盘计划</button><button id="clusterAdd" class="primary" data-admin>添加节点 <span aria-hidden="true">＋</span></button></div></div>
-      <div class="cluster-toolbar"><div class="cluster-filters" role="group" aria-label="筛选节点状态"><button data-node-filter="all" aria-pressed="true">全部节点</button><button data-node-filter="online" aria-pressed="false">可用</button><button data-node-filter="offline" aria-pressed="false">不可用</button></div><label class="cluster-search"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><span class="sr-only">搜索节点</span><input id="clusterSearch" type="search" placeholder="搜索节点名称、主机或地址"></label></div>
+      <div class="cluster-toolbar">
+        <h2>节点目录 <span id="clusterNodeCount"></span></h2>
+        <button id="clusterScanSchedule" type="button" data-admin>
+          <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M7 14h3m4 0h3M7 17h3"/></svg>批量设置扫盘计划
+        </button>
+        <div class="cluster-node-tools">
+          <div class="cluster-filters" role="group" aria-label="筛选节点状态">
+            <button data-node-filter="all" aria-pressed="true">全部节点</button>
+            <button data-node-filter="online" aria-pressed="false">可用</button>
+            <button data-node-filter="offline" aria-pressed="false">不可用</button>
+          </div>
+          <label class="cluster-search"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><span class="sr-only">搜索节点</span><input id="clusterSearch" type="search" placeholder="搜索节点名称、主机或地址"></label>
+          <button id="clusterAdd" type="button" data-admin>
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>添加节点
+          </button>
+        </div>
+      </div>
       <div id="clusterNodes" class="cluster-nodes" aria-busy="true"><p class="cluster-empty">正在读取节点…</p></div>
       <div class="cluster-directory-foot"><span id="clusterChecked">正在获取节点状态…</span><span>选择节点，进入详细管理 <span aria-hidden="true">↗</span></span></div>
     </section>
@@ -110,6 +142,9 @@
       <div class="resource-toolbar"><div><h2>使用者目录 <span id="allocationResultCount" class="count-label"></span></h2><p>展开使用者或未归属容器分组，查看各节点上的容器。</p></div><button id="allocationsRefresh">刷新统计 ↻</button></div>
       <div class="allocation-searchbar"><label class="cluster-search"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><span class="sr-only">查找使用者或容器</span><input id="allocationSearch" type="search" placeholder="搜索使用者、节点、容器名或 ID"></label><p id="allocationStatus" role="status"></p></div>
       <div id="allocationRows" class="allocation-rows"></div>
+      <nav id="allocationPager" class="directory-pager" aria-label="使用者容器分页" hidden>
+      <button type="button" data-prev>上一页</button><span role="status"></span><button type="button" data-next>下一页</button>
+    </nav>
       <p class="resource-footnote">同一节点按容器 ID 去重 · 容器状态取自最近一次扫描</p>
     </section>
     <section id="page-interconnect" class="platform-page" hidden>
@@ -291,9 +326,12 @@
 <div id="cfgCalendarFields" hidden><div class="form-grid"><label>执行时刻<textarea id="cfgScheduleTimes" rows="3" placeholder="02:00&#10;14:30"></textarea><small>24 小时制 HH:MM，每行一个，最多 24 个。</small></label><label>计划时区<input id="cfgScheduleTimezone" maxlength="100" placeholder="Asia/Shanghai" required><small>IANA 时区，例如 Asia/Shanghai 或 UTC。</small></label></div><fieldset><legend>执行星期</legend><div class="form-grid three"><label class="checkbox-label"><input id="cfgWeekday1" type="checkbox">周一</label><label class="checkbox-label"><input id="cfgWeekday2" type="checkbox">周二</label><label class="checkbox-label"><input id="cfgWeekday3" type="checkbox">周三</label><label class="checkbox-label"><input id="cfgWeekday4" type="checkbox">周四</label><label class="checkbox-label"><input id="cfgWeekday5" type="checkbox">周五</label><label class="checkbox-label"><input id="cfgWeekday6" type="checkbox">周六</label><label class="checkbox-label"><input id="cfgWeekday0" type="checkbox">周日</label></div></fieldset></div>
 <p class="form-note">计划只对当前节点生效。定时扫描遇到离线或整分钟忙碌时跳过，不补跑。夏令时重复的时刻各执行一次。即使关闭自动扫描，节点空闲时仍会按保留数量删除旧记录、目录任务和结果文件。源文件保留。</p><div class="form-actions"><button id="saveSettings" class="primary" type="submit">保存扫描配置</button><span id="settingsStatus" role="status"></span></div></form></section>
 <section id="page-members" class="platform-page settings-stack" hidden>
-  <section class="management-panel"><div class="section-heading"><div><h2>机器使用者</h2><p>管理使用者的节点权限与跳板访问。使用者可在授权节点新建或领养容器，也可暂不创建。</p></div><button id="membersRefresh">刷新列表</button></div>
+  <section class="management-panel"><div class="section-heading"><div><h2>注册邀请码</h2><p>每次注册成功扣一个名额，用尽后邀请码失效。</p></div></div>
+    <form id="memberInvitationForm" class="member-invitation-form" method="post" action="/admin/member-invitations/create">
+      <button id="memberCreateInvitation" type="submit" class="primary">生成邀请码</button>
+    </form>
     <p id="membersError" class="error-text" role="alert"></p><p id="membersStatus" class="form-note" role="status"></p>
-    <div class="table-scroll"><table><thead><tr><th>使用者标识</th><th>登记信息</th><th>节点权限</th><th>注册时间</th><th>操作</th></tr></thead><tbody id="membersBody"></tbody></table></div>
+    <div id="memberInvitationsPanel"></div>
   </section>
   <section class="management-panel"><div class="section-heading"><div><h2>注册信息配置</h2><p>添加文本或单选字段。使用者标识始终必填。</p></div></div>
     <form id="memberSchemaForm"><fieldset id="memberSchemaEditor" disabled><div id="memberSchemaFields" class="member-schema-fields"></div>
@@ -303,9 +341,12 @@
       <div class="form-actions"><button id="memberSaveSchema" class="primary" type="submit">保存注册配置</button><span id="memberSchemaStatus" role="status"></span></div>
     </fieldset></form><button id="memberReloadSchema" class="text-button" type="button">重新载入配置（放弃未保存修改）</button>
   </section>
-  <section class="management-panel"><div class="section-heading"><div><h2>注册邀请码</h2><p>每次注册成功扣一个名额，用尽后邀请码失效。</p></div></div>
-    <form id="memberInvitationForm" class="member-invitation-form" method="post" action="/admin/member-invitations/create"><label>备注<input id="memberInvitationLabel" name="label" maxlength="100" placeholder="例如：A 组秋季入组"></label><label>可注册人数（quota）<input id="memberInvitationQuota" name="quota" type="number" min="1" max="100000" step="1" value="1" required></label><fieldset id="invitationNodePermissions" class="node-permissions"><legend>允许拥有容器的节点</legend><label class="checkbox-label"><input id="invitationAllNodes" type="checkbox" checked>全部节点（含以后新增节点）</label><div id="invitationNodeChoices" class="node-permission-choices"></div><input type="hidden" name="node_permissions" id="invitationPermissionsValue"><small>取消全部节点后可逐项选择；不选节点表示暂不授权容器。</small></fieldset><button id="memberCreateInvitation" type="submit" class="primary">生成邀请码</button></form>
-    <div id="memberInvitationsPanel"></div>
+  <section class="management-panel"><div class="section-heading"><div><h2>机器使用者 <span class="count-label" id="membersCount"></span></h2><p>管理使用者的节点权限与跳板访问。使用者可在授权节点新建或领养容器，也可暂不创建。</p></div><button id="membersRefresh">刷新列表</button></div>
+    <label class="cluster-search"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><span class="sr-only">搜索机器使用者</span><input id="membersSearch" type="search" placeholder="搜索使用者、ID、登记信息或节点"></label>
+    <div class="table-scroll"><table class="members-table"><thead><tr><th>使用者标识</th><th>登记信息</th><th>节点权限</th><th>注册时间</th><th>操作</th></tr></thead><tbody id="membersBody"></tbody></table></div>
+    <nav id="membersPager" class="directory-pager" aria-label="机器使用者分页" hidden>
+      <button type="button" data-prev>上一页</button><span role="status"></span><button type="button" data-next>下一页</button>
+    </nav>
   </section>
 </section>
 <section id="page-services" class="platform-page settings-stack" hidden>
@@ -483,8 +524,40 @@ proxy-groups:
 <dialog id="memberPasswordDialog" aria-labelledby="memberPasswordTitle"><form id="memberPasswordForm"><h2 id="memberPasswordTitle">重置密码</h2><p class="form-note">重置登录密码并注销所有会话。所有已接管容器的 root 密码也会改为新密码，包括领养和管理员分配的容器。先确认节点在线、容器运行中。部分失败时用相同密码重试。</p><div id="memberPasswordFields"><label>新密码<input id="memberPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>确认新密码<input id="memberPasswordConfirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label><p class="form-note">12–256 字节，不能含换行、冒号或 NUL。</p></div><p id="memberPasswordStatus" role="status"></p><p id="memberPasswordError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPasswordCancel" type="button">取消</button><button id="memberPasswordSubmit" type="submit" class="primary">重置密码</button></div></form></dialog>
 <dialog id="memberPermissionsDialog" aria-labelledby="memberPermissionsTitle"><form id="memberPermissionsForm"><h2 id="memberPermissionsTitle">节点权限</h2><p class="form-note">成员可在所选节点创建或领养容器。撤销权限会阻止新分配和失败重试，保留已有容器和数据。</p><label class="checkbox-label"><input id="memberAllNodes" type="checkbox">全部节点（含以后新增节点）</label><div id="memberNodeChoices" class="node-permission-choices"></div><p class="form-note">不选任何节点表示暂不授权容器。</p><p id="memberPermissionsError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberPermissionsCancel" type="button">取消</button><button id="memberPermissionsSave" type="submit" class="primary">保存权限</button></div></form></dialog>
 <dialog id="memberDeleteDialog" aria-labelledby="memberDeleteTitle"><form id="memberDeleteForm"><h2 id="memberDeleteTitle">删除使用者</h2><p class="form-note">撤销 Tailscale 分享及跳板和容器内的成员公钥，清空容器归属。容器和数据保留，需另行回收。</p><label>输入使用者标识，确认删除使用者<input id="memberDeleteConfirm" required autocomplete="off"></label><p id="memberDeleteError" class="error-text" role="alert"></p><div class="form-actions"><button id="memberDeleteCancel" type="button">取消</button><button id="memberDeleteSubmit" type="submit" class="danger">删除使用者</button></div></form></dialog>
-<dialog id="memberInvitationDialog" aria-labelledby="memberInvitationTitle"><h2 id="memberInvitationTitle">邀请码已生成</h2><p class="form-note">请复制邀请码并发给使用者，也可在节点目录的 registry 卡片中选择此邀请码生成共享注册链接。</p><label>邀请码<input id="memberInvitationCode" readonly autocomplete="off" spellcheck="false"></label><p id="memberInvitationCopyStatus" role="status"></p><div class="form-actions"><button id="memberInvitationCopy" type="button">复制邀请码</button><button id="memberInvitationClose" type="button" class="primary">已保存，关闭</button></div></dialog>
-<dialog id="registryShareDialog" aria-labelledby="registryShareTitle"><h2 id="registryShareTitle">共享注册链接</h2><p id="registryShareNode" class="form-note"></p><div class="registry-invitation-picker"><label>邀请码<select id="registryShareInvitation" disabled><option value="">正在读取邀请码…</option></select></label><button id="registryShareCreate" type="button" aria-label="创建邀请码" title="创建邀请码">＋</button></div><p id="registryShareHint" class="form-note"></p><label id="registryShareResult" hidden>注册链接<input id="registryShareURL" readonly autocomplete="off" spellcheck="false"></label><p id="registryShareError" class="error-text" role="alert"></p><p id="registryShareStatus" class="form-note" role="status"></p><div class="form-actions"><button id="registryShareClose" type="button">关闭</button><button id="registryShareCopy" type="button" class="primary" disabled>复制链接</button></div></dialog>
+<dialog id="memberInvitationDialog" aria-labelledby="memberInvitationTitle"><h2 id="memberInvitationTitle">邀请码已生成</h2><p class="form-note">请复制邀请码并发给使用者，也可在集群节点页点击“创建邀请链接”，选择此邀请码。</p><label>邀请码<input id="memberInvitationCode" readonly autocomplete="off" spellcheck="false"></label><p id="memberInvitationCopyStatus" role="status"></p><div class="form-actions"><button id="memberInvitationCopy" type="button">复制邀请码</button><button id="memberInvitationClose" type="button" class="primary">已保存，关闭</button></div></dialog>
+<template id="invitationFields">
+  <label>备注<input name="label" maxlength="100" placeholder="例如：A 组秋季入组"></label>
+  <label>可注册人数<input name="quota" type="number" min="1" max="100000" step="1" value="1" required></label>
+  <fieldset class="node-permissions">
+    <legend>允许拥有容器的节点</legend>
+    <label class="checkbox-label"><input type="checkbox" checked>全部节点（含以后新增节点）</label>
+    <div class="node-permission-choices"></div>
+    <input type="hidden" name="node_permissions">
+    <small>取消全部节点后可逐项选择，不选节点表示暂不授权容器。</small>
+  </fieldset>
+</template>
+<dialog id="registryShareDialog" aria-labelledby="registryShareTitle">
+  <h2 id="registryShareTitle">创建邀请链接</h2>
+  <label id="registryShareNode">注册入口<select id="registryShareTarget"></select></label>
+  <div id="registrySharePicker">
+    <div class="registry-invitation-picker">
+      <label>邀请码<select id="registryShareInvitation" disabled></select></label>
+      <button id="registryShareCreate" type="button"><span aria-hidden="true">＋</span> 新建邀请码</button>
+    </div>
+    <p id="registryShareHint" class="form-note"></p>
+    <label id="registryShareResult" hidden>邀请链接<input id="registryShareURL" readonly autocomplete="off" spellcheck="false"></label>
+  </div>
+  <form id="registryShareForm" class="member-invitation-form" method="post" action="/admin/member-invitations/create?view=select" hidden></form>
+  <p id="registryShareError" class="error-text" role="alert"></p>
+  <p id="registryShareStatus" class="form-note" role="status"></p>
+  <div class="form-actions">
+    <button id="registryShareClose" type="button">关闭</button>
+    <button id="registryShareRetry" type="button" hidden>重试生成链接</button>
+    <button id="registryShareCopy" type="button" class="primary" disabled>复制链接</button>
+    <button id="registryShareBack" type="button" hidden>返回</button>
+    <button id="registryShareSubmit" type="submit" form="registryShareForm" class="primary" hidden>生成邀请码和链接</button>
+  </div>
+</dialog>
 <dialog id="nodeUnavailableDialog" aria-labelledby="nodeUnavailableTitle"><h2 id="nodeUnavailableTitle">节点不可用</h2><p id="nodeUnavailableDescription"></p><p id="nodeUnavailableError" class="error-text"></p><div class="form-actions"><a id="nodeUnavailableHome" href="/">返回总控</a><button id="nodeUnavailableClose" autofocus>关闭</button><button id="nodeUnavailableRetry" class="primary">重试连接</button></div></dialog>
 <datalist id="clusterMemberOptions"></datalist>
 <dialog id="scanPlanDialog" aria-labelledby="scanPlanTitle">

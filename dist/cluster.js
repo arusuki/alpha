@@ -1,8 +1,16 @@
 'use strict';
 (()=>{
-const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',sharing:null,shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
+const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
 const admin=()=>platform.user?.role==='admin';
 const nodeAvailable=n=>n.online&&(n.kind==='registry'||!!n.inventory);
+const allocations=directoryPager('allocation',renderAllocations);
+const menu=$('controlMenu');
+function collapseMenu(){menu.setAttribute('aria-expanded','false');}
+menu.addEventListener('click',()=>menu.setAttribute('aria-expanded',String(menu.getAttribute('aria-expanded')!=='true')));
+$('platformNav').addEventListener('click',e=>{if(e.target.closest('[data-page]'))collapseMenu();});
+$('platformNav').addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&menu.getAttribute('aria-expanded')==='true'){collapseMenu();menu.focus();}
+});
 function configure(){
   const central=!platform.nodeID;
   document.body.classList.toggle('control-room',central);
@@ -24,6 +32,7 @@ function configure(){
 }
 function render(){
   const data=state.data;if(!data)return;
+  $('clusterInvite').hidden=!admin()||!data.nodes.some(n=>n.kind==='registry');
   $('clusterOnline').textContent=`${data.online} / ${data.nodes.length}`;
   $('clusterContainers').textContent=data.container_count;
   const owners=data.members.filter(m=>m.count&&m.username).length;
@@ -112,7 +121,9 @@ function renderNodes(){
       <a class="node-open" data-open-node="${n.id}" href="/nodes/${n.id}/" aria-label="进入节点 ${esc(n.name)}">进入节点 <span aria-hidden="true">↗</span></a>${admin()?`<a data-open-node="${n.id}" href="/nodes/${n.id}/#scan-settings">扫盘计划</a>
       <button data-page="update-settings">更新设置</button>`:''}${reconnectButton(n)}${admin()?`<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
       <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button>`:''}</div></article>`;
-  }).join('')||(!data.nodes.length?`<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:'<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
+  }).join('')||(!data.nodes.length?
+    `<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:
+    '<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
   const active=document.activeElement;
@@ -134,10 +145,12 @@ function renderRegistryNode(n,index){
       <div class="node-metrics">
       <div><strong>注册入口</strong>
       <span>由总控主动连接</span></div>
-      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-user"/></svg></div><dl class="node-details">
+      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-user"/></svg></div>
+      ${admin()?`<button class="registry-invite" data-share-registry="${n.id}" aria-label="为${esc(n.name)}创建邀请链接">创建邀请链接 <span aria-hidden="true">↗</span></button>`:''}
+      <dl class="node-details">
       <div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div>
       <div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div></dl>${error?`<div class="node-unavailable"><p>${esc(error)}</p></div>`:''}<p class="node-observed">${connection?.last_seen?'最近通信 · '+esc(dateTime(connection.last_seen)):'正在等待连接确认'}</p>${admin()?`<div class="node-actions">
-      <button class="node-open" data-share-registry="${n.id}" aria-label="生成 ${esc(n.name)} 的共享注册链接">共享链接 ↗</button>${reconnectButton(n)}<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
+      ${reconnectButton(n)}<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
       <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button></div>`:''}</article>`;
 }
 function reconnectButton(n){
@@ -164,61 +177,127 @@ function nodeKindControls(){
 }
 function clearShareResult(){
   $('registryShareURL').value='';$('registryShareResult').hidden=true;
+  $('registryShareRetry').hidden=true;
   $('registryShareCopy').disabled=true;$('registryShareStatus').textContent='';$('registryShareError').textContent='';
 }
+function shareMode(creating){
+  $('registrySharePicker').hidden=creating;
+  $('registryShareCopy').hidden=creating;
+  $('registryShareClose').hidden=creating;
+  $('registryShareForm').hidden=!creating;
+  $('registryShareBack').hidden=!creating;
+  $('registryShareSubmit').hidden=!creating;
+  $('registryShareTitle').textContent=creating?'新建邀请码':'创建邀请链接';
+}
+function shareBusy(busy){
+  $('registryShareSubmit').disabled=busy;
+  $('registryShareBack').disabled=busy;
+  $('registryShareCreate').disabled=busy;
+}
 function resetShare(){
-  state.shareSequence++;state.sharing=null;clearShareResult();
-  $('registryShareNode').textContent='';$('registryShareHint').textContent='';
-  $('registryShareInvitation').innerHTML='';$('registryShareInvitation').disabled=true;
+  state.shareSequence++;
+  clearShareResult();
+  shareMode(false);
+  shareBusy(false);
+  $('registryShareForm').reset();
+  $('shareNodeChoices').replaceChildren();
+  $('registryShareTarget').replaceChildren();
+  $('registryShareCreate').classList.remove('primary');
+  $('registryShareHint').textContent='';
+  $('registryShareInvitation').replaceChildren();
+  $('registryShareInvitation').disabled=true;
+}
+function shareOptions(options){
+  const select=$('registryShareInvitation');
+  select.innerHTML=options;
+  select.disabled=select.options.length<2;
+  $('registryShareCreate').classList.toggle('primary',select.disabled);
+  $('registryShareHint').textContent=select.disabled?'暂无可用邀请码，请先新建邀请码。':'选择邀请码后自动生成链接，仅分享给受邀人。';
 }
 async function shareRegistry(id){
-  if(!admin())return;
-  const node=state.data?.nodes.find(n=>n.id===id&&n.kind==='registry');if(!node)return;
-  resetShare();state.sharing=id;
+  if(!admin()||!state.data)return;
+  const nodes=state.data.nodes.filter(n=>n.kind==='registry');
+  const target=id||nodes.find(n=>n.online)?.id||nodes[0]?.id;
+  if(!target)return;
+  resetShare();
   const sequence=state.shareSequence;
-  $('registryShareNode').textContent=`${node.name} · ${node.url}`;
-  $('registryShareInvitation').innerHTML='<option value="">正在读取邀请码…</option>';
+  const select=$('registryShareTarget');
+  for(const n of nodes)select.add(new Option(`${n.name} · ${n.url}`,n.id));
+  select.value=target;
+  select.disabled=nodes.length===1;
+  $('registryShareInvitation').add(new Option('正在读取邀请码…',''));
   $('registryShareDialog').showModal();
   try{
-    const options=await window.MembersUI.invitationOptions();if(sequence!==state.shareSequence)return;
-    $('registryShareInvitation').innerHTML=options;
-    const available=$('registryShareInvitation').options.length>1;
-    $('registryShareInvitation').disabled=!available;
-    $('registryShareHint').textContent=available?'选择邀请码后自动生成注册链接。':'暂无可用邀请码，点击加号创建。';
-  }catch(error){if(sequence===state.shareSequence)$('registryShareError').textContent=error.message;}
+    const options=await window.MembersUI.invitationOptions();
+    if(sequence===state.shareSequence)shareOptions(options);
+  }catch(error){
+    if(sequence!==state.shareSequence)return;
+    $('registryShareInvitation').replaceChildren(new Option('读取邀请码失败',''));
+    $('registryShareError').textContent=error.message;
+  }
+}
+async function createShare(event){
+  event.preventDefault();
+  if(!admin()||$('registryShareSubmit').disabled||event.target.hidden)return;
+  const sequence=++state.shareSequence;
+  shareBusy(true);
+  $('registryShareError').textContent='';
+  $('registryShareStatus').textContent='正在创建邀请码…';
+  try{
+    const options=await window.MembersUI.invitationOptions(event.target);
+    if(sequence!==state.shareSequence)return;
+    shareOptions(options);
+    shareMode(false);
+    if(!$('registryShareInvitation').value){
+      shareBusy(false);
+      $('registryShareStatus').textContent='';
+      $('registryShareError').textContent='新建的邀请码已不可用，请重新选择。';
+      return;
+    }
+    await generateShare();
+    if($('registryShareDialog').open&&!$('registryShareCopy').disabled)$('registryShareCopy').focus();
+  }catch(error){
+    if(sequence!==state.shareSequence)return;
+    $('registryShareStatus').textContent='';
+    $('registryShareError').textContent=error.message;
+    shareBusy(false);
+  }
 }
 async function generateShare(){
   clearShareResult();
-  const id=state.sharing,invitationID=$('registryShareInvitation').value;
+  const id=$('registryShareTarget').value,invitationID=$('registryShareInvitation').value;
+  if(!id||!invitationID||!admin()){shareBusy(false);return;}
   const sequence=++state.shareSequence;
-  if(!id||!invitationID||!admin())return;
+  shareBusy(true);
   $('registryShareInvitation').disabled=true;$('registryShareStatus').textContent='正在生成注册链接…';
   try{
     const result=await api(`/api/cluster/nodes/${id}/registration-link`,{method:'POST',body:JSON.stringify({invitation_id:invitationID})});
     if(sequence!==state.shareSequence)return;
     $('registryShareURL').value=result.url;$('registryShareResult').hidden=false;$('registryShareCopy').disabled=false;
     $('registryShareStatus').textContent='链接已生成，可复制并发给使用者。';
-  }catch(error){if(sequence===state.shareSequence){$('registryShareStatus').textContent='';$('registryShareError').textContent=error.message;}}
-  finally{if(sequence===state.shareSequence)$('registryShareInvitation').disabled=false;}
+  }catch(error){
+    if(sequence!==state.shareSequence)return;
+    $('registryShareStatus').textContent='';
+    $('registryShareError').textContent=error.message;
+    $('registryShareRetry').hidden=false;
+  }
+  finally{if(sequence===state.shareSequence){
+    $('registryShareInvitation').disabled=false;
+    shareBusy(false);
+  }}
 }
-function renderAllocations(){
-  const data=state.data;if(!data)return;
-  const query=$('allocationSearch').value.trim().toLowerCase();
-  const expanded=new Map([...$('allocationRows').querySelectorAll('details[data-owner]')].map(el=>[el.dataset.owner,el.open]));
-  const rows=data.members.filter(m=>!query||[m.username,...m.nodes.flatMap(n=>[n.name,...n.containers.flatMap(c=>[c.name,c.id])])].join(' ').toLowerCase().includes(query));
-  const memberCount=data.members.filter(m=>m.username).length;
-  const matchedMembers=rows.filter(m=>m.username).length;
-  $('allocationResultCount').textContent=query?`${matchedMembers} / ${memberCount} 名使用者`:`${memberCount} 名使用者`;
-  const regular=rows.filter(m=>m.username);
-  const unassigned=rows.filter(m=>!m.username);
-  const renderUser=m=>`<details class="allocation-user" data-owner="${esc(m.username)}" ${query||(expanded.get(m.username)??false)?'open':''}>
-    <summary>
-      <span class="allocation-avatar" aria-hidden="true">${esc(Array.from(m.username||'?')[0].toUpperCase())}</span>
-      <span class="allocation-identity"><strong>${esc(m.username||'未归属容器')}</strong>${!m.username?'<small>不计入使用者人数</small>':''}</span>
-      <span class="allocation-counts">${m.count} 个容器 · ${m.nodes.length} 个节点</span>${admin()&&m.registered&&m.id?`<span class="allocation-account-actions">
-      <button data-reset-member="${esc(m.id)}">重置密码</button>
-      <button class="danger" data-delete-member="${esc(m.id)}">删除使用者</button></span>`:''}<span class="allocation-chevron" aria-hidden="true">›</span></summary>
-    <div class="allocation-content">${m.nodes.map(n=>`<section class="allocation-node">
+function matchingAllocations(member,query){
+  if([member.username||'未归属容器',member.id].join(' ').toLowerCase().includes(query))return [member];
+  const nodes=member.nodes.flatMap(n=>{
+    if(n.name.toLowerCase().includes(query))return [n];
+    const containers=n.containers.filter(c=>[c.name,c.id].join(' ').toLowerCase().includes(query));
+    return containers.length?[{...n,containers}]:[];
+  });
+  return nodes.length?[{...member,nodes,count:nodes.reduce((sum,n)=>sum+n.containers.length,0)}]:[];
+}
+function allocationNode(n,index){
+  const {items,page,pages}=directoryPage(n.containers,index);
+  return `<section class="allocation-node" data-node="${esc(n.id)}" data-page-index="${page}">
       <h3>
       <a data-open-node="${n.id}" href="/nodes/${n.id}/#containers">
       <svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>${esc(n.name)} <span aria-hidden="true">↗</span></a><small>${n.containers.length} 个容器</small></h3>
@@ -226,13 +305,46 @@ function renderAllocations(){
       <table>
       <thead>
       <tr><th scope="col">容器 / ID</th><th scope="col">记录来源</th><th scope="col">扫描时状态</th></tr></thead>
-      <tbody>${n.containers.map(c=>`<tr>
+      <tbody>${items.map(c=>`<tr>
       <td><strong>${esc(c.name)}</strong><small class="sub mono">${esc(c.id)}</small></td>
       <td>
       <span class="resource-tag">${c.managed?'已接管':'扫描发现'}</span></td>
       <td>
-      <span class="resource-tag" ${c.state==='running'?'data-tone="success"':''}>${esc(c.state||'尚无扫描状态')}</span><small class="sub">${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td></tr>`).join('')}</tbody></table></div></section>`).join('')||`<p class="empty">${data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}</div></details>`;
-  $('allocationRows').innerHTML=[...regular,...unassigned].map(renderUser).join('')||`<div class="cluster-empty"><h3>${query?'没有匹配的使用者或容器':'暂无使用者容器记录'}</h3><p>${query?'试试其他使用者、节点名称或容器 ID。':'节点接入并分配容器后，可在这里查看归属。'}</p></div>`;
+      <span class="resource-tag" ${c.state==='running'?'data-tone="success"':''}>${esc(c.state||'尚无扫描状态')}</span><small class="sub">${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td></tr>`).join('')}</tbody></table></div>
+      ${pages===1?'':`<nav class="directory-pager" aria-label="${esc(n.name)} 容器分页">
+        <button data-container-page="${page-1}" ${page===0?'disabled':''}>上一页</button>
+        <span role="status">第 ${page+1} / ${pages} 页</span>
+        <button data-container-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button>
+      </nav>`}</section>`;
+}
+function renderAllocations(){
+  const data=state.data;if(!data)return;
+  const query=$('allocationSearch').value.trim().toLowerCase();
+  const previous=new Map();
+  const container=$('allocationRows');
+  if(container.dataset.query===query){
+    for(const el of container.querySelectorAll('details[data-owner]')){
+      const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
+      previous.set(el.dataset.owner,{open:el.open,pages});
+    }
+  }
+  container.dataset.query=query;
+  const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
+  const memberCount=data.members.filter(m=>m.username).length;
+  const matchedMembers=rows.filter(m=>m.username).length;
+  $('allocationResultCount').textContent=query?`${matchedMembers} / ${memberCount} 名使用者`:`${memberCount} 名使用者`;
+  const regular=rows.filter(m=>m.username);
+  const unassigned=rows.filter(m=>!m.username);
+  const renderUser=m=>`<details class="allocation-user" data-owner="${esc(m.username)}" ${(previous.get(m.username)?.open??!!query)?'open':''}>
+    <summary>
+      <span class="allocation-avatar" aria-hidden="true">${esc(Array.from(m.username||'?')[0].toUpperCase())}</span>
+      <span class="allocation-identity"><strong>${esc(m.username||'未归属容器')}</strong>${!m.username?'<small>不计入使用者人数</small>':''}</span>
+      <span class="allocation-counts">${m.count} 个容器 · ${m.nodes.length} 个节点</span>${admin()&&m.registered&&m.id?`<span class="allocation-account-actions">
+      <button data-reset-member="${esc(m.id)}">重置密码</button>
+      <button class="danger" data-delete-member="${esc(m.id)}">删除使用者</button></span>`:''}<span class="allocation-chevron" aria-hidden="true">›</span></summary>
+    <div class="allocation-content">${m.nodes.map(n=>allocationNode(n,previous.get(m.username)?.pages.get(n.id)||0)).join('')||
+      `<p class="empty">${data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}</div></details>`;
+  container.innerHTML=allocations.slice([...regular,...unassigned]).map(renderUser).join('')||`<div class="cluster-empty"><h3>${query?'没有匹配的使用者或容器':'暂无使用者容器记录'}</h3><p>${query?'试试其他使用者、节点名称或容器 ID。':'节点接入并分配容器后，可在这里查看归属。'}</p></div>`;
 }
 async function refresh(){
   if(!platform.user||platform.nodeID)return;
@@ -310,8 +422,9 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   state.epoch++;state.opening=false;state.unavailableTarget=null;$('nodeUnavailableRetry').disabled=false;state.data=null;state.refreshFailed=false;state.pending=null;state.editing=null;state.removing=null;state.filter='all';state.nodesHTML='';busy(false);
   state.reconnecting.clear();state.reconnectErrors.clear();
   document.body.classList.remove('control-room');
-  $('clusterSearch').value='';$('allocationSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
-  for(const id of ['clusterOnline','clusterContainers','clusterOwners','allocationContainerCount','allocationOwnerCount','allocationNodeCount'])$(id).textContent='—';
+  collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
+  $('clusterSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
+  for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
   $('allocationResultCount').textContent='';$('allocationStatus').textContent='';delete $('allocationStatus').dataset.state;
   $('clusterHealth').textContent='正在连接集群…';$('clusterHealth').parentElement.dataset.state='empty';$('clusterChecked').textContent='正在获取节点状态…';
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter==='all')));
@@ -324,6 +437,16 @@ $('nodeUnavailableClose').addEventListener('click',()=>$('nodeUnavailableDialog'
 $('clusterNodes').addEventListener('click',openNode);
 $('allocationRows').addEventListener('click',openNode);
 $('allocationRows').addEventListener('click',event=>{
+  const page=event.target.closest('[data-container-page]');
+  if(page){
+    const section=page.closest('.allocation-node');
+    section.dataset.pageIndex=page.dataset.containerPage;
+    const owner=section.closest('details').dataset.owner;
+    renderAllocations();
+    const group=[...$('allocationRows').children].find(el=>el.dataset.owner===owner);
+    group.querySelector(`[data-node="${section.dataset.node}"] h3 a`).focus();
+    return;
+  }
   const reset=event.target.closest('[data-reset-member]');
   if(reset&&admin()){event.preventDefault();event.stopPropagation();const member=state.data?.members.find(m=>m.id===reset.dataset.resetMember);if(member)window.MembersUI.resetPassword(member.id,member.username);return;}
   const button=event.target.closest('[data-delete-member]');if(!button||!admin())return;
@@ -332,7 +455,6 @@ $('allocationRows').addEventListener('click',event=>{
   window.MembersUI.confirmDelete(member.id,member.username,async()=>{if(state.pending)await state.pending;await refresh();});
 });
 $('clusterRefresh').addEventListener('click',refresh);$('allocationsRefresh').addEventListener('click',refresh);
-$('allocationSearch').addEventListener('input',renderAllocations);
 $('clusterSearch').addEventListener('input',renderNodes);
 document.querySelectorAll('[data-node-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.nodeFilter;renderNodes();}));
 $('clusterAdd').addEventListener('click',()=>edit());
@@ -350,14 +472,25 @@ $('clusterNodes').addEventListener('click',e=>{
   state.removing=state.data.nodes.find(n=>n.id===remove.dataset.removeNode);if(!state.removing)return;
   $('nodeRemoveDescription').textContent=state.removing.kind==='registry'?`移除 ${state.removing.name} 并断开注册连接？此入口将无法办理注册；registry 保存的总控绑定与会话仍会保留。`:`从总控移除 ${state.removing.name}？`;$('nodeRemoveError').textContent='';$('nodeRemoveDialog').showModal();
 });
+$('clusterInvite').addEventListener('click',()=>shareRegistry());
 $('registryShareInvitation').addEventListener('change',generateShare);
+$('registryShareRetry').addEventListener('click',generateShare);
+$('registryShareTarget').addEventListener('change',()=>{if($('registryShareForm').hidden)generateShare();});
 $('registryShareClose').addEventListener('click',()=>{resetShare();$('registryShareDialog').close();});
 $('registryShareDialog').addEventListener('cancel',resetShare);
-$('registryShareDialog').addEventListener('close',()=>{if(state.sharing)resetShare();});
+$('registryShareDialog').addEventListener('close',()=>{if(!$('registryShareDialog').open)resetShare();});
 $('registryShareCreate').addEventListener('click',()=>{
-  resetShare();$('registryShareDialog').close();showPage('members');
-  $('memberInvitationForm').scrollIntoView({behavior:'instant',block:'center'});$('memberInvitationLabel').focus({preventScroll:true});
+  clearShareResult();
+  window.MembersUI.prepareShare(state.data.nodes);
+  shareMode(true);
+  $('registryShareForm').elements.label.focus();
 });
+$('registryShareBack').addEventListener('click',()=>{
+  shareMode(false);
+  $('registryShareCreate').focus();
+  generateShare();
+});
+$('registryShareForm').addEventListener('submit',createShare);
 $('registryShareCopy').addEventListener('click',async()=>{
   const url=$('registryShareURL').value,sequence=state.shareSequence;if(!url)return;
   try{await AlphaClipboard.writeText(url);if(sequence===state.shareSequence)$('registryShareStatus').textContent='链接已复制。';}
