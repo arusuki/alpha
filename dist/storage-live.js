@@ -1,10 +1,10 @@
 'use strict';
 window.StorageWorkspace = (() => {
-  const dialog = $('liveStorage'), route = '/api/jobs/workspace';
+  const dialog = $('liveStorage'), route = '/api/storage/workspace';
   const kinds = {directory:'目录',file:'文件',symlink:'符号链接',other:'特殊文件',unavailable:'无法读取'};
   const interval = 5*60*1000;
   let session, generation=0, timer, pending=false, source=0, parts=[], offset=0, last, usageAt=0;
-  let rows=[], measured=new Map(), selectedTarget, target, checkAt=0;
+  let rows=[], measured=new Map(), selectedTarget, target, checkAt=0, listAt=0;
   const current = () => target.sources[source];
   const alias = () => [current().alias,...parts].join('/');
   const post = body => api(route,{method:'POST',body:JSON.stringify(body)});
@@ -46,9 +46,8 @@ window.StorageWorkspace = (() => {
         activate(data.workspace);
         return;
       }
-      const all=data.containers || [];
-      const count=all.filter(t=>t.sources.length).length;
-      $('livePlan').textContent=count ? `运行中 ${all.length} 个业务容器，${count} 个可挂载。启动后可直接切换目录。` : '当前节点没有可挂载的业务容器。';
+      const count=data.available;
+      $('livePlan').textContent=count ? `运行中 ${data.total} 个业务容器，${count} 个可挂载。启动后可直接切换目录。` : '当前节点没有可挂载的业务容器。';
       $('liveStart').disabled=!count;
     } catch(error) {
       if(generation===token){$('livePlan').textContent='';setError(error.message);}
@@ -131,10 +130,10 @@ window.StorageWorkspace = (() => {
     clearTimeout(timer);
     if(visible() && session)timer=setTimeout(()=>{
       const due=!measuring && $('liveAuto').checked && !platform.active && Date.now()-usageAt>=interval;
-      refresh(due);
+      refresh(due,offset,measuring && Date.now()<listAt);
     },delay);
   }
-  async function refresh(measure, page=offset) {
+  async function refresh(measure, page=offset,usageOnly=false) {
     if(!target || pending || !visible())return;
     clearTimeout(timer);
     pending=true;
@@ -144,9 +143,10 @@ window.StorageWorkspace = (() => {
     setError('');
     try {
       if(Date.now()>=checkAt && !await checkMounts(token))return;
-      const data=await post({action:measure?'measure':'list',session:session.session,container:target.id,source,path:parts.join('/'),offset:page});
+      const location={action:'list',session:session.session,container:target.id,source,path:parts.join('/')};
+      const data=await post(usageOnly?{...location,usage_only:true}:{...location,offset:page,refresh_usage:measure});
       if(token!==generation)return;
-      offset=page;
+      if(!usageOnly){offset=page;listAt=Date.now()+20000;}
       render(data);
       const needs=!data.busy && $('liveAuto').checked && !usageAt && !platform.active;
       schedule(data.measuring?3000:needs?1500:20000,data.measuring);
@@ -164,8 +164,8 @@ window.StorageWorkspace = (() => {
     }
   }
   function render(data) {
-    $('liveTime').textContent='文件更新于 '+dateTime(data.observed_at);
-    $('liveDisk').textContent=`分区已用 ${fmt(data.used)} / ${fmt(data.total)} · ${percentLabel(data.used,data.total)}　可用 ${fmt(data.available)}`;
+    if(data.entries) $('liveTime').textContent='文件更新于 '+dateTime(data.observed_at);
+    if(data.entries) $('liveDisk').textContent=`分区已用 ${fmt(data.used)} / ${fmt(data.total)} · ${percentLabel(data.used,data.total)}　可用 ${fmt(data.available)}`;
     if(data.measurement && data.measurement.observed_at!==last?.observed_at) {
       last=data.measurement;
       usageAt=Date.now();
@@ -178,10 +178,10 @@ window.StorageWorkspace = (() => {
       (platform.active?'节点正在扫盘，暂停自动统计':last?'占比更新于 '+dateTime(last.observed_at):'目录占比待统计');
     const scope=current().destination==='/'?'合并视图含镜像层，业务挂载请单独查看。':'按本目录实际分配空间计算，未核算项显示为 —。';
     $('liveNote').textContent=status+'。'+(target.warning?target.warning+'。':'')+scope+(last?.errors?' 部分路径无法读取。':'');
-    const next=data.entries.sort((a,b)=>Number(b.kind==='directory')-Number(a.kind==='directory') || a.name.localeCompare(b.name));
-    const html=next.map((r,i)=>fileRow(r,i)).join('') || '<tr><td colspan="4">当前页没有文件</td></tr>';
+    if(data.entries)rows=data.entries.sort((a,b)=>Number(b.kind==='directory')-Number(a.kind==='directory') || a.name.localeCompare(b.name));
+    const html=rows.map((r,i)=>fileRow(r,i)).join('') || '<tr><td colspan="4">当前页没有文件</td></tr>';
     if($('liveFiles').innerHTML!==html)$('liveFiles').innerHTML=html;
-    rows=next;
+    if(!data.entries)return;
     $('livePrev').disabled=!offset;
     $('liveNext').disabled=!data.more;
     $('livePage').textContent=`第 ${offset/100+1} 页 · 本页 ${rows.length} 项`;

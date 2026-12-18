@@ -26,15 +26,12 @@ const storageColors = ['#4361d8','#168c8a','#b57932','#9670ca','#518c4a','#ca638
 const colorFor = key => { let hash = 0; for (const char of key) hash = (hash*31 + char.charCodeAt(0)) >>> 0; return storageColors[hash % storageColors.length]; };
 const {percent,percentLabel} = DiskCapacity;
 function message(text) { $('message').textContent = text; $('message').hidden = !text; }
-function validate(data) { return SnapshotData.validate(data); }
 
 function load(data, source, preparedUsage, preserveExplorer=false) {
-  if (!preparedUsage) validate(data);
-  const nextUsage = preparedUsage || Usage.build(data);
   const sameHost = snapshot && snapshot.host === data.host;
-  if (preparedUsage && (!snapshot || snapshot.job_id !== data.job_id)) selected = null;
+  if (!snapshot || snapshot.job_id !== data.job_id) selected = null;
   const previousExplorer = preserveExplorer ? savedExplorer(data.job_id) : null;
-  snapshot = data; usage = nextUsage; explorer = previousExplorer;
+  snapshot = data; usage = preparedUsage; explorer = previousExplorer;
   if (explorer) while (explorer.trail.length && !usage.inspect(explorer.trail[explorer.trail.length-1].path).known) explorer.trail.pop();
   containerColors = new Map([...usage.containers.keys()].sort().map((id,index) => [id,storageColors[index % storageColors.length]]));
   if (!sameHost) { query = ''; ownerFilter = null; stateFilter = 'all'; sortOrder = 'total-desc'; tablePage = 0; }
@@ -393,14 +390,15 @@ function directoryScanText(job,busy,current,pending) {
   const error=start && start.job===snapshot.job_id && start.path===current ? start.message : failed && (job.error || '扫描已停止。');
   if(error)return error+' 保留上次结果。';
   if(pending)return platform.user.role==='admin' ? '点击灰块，读取并拆分这部分占用。' : '待分析区块需要管理员扫描。';
-  if(job?.status==='completed' && job.config.incremental_path===current && job.finished_at)return '目录更新于 '+dateTime(job.finished_at);
+  if(job?.status==='completed' && job.incremental_path===current && job.finished_at)return '目录更新于 '+dateTime(job.finished_at);
   return '';
 }
 function refreshDirectoryScan() {
   if (!selected || !explorer?.trail.length || !$('directoryStatus') || !platform.user) return;
   const p=platform, current=explorer.trail.at(-1).path;
-  const job=p.jobs.find(j=>j.trigger==='incremental' && j.config?.base_job_id===snapshot.job_id &&
-    (j.config.incremental_path===current || current.startsWith(j.config.incremental_path.replace(/\/$/,'')+'/')));
+  const directory=p.directoryJob;
+  const job=directory && directory.base_job_id===snapshot.job_id && (directory.incremental_path===current ||
+    current.startsWith(directory.incremental_path.replace(/\/$/,'')+'/')) ? directory : null;
   const busy=job && ['queued','running','cancelling'].includes(job.status);
   const reading=p.changesLoad && p.changesLoad.id===snapshot.job_id;
   const readError=p.changesError?.id===snapshot.job_id ? p.changesError?.message : '';
@@ -415,7 +413,7 @@ function refreshDirectoryScan() {
 }
 function refreshSyncOption(current,job,admin) {
   const p=platform;
-  const allowed=admin && !$('directoryDepthControl').hidden && p.followLatest && snapshot.job_id===p.latest && p.schedule?.scan_mode==='normal';
+  const allowed=admin && !$('directoryDepthControl').hidden && p.followLatest && snapshot.job_id===p.latest?.id && p.schedule?.scan_mode==='normal';
   $('directorySyncLabel').hidden=!allowed;
   if(!allowed || explorer.sync?.path!==current)explorer.sync=null;
   const sync=explorer.sync;

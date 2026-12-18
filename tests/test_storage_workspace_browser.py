@@ -94,8 +94,8 @@ os.execv(cmd, [cmd]+args)
         errors = []
         page.on('pageerror', lambda exc: errors.append(str(exc)))
         actions = []
-        page.on('request', lambda r: actions.append(r.post_data_json['action'])
-                if r.url.endswith('/jobs/workspace') and r.method == 'POST' else None)
+        page.on('request', lambda r: actions.append(r.post_data_json)
+                if r.url.endswith('/storage/workspace') and r.method == 'POST' else None)
         page.goto(control+'/nodes/'+node+'/#overview')
         page.locator('#openLiveStorage').click()
         expect(page.locator('#livePlan')).to_contain_text('2 个可挂载')
@@ -110,7 +110,8 @@ os.execv(cmd, [cmd]+args)
             print(page.locator('#liveNote').inner_text(), page.locator('#liveError').inner_text(), errors)
             raise
         assert '%' in page.locator('#liveMap').inner_text()
-        assert actions.count('measure') == 1
+        assert sum(bool(a.get('refresh_usage')) for a in actions) == 1
+        assert any(a.get('usage_only') for a in actions) and all(a['action']!='measure' for a in actions)
         page.locator('#liveAuto').uncheck()
         page.locator('#liveMap button').filter(has_text='models').click()
         expect(page.locator('#liveFiles')).to_contain_text('weights')
@@ -119,7 +120,7 @@ os.execv(cmd, [cmd]+args)
         expect(page.locator('#liveFiles')).to_contain_text('new.ckpt')
         page.locator('#liveMeasure').click()
         expect(page.locator('#liveMap')).to_contain_text('weights', timeout=10000)
-        assert actions.count('measure') == 2
+        assert sum(bool(a.get('refresh_usage')) for a in actions) == 2
         page.locator('#liveTarget').select_option(other)
         expect(page.locator('#liveFiles')).to_contain_text('beta.txt')
         expect(page.locator('#liveAlias')).to_contain_text('/'+root.name+'-beta/workspace')
@@ -133,7 +134,7 @@ os.execv(cmd, [cmd]+args)
         page.locator('#liveHide').click()
         page.locator('#openLiveStorage').click()
         expect(page.locator('#liveFiles')).to_contain_text('models/')
-        assert actions.count('open') == 1
+        assert sum(a['action']=='open' for a in actions) == 1
         page.locator('#liveSources button').filter(has_text='合并视图').click()
         page.locator('#liveFiles button').filter(has_text='tmp/').click()
         expect(page.locator('#liveFiles')).to_contain_text('new.ckpt')
@@ -147,7 +148,7 @@ os.execv(cmd, [cmd]+args)
         page.locator('#liveTarget').select_option(third)
         expect(page.locator('#liveFiles')).to_contain_text('gamma.txt')
         rebuilt, = sessions()
-        assert rebuilt != live and actions.count('sync') == 1
+        assert rebuilt != live and sum(a['action']=='sync' for a in actions) == 1
         page.set_viewport_size(dict(width=390, height=844))
         assert page.locator('#liveStorage').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
         page.once('dialog', lambda d: d.accept())

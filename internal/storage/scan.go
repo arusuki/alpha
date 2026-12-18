@@ -53,7 +53,6 @@ type (
 	Scanner   struct {
 		Ledger                                map[string]InodeRecord
 		currentRecord                         InodeRecord
-		Analysis                              *FileAnalysis
 		Config                                Config
 		Mounts                                []MountInfo
 		Progress                              func(object) error
@@ -266,9 +265,7 @@ func (s *Scanner) begin(path string, root bool) (*Node, *os.File) {
 		s.seen[key] = path
 	}
 	n.Allocated = st.Blocks * 512
-	if s.Analysis != nil {
-		s.Analysis.observe(path, st)
-	}
+
 	// Directories and special files contribute allocated blocks, but no logical length.
 	if mode == syscall.S_IFREG || mode == syscall.S_IFLNK {
 		n.Apparent = max(int64(0), st.Size)
@@ -580,21 +577,20 @@ func (s *Scanner) filesystems() []object {
 const snapshotVersion = 6
 
 type Snapshot struct {
-	Accounting        []InodeRecord                `json:"incremental_accounting,omitempty"`
-	Revision          int64                        `json:"revision"`
-	UpdatedAt         string                       `json:"updated_at,omitempty"`
-	DirectoryAnalyses map[string]DirectoryAnalysis `json:"directory_analyses,omitempty"`
-	SchemaVersion     int                          `json:"schema_version"`
-	Host              string                       `json:"host"`
-	FinishedAt        string                       `json:"finished_at"`
-	Docker            object                       `json:"docker"`
-	Tree              *Node                        `json:"tree"`
-	Resources         []Resource                   `json:"resources"`
-	Containers        []Container                  `json:"containers"`
-	Filesystems       []object                     `json:"filesystems"`
-	Warnings          []Warning                    `json:"warnings"`
-	Scan              object                       `json:"scan"`
-	JobID             string                       `json:"job_id,omitempty"`
+	Accounting    []InodeRecord `json:"incremental_accounting,omitempty"`
+	Revision      int64         `json:"revision"`
+	UpdatedAt     string        `json:"updated_at,omitempty"`
+	SchemaVersion int           `json:"schema_version"`
+	Host          string        `json:"host"`
+	FinishedAt    string        `json:"finished_at"`
+	Docker        object        `json:"docker"`
+	Tree          *Node         `json:"tree"`
+	Resources     []Resource    `json:"resources"`
+	Containers    []Container   `json:"containers"`
+	Filesystems   []object      `json:"filesystems"`
+	Warnings      []Warning     `json:"warnings"`
+	Scan          object        `json:"scan"`
+	JobID         string        `json:"job_id,omitempty"`
 }
 
 func buildSnapshot(ctx context.Context, c Config, progress func(object) error) (*Snapshot, error) {

@@ -11,8 +11,8 @@ CREATE TABLE migration_archive (
  source TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data))
 );`
 
-// Schema 48 only changed provider settings. Archive those values as stored.
-func retiredSchemaStep(*sql.Tx) error { return nil }
+//go:embed archive_storage.sql
+var archiveStorage string
 
 //go:embed archive_worker.sql
 var archiveWorker string

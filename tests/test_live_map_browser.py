@@ -30,13 +30,13 @@ sample['filesystems'] = [dict(device='1', mount='/', fs='ext4', total=100*gib, u
                               available=30*gib, scanned=60*gib, unexplained=10*gib)]
 base = dict(id=record, status='completed', trigger='manual', created_at=1, finished_at=2,
             created_by='admin', allocated=60*gib, config={}, snapshot_revision=0)
-state = dict(jobs=[base], directory_jobs=[], active=None, latest_id=record, interval_minutes=0, scan_mode='normal')
+state = dict(recent=[base], record_revision=0, active=None, latest=base, interval_minutes=0, scan_mode='normal')
 requests, scans = [], []
 
 
 def finish(parent):
     job = state['active']
-    assert job['config']['incremental_path'] == parent['path']
+    assert job['incremental_path'] == parent['path']
     path = parent['path']
     parent.update(omitted_entries=0, children=[
         node(path+'/MNIST-v2', 20, omitted_entries=40),
@@ -45,8 +45,9 @@ def finish(parent):
     sample['revision'] += 1
     sample['updated_at'] = '2026-09-13T12:00:00Z'
     job.update(status='completed', finished_at=4)
+    state['directory_job'] = job
     state['active'] = None
-    base['snapshot_revision'] = sample['revision']
+    state['record_revision'] = base['snapshot_revision'] = sample['revision']
 
 
 class Handler(NodeHandler):
@@ -69,9 +70,9 @@ class Handler(NodeHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         scans.append(body)
         job = dict(id='b'*32, status='running', trigger='incremental', created_at=3, created_by='admin',
-                   config=dict(base_job_id=record, base_revision=body['revision'], incremental_path=body['path']),
+                   base_job_id=record, incremental_path=body['path'],
                    progress=dict(entries=100, phase='directory'))
-        state.update(active=job, directory_jobs=[job])
+        state.update(active=job, directory_job=None)
         self.respond(job, 202)
 
 

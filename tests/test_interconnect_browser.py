@@ -24,7 +24,7 @@ def worker_fixture(index):
 
         def do_GET(self):
             if self.path == '/api/worker/info':
-                return self.respond(dict(id=identity, mode='worker', protocol=14))
+                return self.respond(dict(id=identity, mode='worker', protocol=15))
             if self.path == '/api/worker/inventory':
                 return self.respond(dict(containers=[], services=[], filesystems=[], gpu=dict(devices=[])))
             if self.path == '/api/containers/interconnect':

@@ -1,6 +1,6 @@
 // Browser fixtures only: independently project existing scan fixtures to the
 // server view contract. Production accounting is implemented in Go.
-const Usage=require('../dist/usage.js');
+const Usage=require('./fixture_usage');
 function viewFixture(data,path='') {
  const u=Usage.build(data), nodes=new Map();
  function add(n) {

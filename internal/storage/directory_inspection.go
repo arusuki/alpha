@@ -9,59 +9,32 @@ import (
 	"project-alpha/internal/fsutil"
 )
 
-// DirectoryInspection specifies physical paths, retained detail and file analysis.
-type DirectoryInspection struct {
-	Paths        []string
-	RetainPaths  []string
-	Seed         []InodeRecord
-	AnalyzeFiles bool
-}
-
-func InspectDirectories(ctx context.Context, c Config, inspection DirectoryInspection, progress func(object) error) (*physicalScan, error) {
-	for _, path := range inspection.Paths {
-		checked, err := validateDetailPath(path, c, "")
-		if err != nil {
-			return nil, err
-		}
-		if checked != path {
-			return nil, fmt.Errorf("目录路径已改变，请重新扫描：%s", path)
-		}
+func inspectDirectory(ctx context.Context, request helperRequest, progress func(object) error) (*physicalScan, error) {
+	if len(request.Paths) != 1 {
+		return nil, fmt.Errorf("请指定一个检查目录")
 	}
-	if len(inspection.Paths) == 0 {
-		return nil, fmt.Errorf("缺少检查目录")
-	}
-	result, err := collectRequest(ctx, helperRequest{Version: 1, Config: c, Paths: inspection.Paths, RetainPaths: inspection.RetainPaths, Seed: inspection.Seed, StrictPaths: true, Mounts: mountTable(), AnalyzeFiles: inspection.AnalyzeFiles}, progress)
+	path := request.Paths[0]
+	checked, err := validateDetailPath(path, request.Config, "")
 	if err != nil {
 		return nil, err
 	}
-	if result == nil || result.Tree == nil {
-		return nil, fmt.Errorf("目录检查未返回结果")
+	if checked != path {
+		return nil, fmt.Errorf("目录路径已改变，请重新扫描：%s", path)
 	}
-	// Verify the paths actually walked as well as the preflight resolution:
-	// Scan canonicalizes roots again, and a symlink can change between calls.
-	for _, root := range result.Tree.Children {
-		matched := false
-		for _, path := range inspection.Paths {
-			if root.Path == path {
-				matched = true
-				break
-			}
-		}
-		if !matched || root.Kind == "symlink" {
-			return nil, fmt.Errorf("检查期间目录路径已改变：%s", root.Path)
-		}
+	request.Version = 1
+	request.StrictPaths = true
+	request.Mounts = mountTable()
+	result, err := collectRequest(ctx, request, progress)
+	if err != nil {
+		return nil, err
 	}
-	for _, path := range inspection.Paths {
-		covered := false
-		for _, root := range result.Tree.Children {
-			if within(path, root.Path) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			return nil, fmt.Errorf("目录检查遗漏了请求路径：%s", path)
-		}
+	if result == nil || result.Tree == nil || result.Accounting == nil || len(result.Tree.Children) != 1 {
+		return nil, fmt.Errorf("目录检查结果与请求不一致")
+	}
+	// The scan resolves the root again after preflight. Reject a changed symlink.
+	root := result.Tree.Children[0]
+	if root == nil || root.Path != path || root.Kind == "symlink" {
+		return nil, fmt.Errorf("检查期间目录路径已改变：%s", path)
 	}
 	return result, nil
 }

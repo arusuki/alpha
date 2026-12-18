@@ -13,21 +13,20 @@ import (
 
 // Handler exposes storage routes through the authenticated platform server.
 type Handler struct {
-	*Service
+	DB            *Store
+	Manager       *Manager
 	views         snapshotViewCache
 	workspaceNode nodeWorkspace
 }
 
 func NewHandler(db *Store, manager *Manager) *Handler {
-	return &Handler{Service: NewService(db, manager), workspaceNode: nodeWorkspace{run: runDocker}}
+	return &Handler{DB: db, Manager: manager, workspaceNode: nodeWorkspace{run: runDocker}}
 }
-
-var jobRoute = regexp.MustCompile(`^/api/jobs/([a-f0-9]{32})(/cancel|/view|/snapshot|/expand|/changes|/events|/overview|/containers|/owners|/container|/directory)?$`)
 
 func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	route, method := r.URL.Path, r.Method
 	switch route {
-	case "/api/jobs/workspace":
+	case httpapi.StorageWorkspacePath:
 		return s.workspace(w, r, user)
 	case httpapi.MemberDiskPath:
 		if method == "GET" {
@@ -36,7 +35,7 @@ func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		}
 	case "/api/state":
 		if method == "GET" {
-			return s.scanState()
+			return s.scanState(r)
 		}
 	case "/api/jobs":
 		return s.jobs(w, r, user)
@@ -55,32 +54,28 @@ func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		if method == "PUT" {
 			return s.assignOwner(w, r, user)
 		}
-	case "/api/snapshot":
-		if method == "GET" {
-			id, err := s.DB.latest()
-			if err != nil {
-				return 0, nil, err
-			}
-			if id == nil {
-				return 0, nil, httpapi.NewError(404, "还没有完成的扫描，请先在平台发起扫描")
-			}
-			return 0, nil, s.serveSnapshot(w, r, *id)
-		}
 	default:
-		if match := jobRoute.FindStringSubmatch(route); match != nil {
+		if match := httpapi.ScanJobRoute.FindStringSubmatch(route); match != nil {
 			return s.jobRequest(w, r, user, match[1], match[2])
 		}
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
-func (s *Handler) scanState() (int, any, error) {
+var scanIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+
+func (s *Handler) scanState(r *http.Request) (int, any, error) {
+	q := r.URL.Query()
+	id := q.Get("record")
+	if len(q) > 0 && (len(q) != 1 || len(q["record"]) != 1 || !scanIDPattern.MatchString(id)) {
+		return 0, nil, httpapi.NewError(400, "扫描记录标识无效")
+	}
 	db := s.DB
-	jobs, err := db.jobs(platform.Now() + 1)
+	latest, err := db.latest()
 	if err != nil {
 		return 0, nil, err
 	}
-	latest, err := db.latest()
+	active, err := db.taskSummary("status IN ('queued','running','cancelling')")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -88,26 +83,24 @@ func (s *Handler) scanState() (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	oldest, err := platform.Rows(db.SQL, "SELECT id,created_at FROM jobs WHERE trigger<>'incremental' ORDER BY created_at,id LIMIT 1")
-	if err != nil {
-		return 0, nil, err
-	}
-	var historyFloor any
-	if len(oldest) > 0 {
-		historyFloor = oldest[0]
-	}
-	var active any
-	directories, err := db.directoryJobs()
-	if err != nil {
-		return 0, nil, err
-	}
-	for _, j := range append(append([]object{}, directories...), jobs...) {
-		if activeStatus(j["status"].(string)) {
-			active = j
-			break
+	c := config.Value
+	state := object{"latest": latest, "active": active, "interval_minutes": c.IntervalMinutes, "scan_mode": c.ScanMode, "schedule_mode": c.ScheduleMode, "schedule_times": c.ScheduleTimes, "schedule_timezone": c.ScheduleTimezone}
+	if id != "" {
+		head, err := db.recordRevision(id)
+		if err != nil {
+			return 0, nil, err
+		}
+		state["record_revision"] = head
+		if head != nil && active["base_job_id"] != id {
+			state["directory_job"], err = db.taskSummary("trigger='incremental' AND json_extract(config,'$.base_job_id')=? ORDER BY created_at DESC", id)
+			if err != nil {
+				return 0, nil, err
+			}
 		}
 	}
-	return 200, object{"jobs": jobs, "directory_jobs": directories, "latest_id": latest, "active": active, "interval_minutes": config.Value.IntervalMinutes, "scan_mode": config.Value.ScanMode, "schedule_mode": config.Value.ScheduleMode, "schedule_times": config.Value.ScheduleTimes, "schedule_weekdays": config.Value.ScheduleWeekdays, "schedule_timezone": config.Value.ScheduleTimezone, "retain_records": config.Value.RetainRecords, "history_floor": historyFloor}, nil
+	// The dashboard shows at most three recent scans. History is paged separately.
+	state["recent"], err = db.jobSummaries(platform.Now()+1, 3)
+	return 200, state, err
 }
 
 func (s *Handler) jobs(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -169,36 +162,18 @@ func (s *Handler) assignOwner(w http.ResponseWriter, r *http.Request, user platf
 	if err = db.setOwner(httpapi.FieldString(value, "container_id"), owner, user.Username); err != nil {
 		return 0, nil, err
 	}
-	owners, err := db.owners()
-	return 200, object{"owners": owners}, err
+	return 200, object{"ok": true}, nil
 }
 
 func (s *Handler) jobRequest(w http.ResponseWriter, r *http.Request, user platform.User, id, action string) (int, any, error) {
 	switch r.Method {
 	case "GET":
 		switch action {
-		case "/events":
-			return 0, nil, s.streamSnapshot(w, r, id)
 		case "/view":
 			return s.serveSnapshotView(w, r, id)
-		case "/snapshot":
-			return 0, nil, s.serveSnapshot(w, r, id)
-		case "/changes":
-			values := r.URL.Query()["revision"]
-			if len(values) != 1 {
-				return 0, nil, httpapi.NewError(400, "请提供当前扫描记录版本")
-			}
-			revision, err := strconv.ParseInt(values[0], 10, 64)
-			if err != nil || revision < 0 {
-				return 0, nil, httpapi.NewError(400, "扫描记录版本无效")
-			}
-			changes, err := s.Changes(id, revision)
-			return 200, changes, err
 		case "":
 			job, err := s.DB.job(id)
 			return 200, job, err
-		case "/overview", "/containers", "/owners", "/container", "/directory":
-			return s.queryRecord(r, id, action[1:])
 		}
 	case "POST":
 		switch action {
@@ -218,26 +193,6 @@ func (s *Handler) jobRequest(w http.ResponseWriter, r *http.Request, user platfo
 		}
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
-}
-
-func (s *Handler) queryRecord(r *http.Request, id, operation string) (int, any, error) {
-	fields := map[string]json.RawMessage{}
-	for key, values := range r.URL.Query() {
-		if len(values) != 1 {
-			return 0, nil, httpapi.NewError(400, "查询参数不能重复")
-		}
-		if key == "offset" || key == "limit" {
-			n, err := strconv.Atoi(values[0])
-			if err != nil {
-				return 0, nil, httpapi.NewError(400, "分页参数无效")
-			}
-			fields[key] = json.RawMessage(strconv.Itoa(n))
-		} else {
-			fields[key], _ = json.Marshal(values[0])
-		}
-	}
-	result, err := s.Service.Query(id, operation, fields)
-	return 200, result, err
 }
 
 func (s *Handler) expand(w http.ResponseWriter, r *http.Request, user platform.User, id string) (int, any, error) {

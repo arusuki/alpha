@@ -55,7 +55,7 @@ func TestSnapshotWriterRollbackRetryAndIdentityChanges(t *testing.T) {
 	reduced.Children[1] = copyNode(reduced.Children[1])
 	reduced.Children[1].Name = "changed"
 	second.Tree = applyDirectoryReplacement(first.Tree, reduced, map[string]*Node{})
-	if _, err := db.SQL.Exec("CREATE TRIGGER fail_commit BEFORE INSERT ON snapshot_changes BEGIN SELECT RAISE(ABORT,'reject commit'); END"); err != nil {
+	if _, err := db.SQL.Exec("CREATE TRIGGER fail_commit BEFORE INSERT ON audit WHEN NEW.action='scan.expand' BEGIN SELECT RAISE(ABORT,'reject commit'); END"); err != nil {
 		t.Fatal(err)
 	}
 	if err := publish(first, &second); err == nil {

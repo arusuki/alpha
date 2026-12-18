@@ -34,12 +34,14 @@ type workspaceSession struct {
 }
 
 type workspaceRequest struct {
-	Action    string `json:"action"`
-	Container string `json:"container"`
-	Session   string `json:"session"`
-	Source    int    `json:"source"`
-	Path      string `json:"path"`
-	Offset    int    `json:"offset"`
+	Action       string `json:"action"`
+	Container    string `json:"container"`
+	Session      string `json:"session"`
+	Source       int    `json:"source"`
+	Path         string `json:"path"`
+	Offset       int    `json:"offset"`
+	RefreshUsage bool   `json:"refresh_usage"`
+	UsageOnly    bool   `json:"usage_only"`
 }
 
 const (
@@ -81,10 +83,13 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 			return 0, nil, err
 		}
 		switch q.Action {
-		case "list", "measure":
+		case "list":
+			if q.UsageOnly && (q.RefreshUsage || q.Offset != 0) {
+				return 0, nil, httpapi.NewError(400, "仅查询统计时不能刷新或翻页")
+			}
 			return h.workspaceNode.readDirectory(r.Context(), q)
 		case "open", "sync", "close":
-			if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 {
+			if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 || q.RefreshUsage || q.UsageOnly {
 				return 0, nil, httpapi.NewError(400, "节点运维容器由整个节点共享，不能指定单个挂载")
 			}
 		default:
@@ -123,7 +128,13 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	node.remember(existing, plan)
 	if q.Action == "status" {
 		if existing == nil {
-			return 200, object{"containers": plan.targets}, nil
+			available := 0
+			for _, t := range plan.targets {
+				if len(t.Sources) > 0 {
+					available++
+				}
+			}
+			return 200, object{"total": len(plan.targets), "available": available}, nil
 		}
 		return 200, object{"workspace": existing}, nil
 	}
@@ -197,6 +208,10 @@ func (s *workspaceSession) resolve(ctx context.Context, node *nodeWorkspace, q w
 		if q.Source < 0 || q.Source >= len(target.Sources) {
 			return "", httpapi.NewError(400, "请选择已挂载的存储来源")
 		}
+		if q.UsageOnly {
+			// Cached progress cannot initiate a Docker command or filesystem access.
+			return target.Sources[q.Source].Alias, nil
+		}
 		current, err := node.inspect(ctx, []string{target.ID})
 		if err != nil || target.started != current[0].started || target.Name != current[0].Name || !slices.Equal(target.Sources, current[0].Sources) {
 			return "", httpapi.NewError(409, "目标容器已变化或无法核实，请更新节点挂载")
@@ -212,6 +227,15 @@ func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest
 	if err != nil {
 		return 0, nil, err
 	}
+	key := measurementKey{session.Session, alias, q.Path}
+	if q.UsageOnly {
+		result := object{}
+		node.measurements.attach(node, key, false, result)
+		if result["measuring"] == true {
+			delete(result, "measurement")
+		}
+		return 200, result, nil
+	}
 	out, err := node.docker(ctx, "exec", session.Session, opsHelper, "workspace-helper", "list", alias, q.Path, strconv.Itoa(q.Offset))
 	if err != nil {
 		return 0, nil, httpapi.NewError(409, "无法读取目录，请检查路径、权限和运维容器状态："+err.Error())
@@ -221,7 +245,6 @@ func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest
 		return 0, nil, httpapi.NewError(502, "运维容器返回的目录格式无效")
 	}
 	result["observed_at"] = platform.Now()
-	key := measurementKey{session.Session, alias, q.Path}
-	node.measurements.attach(node, key, q.Action == "measure", result)
+	node.measurements.attach(node, key, q.RefreshUsage, result)
 	return 200, result, nil
 }

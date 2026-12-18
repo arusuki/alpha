@@ -139,6 +139,7 @@ func databaseAtVersion(t *testing.T, role string, version int) *platform.Databas
 		run(`UPDATE settings SET analysis_user_id='owner',value=json_set(value,'$.auto_agent_analyze',json('true'));
  UPDATE jobs SET analysis_user_id='owner',analysis_status='pending',analysis_error='kept';
  INSERT INTO snapshot_records VALUES('kept-scan',3,'/kept','{}');
+ INSERT INTO snapshot_changes VALUES('kept-scan','/kept',3);
  INSERT INTO member_cli_configs VALUES('alice','member','https://example.test','/bin/test');
  INSERT INTO container_cli_installs VALUES('kept-container','/bin/test','/tmp/kept')`)
 		if version == 50 {
@@ -165,7 +166,7 @@ func checkArchivedRows(t *testing.T, db *platform.Database, before map[string][]
 	t.Helper()
 	for name, rows := range before {
 		scan := name == "settings" || name == "jobs"
-		if !scan && !strings.HasPrefix(name, "agent_") && !strings.Contains(name, "assistant_") && !strings.Contains(name, "_cli_") {
+		if !scan && name != "snapshot_changes" && !strings.HasPrefix(name, "agent_") && !strings.Contains(name, "assistant_") && !strings.Contains(name, "_cli_") {
 			continue
 		}
 		archived, err := platform.Rows(db.SQL, "SELECT data FROM migration_archive WHERE source=?", name)

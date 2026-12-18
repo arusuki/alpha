@@ -59,14 +59,6 @@ func validateSnapshotOrigins(s *Snapshot) error {
 	return nil
 }
 
-// Keep the recursive frontier outside the node lookup. An ordinary JOIN lets
-// SQLite scan every node in the record for each descendant, holding up both
-// publication and changes reads (and cancellation waiting for their locks).
-const snapshotBranchCTE = `WITH RECURSIVE branch(path) AS (
- SELECT path FROM snapshot_nodes WHERE job_id=? AND path=?
- UNION ALL SELECT n.path FROM branch b CROSS JOIN snapshot_nodes n WHERE n.job_id=? AND n.parent=b.path
- )`
-
 // Children are stored separately; changing a child does not rewrite siblings or
 // a directory row whose own counters stayed the same. A fresh scan can also
 // produce equal values at new addresses, which is common when refreshing.

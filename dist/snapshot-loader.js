@@ -3,11 +3,15 @@
 // connects a small set of display nodes and never reconstructs the full scan.
 const SnapshotLoader = (() => {
   const stages = [['download','读取展示数据'],['render','展示结果']];
+  function validMetadata(data) {
+    return data && Number.isSafeInteger(data.revision) && data.revision>=0 && data.scan && data.docker &&
+      ['resources','containers','filesystems','warnings'].every(k=>Array.isArray(data[k]));
+  }
   function restore(view) {
-    if (view.view_version !== 1 || !view.metadata || !Number.isInteger(view.metadata.revision) || !Array.isArray(view.nodes) || !view.usage) throw Error('扫描展示数据格式无效，请刷新页面重试。');
+    if (view?.view_version !== 1 || !validMetadata(view.metadata) || !Array.isArray(view.nodes) || !view.usage?.containers || !view.usage.owners) throw Error('扫描展示数据格式无效，请刷新页面重试。');
     const data = {...view.metadata}, model = {...view.usage,nodes:new Map(),host:new Map(),incomplete:new Set(),containers:new Map(),owners:new Map(),remote:true};
     for (const row of view.nodes) {
-      if (typeof row.path !== 'string' || !Array.isArray(row.children) || !row.host || model.nodes.has(row.path)) throw Error('扫描目录展示数据无效。');
+      if (typeof row?.path !== 'string' || !Number.isFinite(row.allocated) || row.allocated<0 || !Array.isArray(row.children) || !row.host || model.nodes.has(row.path)) throw Error('扫描目录展示数据无效。');
       const {host,partial,...node} = row;
       model.nodes.set(row.path,{...node,children:[]});
       model.host.set(row.path,host);
@@ -23,7 +27,7 @@ const SnapshotLoader = (() => {
     for (const [owner,row] of Object.entries(view.usage.owners)) model.owners.set(owner,{...row,containers:[]});
     for (const container of data.containers) {
       const row=view.usage.containers[container.id], owner=Usage.ownerOf(container);
-      if (!row || !model.owners.has(owner)) throw Error('扫描容器统计数据无效。');
+      if (!row || !model.owners.has(owner) || !container.writable_layer || !Array.isArray(container.mounts)) throw Error('扫描容器统计数据无效。');
       const layer=container.writable_layer;
       model.containers.set(container.id,{...row,container,owner,writable:{...layer,known:layer.allocated != null}});
       model.owners.get(owner).containers.push(container.id);

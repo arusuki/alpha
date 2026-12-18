@@ -46,18 +46,13 @@ func TestDirectoryStorageReusesWorkerAndUpdatesOnlyChangedNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		previous := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
 		job := p.Expect(202, "POST", "/api/jobs/"+id+"/expand", object{"path": path, "revision": revision}, nil)
 		if i == 0 {
 			worker = job["id"].(string)
 		} else if job["id"] != worker {
 			t.Fatal("each click created a new worker record")
 		}
-		waitChangesWorker(t, p, worker)
-		current := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
-		patch := p.Expect(200, "GET", fmt.Sprintf("/api/jobs/%s/changes?revision=%d", id, revision), nil, nil)
-		assertChangesReconstruct(t, previous, patch, current)
-		revision = numberInt64(current["revision"])
+		waitCompletedWorker(t, p, worker)
 		if i == 0 {
 			// Subsequent scans must leave unrelated persisted nodes untouched.
 			if _, err := p.db.SQL.Exec(`CREATE TRIGGER protect_unrelated BEFORE UPDATE ON snapshot_nodes
@@ -65,9 +60,11 @@ func TestDirectoryStorageReusesWorkerAndUpdatesOnlyChangedNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		state := p.Expect(200, "GET", "/api/state", nil, nil)
-		if len(state["jobs"].([]any)) != 1 || len(state["directory_jobs"].([]any)) != 1 {
-			t.Fatal("directory clicks accumulated scan history", state)
+		state := p.Expect(200, "GET", "/api/state?record="+id, nil, nil)
+		revision = numberInt64(state["record_revision"])
+		jobState := state["directory_job"].(object)
+		if revision != int64(i+1) || len(state["recent"].([]any)) != 1 || jobState["id"] != worker || jobState["incremental_path"] != path || jobState["config"] != nil {
+			t.Fatal("invalid committed directory state", state)
 		}
 		files, _ := filepath.Glob(filepath.Join(p.db.Directory, "results", worker, "snapshot*.json"))
 		if len(files) != 0 {
@@ -84,9 +81,6 @@ func TestDirectoryStorageReusesWorkerAndUpdatesOnlyChangedNodes(t *testing.T) {
 	var count int
 	if err := p.db.SQL.QueryRow("SELECT count(*) FROM snapshot_nodes WHERE job_id=?", id).Scan(&count); err != nil || count != len(snapshotNodes(saved.Tree)) {
 		t.Fatalf("old node versions accumulated: %d %v", count, err)
-	}
-	if err := p.db.SQL.QueryRow("SELECT count(*) FROM snapshot_changes WHERE job_id=?", id).Scan(&count); err != nil || count != 3 {
-		t.Fatalf("repeated directory updates accumulated change history: %d %v", count, err)
 	}
 	if err := p.db.SQL.QueryRow("SELECT json_type(metadata,'$.incremental_accounting') IS NOT NULL FROM snapshot_records WHERE job_id=?", id).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("metadata duplicates the node identity ledger: %d %v", count, err)
@@ -108,7 +102,7 @@ func TestDirectoryStorageReusesWorkerAndUpdatesOnlyChangedNodes(t *testing.T) {
 	if _, err := p.m.Delete(id, "test"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"snapshot_records", "snapshot_nodes", "snapshot_changes"} {
+	for _, table := range []string{"snapshot_records", "snapshot_nodes"} {
 		if err := p.db.SQL.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("deleting record left %s data: %d %v", table, count, err)
 		}
@@ -131,7 +125,7 @@ func TestDirectoryProcessCleanupPreservesPublishedResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitChangesWorker(t, p, first["id"].(string))
+			waitCompletedWorker(t, p, first["id"].(string))
 			originalCommand := p.m.command
 			p.m.command = func(string, string) *exec.Cmd { return exec.Command("sleep", "60") }
 			job, err := p.m.StartIncremental("test", id, target, 1, 1)
@@ -158,7 +152,7 @@ func TestDirectoryProcessCleanupPreservesPublishedResults(t *testing.T) {
 			if err != nil || stored.Revision != 1 || len(snapshotNodes(stored.Tree)[target].Children) == 0 {
 				t.Fatalf("process cleanup destroyed committed details: %v", err)
 			}
-			if _, err := p.api.Changes(id, 0); err != nil {
+			if revision, err := p.db.recordRevision(id); err != nil || revision == nil || *revision != 1 {
 				t.Fatal(err)
 			}
 			p.m.command = originalCommand
@@ -166,7 +160,7 @@ func TestDirectoryProcessCleanupPreservesPublishedResults(t *testing.T) {
 			if err != nil {
 				t.Fatal("cannot continue after cleanup", err)
 			}
-			waitChangesWorker(t, p, next["id"].(string))
+			waitCompletedWorker(t, p, next["id"].(string))
 			if _, err := p.db.readSnapshot(id); err != nil {
 				t.Fatal("next directory scan broke saved record", err)
 			}

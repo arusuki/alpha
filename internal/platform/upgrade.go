@@ -155,7 +155,7 @@ func upgradeDatabase(tx *sql.Tx, version int) error {
 		return nil
 	}
 	for _, step := range plan {
-		if err = step.Apply(tx); err != nil {
+		if err = step.apply(tx); err != nil {
 			return fmt.Errorf("database upgrade %d → %d failed; existing data preserved: %w", step.From, step.To, err)
 		}
 	}

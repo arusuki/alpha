@@ -1,7 +1,6 @@
 package platform
 
 import (
-	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -16,7 +15,7 @@ func TestUpgradeWindowCountsTaggedGroupsNotSteps(t *testing.T) {
 	// 39 -> 40 -> 41 is still untagged. It must not evict v0.4.0.
 	var steps []databaseUpgrade
 	for from := 33; from < 41; from++ {
-		steps = append(steps, databaseUpgrade{from, from + 1, func(*sql.Tx) error { return nil }})
+		steps = append(steps, databaseUpgrade{from, from + 1})
 	}
 	for _, start := range []int{34, 35, 36, 38, 39, 40, 41} {
 		plan, err := planDatabaseUpgrade(history, steps, 41, start)
@@ -45,8 +44,7 @@ func TestUpgradeWindowCountsTaggedGroupsNotSteps(t *testing.T) {
 }
 
 func TestUpgradeHistoryRejectsIncompleteOrInvalidPaths(t *testing.T) {
-	noop := func(*sql.Tx) error { return nil }
-	steps := []databaseUpgrade{{33, 34, noop}, {34, 35, noop}}
+	steps := []databaseUpgrade{{33, 34}, {34, 35}}
 	for _, history := range []databaseUpgradeHistory{
 		{BaseSchema: 33, Updates: []taggedDatabaseUpdate{{Tag: "", From: 33, To: 34}}},
 		{BaseSchema: 33, Updates: []taggedDatabaseUpdate{{Tag: "v0.4.0", From: 33, To: 33}}},

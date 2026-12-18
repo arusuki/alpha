@@ -20,7 +20,7 @@ import (
 	"project-alpha/internal/updates"
 )
 
-const Protocol = 14
+const Protocol = 15
 
 var identifier = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
@@ -88,12 +88,16 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 func operational(path string) bool {
-	for _, prefix := range []string{"/api/state", httpapi.ScanSettingsPath, "/api/jobs", httpapi.OwnersPath, httpapi.ContainersPath, "/api/process", "/api/gpu"} {
+	switch path {
+	case "/api/state", httpapi.ScanSettingsPath, "/api/jobs", httpapi.OwnersPath, httpapi.StorageWorkspacePath:
+		return true
+	}
+	for _, prefix := range []string{httpapi.ContainersPath, "/api/process", "/api/gpu"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
-	return path == "/api/snapshot" || path == httpapi.MemberDiskPath
+	return httpapi.ScanJobRoute.MatchString(path)
 }
 
 func (h *Worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -157,8 +161,8 @@ func (h *Worker) dispatch(w http.ResponseWriter, r *http.Request, user platform.
 		}
 		return 200, value, err
 	}
-	if !operational(r.URL.Path) {
+	if r.URL.Path != httpapi.MemberDiskPath && !operational(r.URL.Path) {
 		return 0, nil, httpapi.NewError(404, "节点只提供节点操作 API，用户管理请使用总控")
 	}
-	return h.Module.Dispatch(w, platform.WithRemoteUser(r, user), user)
+	return h.Module.Dispatch(w, r, user)
 }

@@ -18,7 +18,7 @@ class Handler(NodeHandler):
         if self.control_request():return
         path=urlsplit(self.path).path
         if path=='/api/session':return self.respond(dict(user=dict(id='admin',username='admin',role='admin'),csrf_token='token'))
-        if path=='/api/state':return self.respond(dict(jobs=[],directory_jobs=[],latest_id=None,active=None,interval_minutes=0))
+        if path=='/api/state':return self.respond(dict(recent=[],latest=None,active=None,interval_minutes=0))
         if path=='/api/containers/services':
             if mode=='offline':return self.respond(dict(error='节点离线'),503)
             return self.respond(dict(services=services,candidates=[dict(owner='alice',name='<training>&alice',container_id='a'*64,initialized=True)],mounts=[dict(service=s['name'],owner='alice',name='<training>&alice',container_id='a'*64,socket_path=s['config']['socket_path'],state='unknown' if s['name']=='rootless-docker' and mount_error else 'mounted',error='') for s in services if 'alice' in s['config']['users']],external_mounts=[],mount_errors={'rootless-docker':mount_error,'dram-bw':''}))

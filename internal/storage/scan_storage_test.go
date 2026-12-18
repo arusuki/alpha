@@ -51,7 +51,7 @@ func TestOrdinaryScanStorageDoesNotGrowWithFoldedEntries(t *testing.T) {
 		t.Fatal("helper transport still contains a global index")
 	}
 	// Directory inspections index retained nodes within the detail budget.
-	physical, err = InspectDirectories(context.Background(), c, DirectoryInspection{Paths: c.Root}, nil)
+	physical, err = inspectDirectory(context.Background(), helperRequest{Config: c, Paths: c.Root}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

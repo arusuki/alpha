@@ -125,7 +125,7 @@ func TestMemberDiskOwnershipAndDirectoryBoundary(t *testing.T) {
 	for _, query := range []string{"?owner=lin", "?container=", base + "&container=" + other.ID, "?path=/", base + "&offset=0", base + "&path=/&offset=-1", "?%ZZ=1"} {
 		call(query, 400)
 	}
-	// ReadSnapshot must apply the latest owner override on every detail request.
+	// The cached view must apply the latest owner override on every detail request.
 	if err := p.db.setOwner(mine.ID, "lin", "test"); err != nil {
 		t.Fatal(err)
 	}

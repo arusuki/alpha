@@ -6,14 +6,14 @@ import (
 	"strings"
 )
 
-type ContainerUsage struct {
-	Container Container `json:"container"`
+type containerUsage struct {
+	Container Container `json:"-"`
 	Exclusive int64     `json:"exclusive"`
 	Shared    int64     `json:"shared"`
 	Known     bool      `json:"known"`
 	Partial   bool      `json:"partial"`
 }
-type OwnerUsage struct {
+type ownerUsage struct {
 	Owner   string `json:"owner"`
 	Bytes   int64  `json:"bytes"`
 	Shared  int64  `json:"shared"`
@@ -22,8 +22,8 @@ type OwnerUsage struct {
 }
 type usageIndex struct {
 	Nodes                                    map[string]*Node
-	Containers                               map[string]*ContainerUsage
-	Owners                                   map[string]*OwnerUsage
+	Containers                               map[string]*containerUsage
+	Owners                                   map[string]*ownerUsage
 	HostAllocated                            map[string]int64
 	HostApparent                             map[string]int64
 	HostVisible, Incomplete                  map[string]bool
@@ -52,19 +52,19 @@ func (u *usageIndex) resolve(path string) *Node {
 	return n
 }
 
-// Keep this partition equivalent to dist/usage.js: aliases propagate claims,
-// residual bytes include collapsed descendants, and shared bytes are not split.
+// Aliases propagate claims. Collapsed descendants count toward their parent,
+// and shared bytes are attributed to each container but counted once globally.
 func buildUsage(s *Snapshot) *usageIndex {
 	u := &usageIndex{
-		Nodes: map[string]*Node{}, Containers: map[string]*ContainerUsage{}, Owners: map[string]*OwnerUsage{},
+		Nodes: map[string]*Node{}, Containers: map[string]*containerUsage{}, Owners: map[string]*ownerUsage{},
 		HostAllocated: map[string]int64{},
 		HostApparent:  map[string]int64{}, HostVisible: map[string]bool{}, Incomplete: map[string]bool{},
 	}
 	for _, c := range s.Containers {
-		u.Containers[c.ID] = &ContainerUsage{Container: c}
+		u.Containers[c.ID] = &containerUsage{Container: c}
 		name := ownerName(c)
 		if u.Owners[name] == nil {
-			u.Owners[name] = &OwnerUsage{Owner: name}
+			u.Owners[name] = &ownerUsage{Owner: name}
 		}
 	}
 	order := []*Node{}
@@ -111,8 +111,8 @@ func buildUsage(s *Snapshot) *usageIndex {
 	return u
 }
 
-func (u *usageIndex) rankedContainers() []*ContainerUsage {
-	rows := []*ContainerUsage{}
+func (u *usageIndex) rankedContainers() []*containerUsage {
+	rows := []*containerUsage{}
 	for _, r := range u.Containers {
 		rows = append(rows, r)
 	}
@@ -121,20 +121,6 @@ func (u *usageIndex) rankedContainers() []*ContainerUsage {
 			return rows[i].Container.Name < rows[j].Container.Name
 		}
 		return rows[i].Exclusive > rows[j].Exclusive
-	})
-	return rows
-}
-
-func (u *usageIndex) rankedOwners() []*OwnerUsage {
-	rows := []*OwnerUsage{}
-	for _, r := range u.Owners {
-		rows = append(rows, r)
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Bytes == rows[j].Bytes {
-			return rows[i].Owner < rows[j].Owner
-		}
-		return rows[i].Bytes > rows[j].Bytes
 	})
 	return rows
 }

@@ -102,7 +102,7 @@ func TestScanModesPersistAndReachWorker(t *testing.T) {
 		if baseline == "" {
 			baseline = id
 		}
-		record := waitChangesWorker(t, p, id)
+		record := waitCompletedWorker(t, p, id)
 		progress := record["progress"].(map[string]any)
 		if progress["scan_mode"] != mode || progress["gomaxprocs"] != float64(c.scanParallelism()) {
 			t.Fatalf("worker runtime ignored mode %s: %v", mode, progress)
@@ -158,7 +158,7 @@ func TestDockerHelperScanModesIntegration(t *testing.T) {
 					return err
 				}
 				var token string
-				if json.Unmarshal(raw, &token) != nil || !helperTokenPattern.MatchString(token) {
+				if json.Unmarshal(raw, &token) != nil || !scanIDPattern.MatchString(token) {
 					return fmt.Errorf("invalid helper lease")
 				}
 				out, err := runDocker(ctx, []string{"container", "inspect", "--format", "{{.State.Pid}} {{.HostConfig.PidsLimit}}", "project-alpha-scan-" + token}, 5)

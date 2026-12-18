@@ -1,6 +1,6 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
-const Usage=require('../dist/usage.js'),viewFixture=require('./snapshot_view_fixture');
+const Usage=require('./fixture_usage'),viewFixture=require('./snapshot_view_fixture');
 let source,status=200,requested;
 const context=vm.createContext({Usage,DOMException,fetch:async(url,options)=>{requested={url,options};return {ok:status===200,status,json:async()=>JSON.parse(source)};}});
 vm.runInContext(fs.readFileSync('dist/snapshot-loader.js','utf8'),context);
@@ -32,6 +32,7 @@ const read=options=>{context.options=options;return vm.runInContext("SnapshotLoa
  controller.abort();await assert.rejects(read({signal:controller.signal}),e=>e.name==='AbortError');
  status=403;source=JSON.stringify({error:'forbidden'});await assert.rejects(read(),e=>e.status===403&&e.message==='forbidden');status=200;
  source='{bad';await assert.rejects(read(),SyntaxError);
- for(const bad of [{...view,view_version:2},{...view,nodes:[]},{...view,nodes:[...view.nodes,view.nodes[0]]}]) {source=JSON.stringify(bad);await assert.rejects(read(),/数据/);}
+ for(const bad of [{...view,view_version:2},{...view,metadata:{...view.metadata,revision:-1}},
+                    {...view,nodes:[{...view.nodes[0],allocated:-1}]},{...view,nodes:[]},{...view,nodes:[...view.nodes,view.nodes[0]]}]) {source=JSON.stringify(bad);await assert.rejects(read(),/数据/);}
  console.log('Server display loader checks passed: server accounting, partial nodes, references, cancellation and errors.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -38,22 +38,21 @@ func (s *Handler) memberDisk(r *http.Request, user platform.User) (object, error
 	if (query.Has("path") && !query.Has("container")) || (query.Has("offset") && !query.Has("path")) {
 		return nil, httpapi.NewError(400, "请先选择自己的容器")
 	}
-	id, err := s.DB.latest()
+	latest, err := s.DB.latest()
 	if err != nil {
 		return nil, err
 	}
-	if id == nil {
+	if latest == nil {
 		return nil, httpapi.NewError(404, "暂无磁盘扫描结果，请等待管理员完成节点扫描")
 	}
-	snapshot, err := s.ReadSnapshot(*id)
+	view, err := s.readSnapshotView(r, latest.ID)
 	if err != nil {
 		return nil, err
 	}
-	return memberDiskView(snapshot, owner, query.Get("container"), query.Get("path"), offset)
+	return memberDiskView(view.snapshot, view.usage, owner, query.Get("container"), query.Get("path"), offset)
 }
 
-func memberDiskView(snapshot *Snapshot, owner, container, path string, offset int) (object, error) {
-	u := buildUsage(snapshot)
+func memberDiskView(snapshot *Snapshot, u *usageIndex, owner, container, path string, offset int) (object, error) {
 	result := object{"observed_at": snapshot.FinishedAt, "updated_at": snapshot.UpdatedAt}
 	if container == "" {
 		filesystems := []object{}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -174,29 +173,27 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("X-CSRF-Token") != "" || r.Header.Get("Forwarded") != "" {
 			t.Error("browser credentials crossed boundary")
 		}
-		if r.URL.RawQuery != "revision=7" || r.Header.Get("If-None-Match") != "test-etag" {
+		if r.URL.RawQuery != "path=%2Fdata" || r.Header.Get("Accept") != "application/json" {
 			t.Error("proxy lost request metadata")
 		}
-		w.Header().Set("ETag", "test-etag")
-		w.WriteHeader(304)
-		return 0, nil, nil
+		return 200, map[string]bool{"ok": true}, nil
 	})
 	node, s := worker(t, strings.Repeat("c", 32), Inventory{Containers: []Container{}}, mod)
 	add(t, f, node, s, "worker")
-	path := "/api/cluster/nodes/" + node.ID + "/api/jobs/" + strings.Repeat("d", 32) + "/snapshot?revision=7"
+	path := "/api/cluster/nodes/" + node.ID + "/api/jobs/" + strings.Repeat("d", 32) + "/view?path=%2Fdata"
 	r := httptest.NewRequest("GET", "http://127.0.0.1"+path, nil)
 	r.AddCookie(&http.Cookie{Name: "project_alpha_session", Value: f.token})
 	r.Header.Set("Authorization", "Bearer attacker")
 	r.Header.Set("X-Alpha-User", `{"role":"admin"}`)
 	r.Header.Set("Forwarded", "host=evil")
-	r.Header.Set("If-None-Match", "test-etag")
+	r.Header.Set("Accept", "application/json")
 	response := httptest.NewRecorder()
 	f.server.ServeHTTP(response, r)
-	requireStatus(t, response, 304)
-	if called != 1 || response.Header().Get("ETag") != "test-etag" {
+	requireStatus(t, response, 200)
+	if called != 1 {
 		t.Fatal("request was not proxied")
 	}
-	for _, path := range []string{"/api/setup", "/api/login", "/api/users", "/api/members", "/api/worker/authorization"} {
+	for _, path := range []string{"/api/setup", "/api/login", "/api/users", "/api/members", "/api/worker/authorization", "/api/member-disk", "/api/snapshot", "/api/jobs/workspace", "/api/jobs/" + strings.Repeat("d", 32) + "/events"} {
 		requireStatus(t, f.request(t, "GET", "/api/cluster/nodes/"+node.ID+path, nil), 404)
 	}
 	for _, path := range []string{"/", "/index.html", "/api/setup", "/api/users", "/api/members/register"} {
@@ -236,44 +233,40 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+node.ID+"/api/settings", map[string]any{}), 403)
 }
 
-func TestProxyStreamFlushAndLogout(t *testing.T) {
+func TestProxyCancelsPendingRequestOnLogout(t *testing.T) {
 	f := setup(t)
-	stopped := make(chan struct{})
-	mod := moduleFunc(func(w http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
-		if _, err := f.db.RequestSession(r); err != nil {
-			t.Error(err)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.Write([]byte("data: ready\n\n"))
-		w.(http.Flusher).Flush()
+	started := make(chan struct{})
+	mod := moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+		close(started)
 		<-r.Context().Done()
-		close(stopped)
-		return 0, nil, nil
+		return 0, nil, r.Context().Err()
 	})
 	node, s := worker(t, strings.Repeat("f", 32), Inventory{}, mod)
-	add(t, f, node, s, "stream")
-	controlServer := httptest.NewServer(f.server)
-	defer controlServer.Close()
+	add(t, f, node, s, "worker")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", controlServer.URL+"/api/cluster/nodes/"+node.ID+"/api/jobs/events", nil)
+	req := httptest.NewRequestWithContext(ctx, "GET", "http://127.0.0.1/api/cluster/nodes/"+node.ID+"/api/state", nil)
 	req.AddCookie(&http.Cookie{Name: "project_alpha_session", Value: f.token})
-	response, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	done := make(chan struct{})
+	response := httptest.NewRecorder()
+	go func() {
+		defer close(done)
+		f.server.ServeHTTP(response, req)
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatalf("request did not reach worker: %d %s", response.Code, response.Body.String())
+	case <-ctx.Done():
+		t.Fatal("worker request timed out")
 	}
-	defer response.Body.Close()
-	raw := make([]byte, len("data: ready\n\n"))
-	if _, err = io.ReadFull(response.Body, raw); err != nil {
-		t.Fatal(err)
-	}
-	if err = f.db.Logout(f.token); err != nil {
+	if err := f.db.Logout(f.token); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-stopped:
+	case <-done:
 	case <-ctx.Done():
-		t.Fatal("logout did not terminate stream")
+		t.Fatal("logout did not cancel pending request")
 	}
 }
 

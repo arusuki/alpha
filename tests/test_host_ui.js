@@ -9,8 +9,9 @@ function element(id) {
 const sandbox={console,setTimeout,clearTimeout,window:{addEventListener(){},platform:{user:{role:'admin'},jobs:[]}},document:{getElementById:element,querySelectorAll:()=>[],addEventListener(type,fn){listeners[type]=fn;}}};
 sandbox.renderTask=()=>{};
 sandbox.platform=sandbox.window.platform || {user:null,jobs:[]};
+sandbox.Usage=require('./fixture_usage');
 vm.createContext(sandbox);
-for(const path of ['dist/usage.js','dist/snapshot.js','dist/disk-capacity.js','dist/app.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
+for(const path of ['dist/disk-capacity.js','dist/app.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox);
 const click=dataset=>listeners.click({target:{closest:()=>({dataset})}});
 sandbox.sampleText=fs.readFileSync('tests/fixtures/snapshot.json','utf8');
@@ -22,7 +23,7 @@ sample.tree=entry('@root',4096,[entry('/',4096,[
   entry('/container',1024),entry('/denied',0,[],{kind:'unreadable',errors:1})
 ])],{kind:'root'});
 sample.containers=[{...sample.containers[0],upper_path:'/container',log_path:null,mounts:[]}];sample.resources=[{path:'/container',kinds:['writable'],containers:[sample.containers[0].id]}];
-load(sample,'test');
+load(sample,'test',Usage.build(sample));
 `);
 assert(element('storageOverview').innerHTML.includes('data-host'));
 assert(element('storageOverview').innerHTML.includes('Host · 宿主机占用'));
@@ -76,9 +77,9 @@ assert.equal(run('explorer.source'),0);
 element('containerDialog').close();element('containerDialog').listeners.close();
 assert.equal(run('selected'),null);assert.equal(run('explorer'),null);
 // No Docker containers and zero host bytes still have an accessible entry.
-run(`sample.containers=[];load(sample,'host-only');`);
+run(`sample.containers=[];load(sample,'host-only',Usage.build(sample));`);
 click({host:''});assert(element('explorerContent').innerHTML.includes('4 KiB'));
-run(`sample.tree=entry('@root',0,[],{kind:'root'});load(sample,'empty');`);
+run(`sample.tree=entry('@root',0,[],{kind:'root'});load(sample,'empty',Usage.build(sample));`);
 assert(element('storageOverview').innerHTML.includes('data-host'));
 assert(element('directoryMap').innerHTML.includes('此目录为空'));
 run(`var historical={...sample,job_id:'different-job'};load(historical,'history',Usage.build(historical));`);

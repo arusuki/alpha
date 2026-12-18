@@ -33,7 +33,6 @@ type (
 		StrictPaths   bool            `json:"strict_paths,omitempty"`
 		Containers    []scanContainer `json:"containers,omitempty"`
 		Resources     []Resource      `json:"resources,omitempty"`
-		AnalyzeFiles  bool            `json:"analyze_files,omitempty"`
 		Version       int             `json:"version"`
 		Config        Config          `json:"config"`
 		Paths         []string        `json:"paths"`
@@ -44,7 +43,6 @@ type (
 
 type physicalScan struct {
 	Accounting        []InodeRecord     `json:"accounting,omitempty"`
-	Analysis          *FileAnalysis     `json:"analysis,omitempty"`
 	Tree              *Node             `json:"tree"`
 	Filesystems       []object          `json:"filesystems"`
 	Warnings          []Warning         `json:"warnings"`
@@ -97,9 +95,7 @@ func scanPhysical(ctx context.Context, request helperRequest, progress func(obje
 		}
 	}
 	s.ContainerProgress = newContainerProgress(request.Containers, request.Resources, s.Mounts)
-	if request.AnalyzeFiles {
-		s.Analysis = newFileAnalysis()
-	}
+
 	s.RequireReadOnly = readOnly
 	s.DetailRoots = map[string]bool{}
 	for _, p := range request.WritablePaths {
@@ -117,9 +113,7 @@ func scanPhysical(ctx context.Context, request helperRequest, progress func(obje
 	if err := s.report("", true); err != nil {
 		return nil, err
 	}
-	if s.Analysis != nil {
-		s.Analysis.finish()
-	}
+
 	backend := "host"
 	if readOnly {
 		backend = "docker"
@@ -131,7 +125,7 @@ func scanPhysical(ctx context.Context, request helperRequest, progress func(obje
 			ledger = append(ledger, r)
 		}
 	}
-	return &physicalScan{Accounting: ledger, Tree: tree, Analysis: s.Analysis, Filesystems: filesystems, Warnings: s.Errors, Nodes: s.Nodes, Visited: s.Visited, ErrorCount: s.ErrorCount, OmittedReferences: s.OmittedReferences, Excludes: s.Config.Exclude, CanonicalPaths: paths, EUID: os.Geteuid(), Backend: backend}, nil
+	return &physicalScan{Accounting: ledger, Tree: tree, Filesystems: filesystems, Warnings: s.Errors, Nodes: s.Nodes, Visited: s.Visited, ErrorCount: s.ErrorCount, OmittedReferences: s.OmittedReferences, Excludes: s.Config.Exclude, CanonicalPaths: paths, EUID: os.Geteuid(), Backend: backend}, nil
 }
 
 // stdin stays open for heartbeats. If the client, worker or service disappears,
@@ -262,15 +256,12 @@ func helperRunArgs(imageID, executable, token string, c Config) []string {
 	}
 }
 
-var (
-	helperTokenPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
-	helperImagePattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-)
+var helperImagePattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 // Remove by ID only after matching the label. A name collision must never
 // allow us to delete a pre-existing container belonging to somebody else.
 func cleanupScanHelper(token string, command dockerCommand) error {
-	if !helperTokenPattern.MatchString(token) {
+	if !scanIDPattern.MatchString(token) {
 		return fmt.Errorf("invalid helper lease")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

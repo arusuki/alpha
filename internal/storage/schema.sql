@@ -24,11 +24,4 @@ CREATE TABLE snapshot_nodes (
  PRIMARY KEY(job_id,path)
 );
 CREATE INDEX snapshot_node_parents ON snapshot_nodes(job_id,parent);
-CREATE TABLE snapshot_changes (
- job_id TEXT NOT NULL REFERENCES snapshot_records(job_id) ON DELETE CASCADE,
- path TEXT NOT NULL,
- revision INTEGER NOT NULL,
- PRIMARY KEY(job_id,path)
-);
 CREATE INDEX idx_jobs_latest ON jobs(finished_at DESC) WHERE status='completed' AND trigger<>'incremental';
-CREATE INDEX idx_snapshot_changes_revision ON snapshot_changes(job_id,revision);

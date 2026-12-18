@@ -99,12 +99,9 @@ func expandDirectory(ctx context.Context, base *Snapshot, c Config, path string,
 	if err != nil {
 		return nil, err
 	}
-	physical, err := InspectDirectories(ctx, c, merger.inspection(), mergeScanProgress(progress))
+	physical, err := inspectDirectory(ctx, merger.inspection(c), mergeScanProgress(progress))
 	if err != nil {
 		return nil, err
-	}
-	if physical.Accounting == nil || len(physical.Tree.Children) != 1 || physical.Tree.Children[0].Path != path {
-		return nil, fmt.Errorf("目录检查结果与请求不一致")
 	}
 	raw := physical.Tree.Children[0]
 	if raw.Kind != "directory" || raw.Reason != "" {
@@ -116,9 +113,9 @@ func expandDirectory(ctx context.Context, base *Snapshot, c Config, path string,
 	return merger.merge(physical)
 }
 
-func (m *directoryMerge) inspection() DirectoryInspection {
+func (m *directoryMerge) inspection(c Config) helperRequest {
 	path := m.path
-	inspection := DirectoryInspection{Paths: []string{path}, AnalyzeFiles: true}
+	inspection := helperRequest{Config: c, Paths: []string{path}}
 	// A shallower refresh must keep previously expanded paths visible.
 	for p := range m.baseNodes {
 		if within(p, path) {
@@ -189,18 +186,6 @@ func (m *directoryMerge) merge(physical *physicalScan) (*Snapshot, error) {
 	result.Scan["lazy_accounting_limited"] = limited
 	result.Scan["last_incremental"] = object{"path": path, "backend": physical.Backend, "visited_entries": physical.Visited, "allocated_delta": result.Tree.Allocated - base.Tree.Allocated, "complete": true}
 	result.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	result.DirectoryAnalyses = maps.Clone(base.DirectoryAnalyses)
-	if result.DirectoryAnalyses == nil {
-		result.DirectoryAnalyses = map[string]DirectoryAnalysis{}
-	}
-	for previous := range result.DirectoryAnalyses {
-		if within(previous, path) || within(path, previous) {
-			delete(result.DirectoryAnalyses, previous)
-		}
-	}
-	if physical.Analysis != nil {
-		result.DirectoryAnalyses[path] = DirectoryAnalysis{ObservedAt: result.UpdatedAt, Analysis: physical.Analysis}
-	}
 	if err := validateIncrementalNodes(nodes); err != nil {
 		return nil, err
 	}

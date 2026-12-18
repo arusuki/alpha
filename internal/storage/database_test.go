@@ -106,8 +106,8 @@ func TestDatabaseUsesHotQueryIndexes(t *testing.T) {
 	}
 	defer db.SQL.Close()
 	for query, index := range map[string]string{
-		"SELECT id FROM jobs WHERE status='completed' AND trigger<>'incremental' ORDER BY finished_at DESC LIMIT 1": "idx_jobs_latest",
-		"SELECT path FROM snapshot_changes WHERE job_id='job' AND revision>1":                                       "idx_snapshot_changes_revision",
+		"SELECT id FROM jobs WHERE status='completed' AND trigger<>'incremental' ORDER BY finished_at DESC LIMIT 1":                       "idx_jobs_latest",
+		"SELECT id FROM jobs WHERE trigger='incremental' AND json_extract(config,'$.base_job_id')='job' ORDER BY created_at DESC LIMIT 1": "idx_directory_job",
 	} {
 		plan, err := platform.Rows(db.SQL, "EXPLAIN QUERY PLAN "+query)
 		if err != nil {
@@ -115,32 +115,6 @@ func TestDatabaseUsesHotQueryIndexes(t *testing.T) {
 		}
 		if text := httpapi.JSONText(plan); !strings.Contains(text, index) || strings.Contains(text, "TEMP B-TREE") {
 			t.Fatalf("query does not use index %s: %s", index, text)
-		}
-	}
-}
-
-func TestSnapshotBranchUsesParentLookup(t *testing.T) {
-	db, err := openDatabase(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.SQL.Close()
-	// Both publication and SSE/polling must seek children by job and parent,
-	// rather than rescan the entire record for every node in the branch.
-	for _, suffix := range []string{
-		" SELECT path FROM branch",
-		" SELECT n.path,n.parent,n.value FROM snapshot_nodes n JOIN branch b ON n.path=b.path WHERE n.job_id=? ORDER BY n.parent,n.position",
-	} {
-		args := []any{"job", "/tmp", "job"}
-		if strings.Contains(suffix, "?") {
-			args = append(args, "job")
-		}
-		plan, err := platform.Rows(db.SQL, "EXPLAIN QUERY PLAN "+snapshotBranchCTE+suffix, args...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if text := httpapi.JSONText(plan); !strings.Contains(text, "snapshot_node_parents (job_id=? AND parent=?)") {
-			t.Fatalf("recursive traversal does not seek by parent: %s", text)
 		}
 	}
 }

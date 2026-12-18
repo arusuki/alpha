@@ -76,11 +76,11 @@ func TestFoldedReferencesToSeededOutsideTargets(t *testing.T) {
 	}
 	c := defaultConfig()
 	c.NoDocker, c.ScanBackend, c.MaxDepth = true, "host", 0
-	first, err := InspectDirectories(context.Background(), c, DirectoryInspection{Paths: []string{outside}}, nil)
+	first, err := inspectDirectory(context.Background(), helperRequest{Config: c, Paths: []string{outside}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := InspectDirectories(context.Background(), c, DirectoryInspection{Paths: []string{inside}, Seed: first.Accounting}, nil)
+	second, err := inspectDirectory(context.Background(), helperRequest{Config: c, Paths: []string{inside}, Seed: first.Accounting}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

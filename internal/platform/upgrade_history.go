@@ -16,6 +16,8 @@ var upgradeHistoryJSON []byte
 
 const retainedDatabaseUpdates = 3
 
+const DirectoryJobIndex = "CREATE INDEX idx_directory_job ON jobs(json_extract(config,'$.base_job_id'),created_at DESC) WHERE trigger='incremental';"
+
 type taggedDatabaseUpdate struct {
 	Tag  string `json:"tag"`
 	From int    `json:"from"`
@@ -27,17 +29,35 @@ type databaseUpgradeHistory struct {
 }
 type databaseUpgrade struct {
 	From, To int
-	Apply    func(*sql.Tx) error
 }
 
-// Register schema changes here, including pending development changes. A tag
-// groups all steps since the preceding changed tag into ONE update. Steps below
-// the generated BaseSchema can be removed when that retention window advances.
-var databaseUpgrades = []databaseUpgrade{
-	{From: 47, To: 48, Apply: retiredSchemaStep},
-	{From: 48, To: 49, Apply: upgradeMemberNodePermissions},
-	{From: 49, To: 50, Apply: upgradeInterconnect},
-	{From: 50, To: 51, Apply: archiveRetiredFeatures},
+// Consecutive versions form one chain, shared by startup and the updater.
+var databaseUpgrades = []databaseUpgrade{{47, 48}, {48, 49}, {49, 50}, {50, 51}, {51, 52}}
+
+func (step databaseUpgrade) apply(tx *sql.Tx) error {
+	switch step.From {
+	case 47:
+		// Provider settings were subsequently archived as stored.
+		return nil
+	case 48:
+		return upgradeMemberNodePermissions(tx)
+	case 49:
+		return upgradeInterconnect(tx)
+	case 50:
+		return archiveRetiredFeatures(tx)
+	case 51:
+		var role string
+		if err := tx.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
+			return err
+		}
+		if role != "worker" {
+			return nil
+		}
+		_, err := tx.Exec(archiveStorage + DirectoryJobIndex)
+		return err
+	default:
+		return fmt.Errorf("unknown database upgrade from schema %d", step.From)
+	}
 }
 
 func databaseUpgradePlan(version int) ([]databaseUpgrade, error) {
@@ -76,7 +96,7 @@ func planDatabaseUpgrade(history databaseUpgradeHistory, steps []databaseUpgrade
 		if step.To <= history.BaseSchema {
 			continue
 		}
-		if step.From != cursor || step.To <= step.From || step.To > current || step.Apply == nil {
+		if step.From != cursor || step.To != step.From+1 || step.To > current {
 			return nil, fmt.Errorf("missing or invalid database upgrade step at schema %d; regenerate upgrade history and maintain the retained migration chain", cursor)
 		}
 		if step.From >= version {

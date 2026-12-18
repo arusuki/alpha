@@ -139,7 +139,7 @@ func TestSnapshotViewReferencesAndHostAccounting(t *testing.T) {
 	}
 }
 
-func TestSnapshotViewDatabaseRevisionNotification(t *testing.T) {
+func TestSnapshotViewTracksDatabaseRevision(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
 	id := strings.Repeat("f", 32)
@@ -180,18 +180,5 @@ func TestSnapshotViewDatabaseRevisionNotification(t *testing.T) {
 	current := p.Expect(200, "GET", endpoint, nil, nil)
 	if p.api.views.view == cached || numberInt64(current["metadata"].(map[string]any)["revision"]) != 2 {
 		t.Fatal("database publication did not invalidate view")
-	}
-	r := httptest.NewRequest("GET", "/api/jobs/"+id+"/events?view=1&revision=0", nil)
-	r.Header.Set("Last-Event-ID", "1")
-	ctx, cancel := context.WithCancel(r.Context())
-	cancel()
-	response := httptest.NewRecorder()
-	err = p.api.streamSnapshot(response, r.WithContext(ctx), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := response.Body.String()
-	if !strings.Contains(body, "id: 2\nevent: changes\n") || strings.Contains(body, "tree") || strings.Contains(body, "replacements") || len(body) > 150 {
-		t.Fatalf("notification shipped snapshot data: %s", body)
 	}
 }

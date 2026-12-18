@@ -1,10 +1,8 @@
 package storage
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -42,24 +40,6 @@ func TestFilesystemEntranceBindDoesNotClaimMachine(t *testing.T) {
 				if got.Exclusive != want.Exclusive || got.Shared != want.Shared || got.Partial != want.Partial || got.Known != want.Known {
 					t.Fatalf("root bind changed container %s: %+v / %+v", id, got, want)
 				}
-			}
-			// Browser and API must compute the same partition, including root binds.
-			if _, err := exec.LookPath("node"); err != nil {
-				t.Fatal(err)
-			}
-			input, _ := json.Marshal(s)
-			cmd := exec.Command("node", "-e", `const u=require('./dist/usage.js').build(JSON.parse(require('fs').readFileSync(0,'utf8')));console.log(JSON.stringify({exclusive:u.exclusive,shared:u.shared,unrelated:u.unrelated}));`)
-			cmd.Dir, cmd.Stdin = "../..", bytes.NewReader(input)
-			out, err := cmd.Output()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var js struct{ Exclusive, Shared, Unrelated int64 }
-			if err := json.Unmarshal(out, &js); err != nil {
-				t.Fatal(err)
-			}
-			if js.Exclusive != after.Exclusive || js.Shared != after.Shared || js.Unrelated != after.Unrelated {
-				t.Fatalf("browser/API disagree: %s", out)
 			}
 		}
 	}

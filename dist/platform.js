@@ -1,5 +1,11 @@
 'use strict';
-const platform = {nodeID:(window.location?.pathname||'').match(/^\/nodes\/([a-f0-9]{32})\/$/)?.[1]||'',user:null,csrf:'',setup:false,page:'dashboard',active:null,jobs:[],history:[],historyExhausted:false,latest:null,loaded:null,followLatest:true,config:null,poll:null,generation:0,loadSequence:0,starting:false,resultLoad:null,changesLoad:null,changesError:null,skippedAutoLoad:null,expandStarting:null,expandError:null,expandDepth:3,deletedIDs:new Set(),deleteTarget:null,deleting:false};
+const platform = {
+  nodeID:(window.location?.pathname||'').match(/^\/nodes\/([a-f0-9]{32})\/$/)?.[1]||'',
+  user:null,csrf:'',setup:false,page:'dashboard',active:null,directoryJob:null,recent:[],
+  history:[],historyExhausted:false,latest:null,loaded:null,followLatest:true,config:null,poll:null,generation:0,
+  loadSequence:0,starting:false,resultLoad:null,changesLoad:null,changesError:null,skippedAutoLoad:null,
+  expandStarting:null,expandError:null,expandDepth:3,deletedIDs:new Set(),deleteTarget:null,deleting:false
+};
 const statusNames = {queued:'等待启动',running:'扫描中',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败',interrupted:'服务中断'};
 const phaseNames = {discovering:'发现容器与数据卷',preparing:'准备扫描环境',host:'扫描 host',container:'扫描容器',directory:'扫描目录',scanning:'扫描存储',summarizing:'汇总结果',saving:'保存结果',completed:'已完成'};
 const triggerNames = {scheduled:'定时',manual:'手动',incremental:'目录扫描'};
@@ -54,7 +60,7 @@ const actionNames = {
 };
 const dateTime = value => value ? new Date(value*1000).toLocaleString('zh-CN') : '—';
 function apiURL(path) {
-  return platform.nodeID && /^\/api\/(state|settings|jobs|owners|containers|process|gpu|snapshot)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
+  return platform.nodeID && /^\/api\/(state|settings|jobs|owners|containers|process|gpu|storage)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
 }
 async function api(path,options={}) {
   const response=await fetch(apiURL(path),{credentials:'same-origin',cache:'no-store',...options,headers:{'Content-Type':'application/json','X-CSRF-Token':platform.csrf,...options.headers}});
@@ -98,7 +104,13 @@ async function enter(session,restorePage=false) {
   resetWorkspace();
   platform.changesError=null;
   platform.skippedAutoLoad=null;platform.expandStarting=null;platform.expandError=null;
-  platform.deletedIDs=new Set();platform.deleteTarget=null;platform.deleting=false;platform.generation++;platform.user=session.user;platform.csrf=session.csrf;platform.config=null;platform.history=[];platform.jobs=[];platform.active=null;platform.latest=null;platform.interval=0;platform.schedule=null;platform.historyExhausted=false;platform.loaded=null;platform.followLatest=true;
+  clearTimeout(platform.poll);
+  platform.generation++;
+  Object.assign(platform,{
+    deletedIDs:new Set(),deleteTarget:null,deleting:false,user:session.user,csrf:session.csrf,poll:null,
+    config:null,history:[],recent:[],directoryJob:null,active:null,latest:null,interval:0,
+    schedule:null,historyExhausted:false,loaded:null,followLatest:true
+  });
   window.AuthUI?.hide();
   $('authPanel').hidden=true;$('console').hidden=false;$('sessionControls').hidden=false;
   $('sessionUser').textContent=`${session.user.username} · ${session.user.role==='admin'?'管理员':'只读'}`;
@@ -114,10 +126,28 @@ async function enter(session,restorePage=false) {
   window.history?.replaceState(null,'',`#${platform.page}`);
   try{await syncState();}catch(error){if(platform.user){message(error.message);if(platform.nodeID)window.ClusterUI?.unavailable(error.message);}}finally{schedulePoll();}
 }
+function pollsState() {
+  return !platform.nodeID || ['dashboard','overview','history'].includes(platform.page);
+}
 function schedulePoll() {
   clearTimeout(platform.poll);
-  if(platform.user) platform.poll=setTimeout(async()=>{try{await syncState();}catch(e){if(platform.user)message('状态更新失败：'+e.message);}finally{await window.UpdatesUI?.refreshHealth();schedulePoll();}},!platform.nodeID?10000:platform.active?1000:2000);
+  if(!platform.user || document.hidden)return;
+  const delay=!platform.nodeID?10000:pollsState() && platform.active?2000:20000;
+  platform.poll=setTimeout(async()=>{
+    try {
+      if(pollsState())await syncState();
+      await window.UpdatesUI?.refreshHealth();
+    } catch(error) {
+      if(platform.user)message('状态更新失败：'+error.message);
+    } finally {schedulePoll();}
+  },delay);
 }
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden || !platform.user){clearTimeout(platform.poll);return;}
+  if(pollsState()) {
+    syncState().catch(e=>message(e.message)).finally(schedulePoll);
+  } else schedulePoll();
+});
 function controls() {
   $('startScan').disabled=!!platform.active || platform.starting;
   $('startScan').textContent=platform.starting?'正在创建任务…':platform.active?'扫描进行中':'开始扫描';
@@ -126,45 +156,56 @@ function controls() {
   $('latestResult').hidden=platform.followLatest && !platform.skippedAutoLoad || !platform.latest;
   refreshDirectoryScan();
 }
+let stateRequest=0;
 async function syncState() {
-  if(!platform.nodeID){if(["cluster","allocations"].includes(platform.page))await window.ClusterUI?.refresh();return;}
-  const generation=platform.generation;
-  const state=await api('/api/state');if(generation!==platform.generation)return;
-  if(platform.nodeID)window.ClusterUI?.connected();
-  state.jobs=state.jobs.filter(j=>!platform.deletedIDs.has(j.id));
-  if(platform.deletedIDs.has(state.latest_id))state.latest_id=null;
-  platform.jobs=[...state.directory_jobs.filter(j=>!platform.deletedIDs.has(j.id)),...state.jobs];platform.latest=state.latest_id;platform.active=state.active;
-  const previouslyLoaded=platform.history.find(j=>j.id===platform.loaded);
-  const history=new Map(platform.history.filter(j=>j.trigger!=='incremental').map(j=>[j.id,j]));state.jobs.filter(j=>j.trigger!=='incremental').forEach(j=>history.set(j.id,j));
-  platform.history=Array.from(history.values()).sort((a,b)=>b.created_at-a.created_at);
-  if(state.jobs.length<50)platform.historyExhausted=true;
-  platform.interval=state.interval_minutes;platform.schedule=state;
-  if(state.jobs.length<50)platform.history=state.jobs.slice();
-  else if(state.history_floor)platform.history=platform.history.filter(j=>j.created_at>state.history_floor.created_at || j.created_at===state.history_floor.created_at && j.id>=state.history_floor.id);
-  if(previouslyLoaded && !platform.history.some(j=>j.id===previouslyLoaded.id)){
-    platform.deletedIDs.add(previouslyLoaded.id);clearLoadedRecord();
-    message('当前扫描记录已被清理。');
+  if(document.hidden)return;
+  if(!platform.nodeID){
+    if(['cluster','allocations'].includes(platform.page))await window.ClusterUI?.refresh();
+    return;
   }
-  renderTask(state.interval_minutes);renderHistory();controls();window.DashboardUI?.render();
-  // Loading large snapshots is an explicit storage action, never a login side effect.
-  if(platform.page!=='overview')return;
-  if(document.hidden || platform.resultLoad || platform.changesLoad)return;
-  if(platform.followLatest && state.latest_id && platform.loaded!==state.latest_id && platform.skippedAutoLoad!==state.latest_id) return loadJob(state.latest_id);
-  if(!snapshot || !platform.loaded || platform.skippedAutoLoad===platform.loaded)return;
-  return refreshStoredDirectory(state);
+  const generation=platform.generation, record=platform.loaded, request=++stateRequest;
+  const state=await api(record?`/api/state?record=${encodeURIComponent(record)}`:'/api/state');
+  if(generation!==platform.generation || request!==stateRequest || document.hidden)return;
+  window.ClusterUI?.connected();
+  const activeChanged=platform.active?.id!==state.active?.id;
+  platform.recent=state.recent.filter(j=>!platform.deletedIDs.has(j.id));
+  platform.latest=platform.deletedIDs.has(state.latest?.id)?null:state.latest;
+  platform.active=state.active;
+  platform.interval=state.interval_minutes;
+  platform.schedule=state;
+  if(activeChanged)schedulePoll();
+  if(record && record===platform.loaded)updateRecordState(record,state);
+  renderTask(state.interval_minutes);
+  controls();
+  window.DashboardUI?.render();
+  if(platform.page==='history' && historyChanged())await loadHistory();
+  if(platform.page==='overview')return syncOverview(record,state.record_revision);
 }
-async function refreshStoredDirectory(state) {
-  const id=platform.loaded, generation=platform.generation;
-  // Older records are outside the first page included with the worker state.
-  let job=state.jobs.find(j=>j.id===id);
-  if(!job && state.jobs.length===50)job=await api(`/api/jobs/${encodeURIComponent(id)}`);
-  if(generation!==platform.generation || id!==platform.loaded || !snapshot)return;
-  if(job && job.snapshot_revision > snapshot.revision) {
+function historyChanged() {
+  const first=platform.recent[0], shown=platform.history[0];
+  if(!shown && !platform.historyExhausted)return false;
+  return first?.id!==shown?.id || first?.status!==shown?.status || first?.snapshot_revision!==shown?.snapshot_revision;
+}
+function updateRecordState(record,state) {
+  platform.directoryJob=state.active?.base_job_id===record?state.active:state.directory_job;
+  if(state.record_revision!==null)return;
+  platform.deletedIDs.add(record);
+  platform.history=platform.history.filter(j=>j.id!==record);
+  clearLoadedRecord();
+  renderHistory();
+  message('当前扫描记录已被清理。');
+}
+async function syncOverview(record,revision) {
+  if(platform.resultLoad || platform.changesLoad)return;
+  const latest=platform.latest?.id;
+  if(platform.followLatest && latest && platform.loaded!==latest && platform.skippedAutoLoad!==latest)return loadJob(latest);
+  if(!snapshot || !record || record!==platform.loaded || platform.skippedAutoLoad===record)return;
+  if(revision>snapshot.revision) {
     const updated=await loadSnapshotChanges();
-    if(updated) message('目录明细与空间用量已更新。');
+    if(updated)message('目录明细与空间用量已更新。');
     return updated;
   }
-  if(job && job.snapshot_revision===snapshot.revision)syncOpenDirectory();
+  if(revision===snapshot.revision)syncOpenDirectory();
 }
 function scanScheduleLabel(interval) {
   const s=platform.schedule;
@@ -174,7 +215,7 @@ function scanScheduleLabel(interval) {
 }
 function renderTask(interval) {
   if (!platform.active && snapshot) { renderScanSummary(interval); return; }
-  const job=platform.active || platform.jobs.find(j=>j.trigger!=='incremental');
+  const job=platform.active || platform.recent[0];
   $('scheduleStatus').textContent=scanScheduleLabel(interval);
   $('taskMonitor').hidden=!job;
   if(!job)return;
@@ -209,7 +250,7 @@ function renderContainerProgress(p,busy) {
   }
 }
 function renderScanBytes(job,p) {
-  const directoryRecord=job.trigger==='incremental' && snapshot && job.config?.base_job_id===snapshot.job_id;
+  const directoryRecord=job.trigger==='incremental' && snapshot && job.base_job_id===snapshot.job_id;
   const recordDisks=directoryRecord?diskFilesystems(snapshot.filesystems):[];
   const recordCapacity=directoryRecord?recordDisks.reduce((sum,d)=>sum+d.total,0):null;
   const capacityDisks=directoryRecord?recordDisks:diskFilesystems(p.capacity_filesystems || []);
@@ -346,6 +387,7 @@ function loadJob(id, historical=false, preserveExplorer=false) {
       await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       if(!current())return false;
       load(prepared.data,historical?'历史扫描结果':'最新扫描结果',prepared.usage,preserveExplorer);
+      if(platform.loaded!==id)platform.directoryJob=null;
       platform.loaded=id;platform.followLatest=!historical;platform.skippedAutoLoad=null;
       platform.changesError=null;
       $('resultContent').hidden=false;$('firstScan').hidden=true;
@@ -440,7 +482,8 @@ function showPage(page,navigate=true) {
   $('storageNav').hidden=!storage;$('storageMonitor').hidden=!['overview','history'].includes(page);
   $('scanActions').hidden=!['overview','history'].includes(page);$('hostInfo').hidden=!storage;$('dashboardRefresh').hidden=page!=='dashboard';
   if(navigate && changed){window.history?.pushState(null,'',`#${page}`);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
-  if(page==='overview' && changed)syncState().catch(e=>{if(platform.user)message(e.message);});
+  if(changed && ['overview','dashboard','history'].includes(page) && platform.poll)syncState().catch(e=>{if(platform.user)message(e.message);});
+  if(page==='history' && changed)loadHistory().catch(e=>message(e.message));
   if(page==='scan-settings' && !platform.config) loadSettings().catch(e=>message(e.message));
   activatePage(page);
 }
@@ -455,8 +498,20 @@ function activatePage(page) {
   if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
 }
 window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));
+let historyRequest=0;
+async function loadHistory(more=false) {
+  const generation=platform.generation, request=++historyRequest;
+  const last=more && platform.history.at(-1);
+  const {jobs}=await api(last?`/api/jobs?before=${last.created_at}`:'/api/jobs');
+  if(generation!==platform.generation || request!==historyRequest)return;
+  const rows=last?platform.history.slice():[];
+  const known=new Set(rows.map(j=>j.id));
+  platform.history=rows.concat(jobs.filter(j=>!known.has(j.id) && !platform.deletedIDs.has(j.id)));
+  platform.historyExhausted=jobs.length<50;
+  renderHistory();
+}
 function renderHistory() {
-  $('jobsBody').innerHTML=platform.history.filter(j=>j.trigger!=='incremental').map(j=>`<tr class="${j.id===platform.loaded?'history-selected':''}">
+  $('jobsBody').innerHTML=platform.history.map(j=>`<tr class="${j.id===platform.loaded?'history-selected':''}">
       <td>${esc(dateTime(j.created_at))}<span class="sub">${esc(j.created_by)} · ${esc(triggerNames[j.trigger]||j.trigger)} · ${esc(j.id.slice(0,8))}${j.snapshot_revision ? ` · 明细版本 ${j.snapshot_revision}` : ''}</span></td>
       <td>
       <span class="pill status-${esc(j.status)}">${esc(statusNames[j.status]||j.status)}</span>${j.warnings?`<span class="sub">${j.warnings} 条扫描提示</span>`:''}</td>
@@ -471,7 +526,7 @@ function openDeleteJob(id) {
   if(!job || ['queued','running','cancelling'].includes(job.status))return;
   platform.deleteTarget=id;
   $('deleteJobSummary').textContent=`${dateTime(job.created_at)} · ${statusNames[job.status] || job.status} · ${id.slice(0,8)}`;
-  $('deleteJobHint').textContent=job.trigger==='incremental'?'将永久删除该目录任务及其日志，原扫描记录中的目录结果会保留。':'将永久删除该记录、关联的目录扫描任务及结果文件，无法恢复。';
+  $('deleteJobHint').textContent='将永久删除该记录、关联的目录扫描任务及结果文件，无法恢复。';
   $('deleteJobError').textContent='';$('confirmDeleteJob').disabled=false;
   $('deleteJobDialog').showModal();
 }
@@ -480,7 +535,7 @@ function clearLoadedRecord(){
   platform.loadSequence++;platform.resultLoad=null;platform.changesLoad=null;
   if($('resultLoadingDialog').open)$('resultLoadingDialog').close();
   for(const name of ['containerDialog','ownerDialog'])if($(name).open)$(name).close();
-  platform.loaded=null;platform.followLatest=true;platform.skippedAutoLoad=null;platform.changesError=null;
+  platform.loaded=null;platform.directoryJob=null;platform.followLatest=true;platform.skippedAutoLoad=null;platform.changesError=null;
   snapshot=null;usage=null;selected=null;query='';ownerFilter=null;stateFilter='all';tablePage=0;
   $('resultContent').hidden=true;$('firstScan').hidden=false;
   $('sourceBadge').textContent='尚未扫描';$('hostInfo').textContent='尚未完成扫描';
@@ -499,12 +554,12 @@ async function deleteJob() {
       clearLoadedRecord();
     }
     platform.history=platform.history.filter(j=>!deleted.has(j.id));
-    platform.jobs=platform.jobs.filter(j=>!deleted.has(j.id));
-    if(deleted.has(platform.latest))platform.latest=null;
+    platform.recent=platform.recent.filter(j=>!deleted.has(j.id));
+    if(deleted.has(platform.latest?.id))platform.latest=null;
     $('jobDetails').hidden=true;$('jobDetails').innerHTML='';
     $('deleteJobDialog').close();platform.deleteTarget=null;renderHistory();controls();
     const note=result.cleanup_pending?'记录已删除，但部分结果文件清理失败，请检查服务日志。':`已删除 ${deleted.size} 条扫描记录。`;
-    try{await syncState();message(note);}catch(error){message(note+' 刷新失败：'+error.message);}
+    try{await syncState();if(platform.page==='history')await loadHistory();message(note);}catch(error){message(note+' 刷新失败：'+error.message);}
   } catch(error) {
     if(generation===platform.generation)$('deleteJobError').textContent=error.message;
   } finally {
@@ -568,14 +623,9 @@ $('startScan').addEventListener('click',()=>act(async()=>{
 }));
 $('cancelScan').addEventListener('click',()=>act(async()=>{if(!platform.active)return;await api(`/api/jobs/${platform.active.id}/cancel`,{method:'POST',body:'{}'});message('扫描已取消，之前完成的结果仍可查看。');await syncState();},$('cancelScan')));
 $('refresh').addEventListener('click',()=>act(async()=>{const loaded=platform.loaded,revision=snapshot && snapshot.revision;platform.skippedAutoLoad=null;if(await syncState()===false)return;if(loaded && loaded===platform.loaded && (snapshot && snapshot.revision)===revision){if(!await loadSnapshotChanges())return;}message('已刷新扫描记录与容器归属。');},$('refresh')));
-$('latestResult').addEventListener('click',()=>act(async()=>{if(platform.latest && await loadJob(platform.latest))showPage('overview');}));
-$('reloadHistory').addEventListener('click',()=>act(()=>syncState(),$('reloadHistory')));
-$('moreHistory').addEventListener('click',()=>act(async()=>{
-  const last=platform.history[platform.history.length-1];if(!last)return;
-  const response=await api(`/api/jobs?before=${last.created_at}`);
-  const existing=new Set(platform.history.map(j=>j.id));platform.history.push(...response.jobs.filter(j=>!existing.has(j.id) && !platform.deletedIDs.has(j.id)));renderHistory();
-  if(response.jobs.length<50){platform.historyExhausted=true;$('moreHistory').hidden=true;}
-},$('moreHistory')));
+$('latestResult').addEventListener('click',()=>act(async()=>{if(platform.latest && await loadJob(platform.latest.id))showPage('overview');}));
+$('reloadHistory').addEventListener('click',()=>act(()=>loadHistory(),$('reloadHistory')));
+$('moreHistory').addEventListener('click',()=>act(()=>loadHistory(true),$('moreHistory')));
 function scanScheduleControls(){
   const mode=$('cfgScheduleMode').value;
   $('cfgIntervalFields').hidden=mode!=='interval';$('cfgInterval').disabled=mode!=='interval';
@@ -631,7 +681,7 @@ async function expandLeaf(path) {
   try {
     const job=await api(`/api/jobs/${encodeURIComponent(id)}/expand`,{method:'POST',body:JSON.stringify({path,revision,depth:platform.expandDepth})});
     if(generation!==platform.generation)return;
-    platform.active=job;platform.jobs=[job,...platform.jobs.filter(j=>j.id!==job.id)];
+    platform.active=platform.directoryJob={...job,base_job_id:id,incremental_path:path};schedulePoll();
     message('正在后台扫描此目录，完成后更新用量。');
     await syncState();
   } catch(error) {

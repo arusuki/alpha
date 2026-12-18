@@ -14,9 +14,10 @@ class TestAbortController {
   constructor(){this.signal={aborted:false,listeners:[],addEventListener(type,fn){this.listeners.push(fn);},removeEventListener(type,fn){this.listeners=this.listeners.filter(f=>f!==fn);}};}
   abort(){this.signal.aborted=true;this.signal.listeners.slice().forEach(fn=>fn());}
 }
-const sandbox={console,document,window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},AbortController:TestAbortController,requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{})};
+const sandbox={console,document,window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},AbortController:TestAbortController,requestAnimationFrame:fn=>setImmediate(fn),setTimeout:(_,delay)=>delay,clearTimeout(){},fetch:()=>new Promise(()=>{})};
+sandbox.Usage=require('./fixture_usage');
 vm.createContext(sandbox);
-for(const path of ['dist/usage.js','dist/snapshot.js','dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
+for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 assert.equal(vm.runInContext("apiURL('/api/gpu/overview?hours=6&step=60')",sandbox),
   '/api/cluster/nodes/'+'e'.repeat(32)+'/api/gpu/overview?hours=6&step=60',
   'GPU requests must use the selected node proxy and preserve time parameters');
@@ -27,7 +28,7 @@ var sample=JSON.parse(sampleText);sample.containers.forEach(c=>c.label_owner=c.o
 var calls=[];
 var job={id:'a'.repeat(32),created_at:100,status:'completed',trigger:'manual',created_by:'admin',snapshot_revision:0,allocated:123,progress:{phase:'completed',entries:12},finished_at:101};
 var config={revision:1,value:{root:['/srv'],exclude:[],no_docker:true,include_docker_root:false,max_depth:5,max_nodes:50000,docker_timeout:120,owner_label:'project-alpha.owner',interval_minutes:0,scan_backend:'auto',scan_mode:'normal',schedule_mode:'off',schedule_times:[],schedule_weekdays:[0,1,2,3,4,5,6],schedule_timezone:'UTC',retain_records:0}};
-var responses={'/api/state':{jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0},['/api/jobs/'+job.id+'/view']:sample};
+var responses={'/api/state':{recent:[job],record_revision:0,latest:job,active:null,interval_minutes:0},['/api/jobs/'+job.id+'/view']:sample};
 `,sandbox);
 vm.runInContext(`
 responses['/api/settings']=config;
@@ -36,10 +37,12 @@ api=async function(path,options={}){
   if(path==='/api/settings' && options.method==='PUT'){config={revision:2,value:JSON.parse(options.body).value};responses[path]=config;return config;}
   if(path==='/api/owners'){sample.containers[0].owner='alice';return {owners:{[sample.containers[0].id]:'alice'}};}
   if(path==='/api/logout')return {ok:true};
+  if(path.startsWith('/api/state?record='))return responses['/api/state'];
+  if(path==='/api/jobs')return {jobs:responses['/api/state'].recent};
   if(!(path in responses))throw Error('Unexpected API '+path);
   return responses[path];
 };
-SnapshotLoader.read=async function(path){const data=await api(path.split('?')[0]);validate(data);return {data,usage:Usage.build(data)};};`,sandbox);
+SnapshotLoader.read=async function(path){const data=await api(path.split('?')[0]);return {data,usage:Usage.build(data)};};`,sandbox);
 const run=code=>vm.runInContext(code,sandbox);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 (async()=>{
@@ -52,6 +55,14 @@ const flush=()=>new Promise(resolve=>setImmediate(resolve));
   assert(element('firstScanHint').textContent.includes('Docker 自动发现'));
   assert.equal(run('platform.page'),'dashboard');assert.equal(run('platform.loaded'),null);
   assert(!run('calls.some(c=>c.path.endsWith("/view"))'),'login must not download a snapshot');
+  assert.equal(run('platform.poll'),20000);
+  const beforeHidden=run('calls.length');
+  document.hidden=true;await run('syncState()');assert.equal(run('calls.length'),beforeHidden);
+  document.hidden=false;
+  run("responses['/api/state'].active={id:'active',status:'running',trigger:'manual'}");
+  await run('syncState()');assert.equal(run('platform.poll'),2000);
+  run("responses['/api/state'].active=null");
+  await run('syncState()');assert.equal(run('platform.poll'),20000);
   run('showPage("overview")');await run('syncState()');if(run('platform.resultLoad'))await run('platform.resultLoad.promise');
   assert(!element('console').hidden);assert(!element('resultContent').hidden);assert.equal(run('platform.loaded'),'a'.repeat(32));
   run("snapshot.filesystems.push({device:'virtual',mount:'/run',fs:'tmpfs',total:50*1024**3,used:0,available:50*1024**3,scanned:0,unexplained:0});renderScanSummary(0)");
@@ -64,6 +75,8 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   assert(element('taskCapacityNote').textContent.includes('/ 可用 50 B · /data 可用 1.76 KiB'));
   assert(element('taskCapacityNote').textContent.includes('空闲空间不可互用'));
   run('snapshot.filesystems=savedDisks;snapshot.docker=savedDocker;renderScanSummary(0)');
+  assert(!run('calls.some(c=>c.path==="/api/jobs")'),'history must load only on demand');
+  run('showPage("history")');await flush();
   assert(element('jobsBody').innerHTML.includes('已完成'));
   run('showPage("scan-settings")');await flush();assert.equal(element('cfgRoots').value,'/srv');
   assert.equal(element('cfgScanBackend').value,'auto','saved scan backend must be displayed');
@@ -162,22 +175,22 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
       if(options.method==='DELETE'){
         calls.push({path,options});
         var id=path.split('/').pop();
-        responses['/api/state']={jobs:id===job.id?[olderJob]:[],directory_jobs:[],latest_id:id===job.id?olderJob.id:null,active:null,interval_minutes:0};
+        responses['/api/state']={recent:id===job.id?[olderJob]:[],record_revision:0,latest:id===job.id?olderJob:null,active:null,interval_minutes:0};
         return {deleted_ids:[id],cleanup_pending:false};
       }
       return originalAPI(path,options);
     };
   `);
-  await run('deleteJob()');assert(!element('deleteJobDialog').open);
+  await run('deleteJob()');await run('loadHistory()');assert(!element('deleteJobDialog').open);
   assert.equal(run('platform.loaded'),run('olderJob.id'));assert.equal(run('platform.history.length'),1);
   assert(!element('jobsBody').innerHTML.includes('data-delete-job="'+run('job.id')+'"'));
   run('openDeleteJob(olderJob.id)');await run('deleteJob()');
   assert.equal(run('platform.loaded'),null);assert.equal(run('snapshot'),null);
   assert(element('resultContent').hidden);assert(!element('firstScan').hidden);
   assert(element('jobsBody').innerHTML.includes('还没有扫描记录'));assert(element('latestResult').hidden);
-  run(`responses['/api/state']={jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}`);
-  await run('syncState()');assert.equal(run('platform.history.length'),0,'stale polling must not restore deleted records');
-  run('api=originalAPI;responses["/api/state"]={jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}');await run('enter({user:{id:"admin-id",username:"admin",role:"admin"},csrf:"test"})');
+  run(`responses['/api/state']={recent:[job],record_revision:0,latest:job,active:null,interval_minutes:0}`);
+  await run('syncState()');await run('loadHistory()');assert.equal(run('platform.history.length'),0,'stale polling must not restore deleted records');
+  run('api=originalAPI;responses["/api/state"]={recent:[job],record_revision:0,latest:job,active:null,interval_minutes:0}');await run('enter({user:{id:"admin-id",username:"admin",role:"admin"},csrf:"test"})');
   run('showPage("overview")');await run('syncState()');if(run('platform.resultLoad'))await run('platform.resultLoad.promise');
   run('platform.user.role="viewer";renderHistory()');assert(!element('jobsBody').innerHTML.includes('data-delete-job'));
   run('platform.user.role="viewer";select("container",snapshot.containers[0]);showPage("overview");showPage("scan-settings")');assert.equal(run('platform.page'),'overview');assert(!element('detail').innerHTML.includes('data-edit-owner'));
@@ -201,7 +214,7 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   assert.equal(await run('cancelledRead'),false);
   assert(run('snapshot===previousSnapshot && platform.loaded===previousLoaded'));assert.equal(run('platform.page'),'history');
   assert(!element('resultLoadingDialog').open);
-  run(`responses['/api/state'].latest_id='cancel-test';platform.followLatest=true;`);
+  run(`responses['/api/state'].latest={id:'cancel-test'};platform.followLatest=true;`);
   await run('syncState()');assert.equal(run('pendingReads.length'),1,'poll must not restart a cancelled result');
   run(`var staleRead=loadJob('stale-test',true);var newerRead=loadJob('newer-test',true);pendingReads[1].resolve({data:sample,usage:Usage.build(sample)});`);
   assert.equal(await run('staleRead'),false);assert(element('resultLoadingDialog').open);
@@ -213,7 +226,7 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   run('showAuth(false)');assert(element('console').hidden);assert.equal(run('platform.csrf'),'');
   run(`pendingReads[4].resolve({data:sample,usage:Usage.build(sample)});`);
   assert.equal(await run('logoutRead'),false);assert.equal(run('platform.loaded'),'newer-test');
-  run(`platform.user={username:'admin',role:'admin'};platform.page='history';platform.history=[job];platform.loaded=job.id;platform.followLatest=false;platform.deletedIDs=new Set();responses['/api/state']={jobs:[],directory_jobs:[],latest_id:null,active:null,interval_minutes:0,schedule_mode:'off',history_floor:null};`);
+  run(`platform.user={username:'admin',role:'admin'};platform.page='history';platform.history=[job];platform.loaded=job.id;platform.followLatest=false;platform.deletedIDs=new Set();responses['/api/state']={recent:[],record_revision:null,latest:null,active:null,interval_minutes:0,schedule_mode:'off'};`);
   await run('syncState()');assert.equal(run('platform.history.length'),0);assert.equal(run('platform.loaded'),null);assert.equal(run('snapshot'),null);
   console.log('Platform frontend checks passed: setup/login state, backend results, settings save, historical selection, active-job controls, viewer restrictions and logout.');
   console.log('Result loading checks passed: phase/count display, cancellation, preserved results, retry suppression, stale completion, errors and logout.');

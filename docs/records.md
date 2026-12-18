@@ -28,7 +28,7 @@ worker 使用本机 `unix:///var/run/docker.sock`。节点需预先准备 `pytho
 
 ## 计划 API
 
-写入需要管理员权限和 CSRF。通过 `GET /api/cluster/nodes/:id/api/settings` 读取配置，`PUT` 时带上当前 `revision`。`GET /api/cluster/nodes/:id/api/state` 返回计划摘要和历史边界。
+写入需要管理员权限和 CSRF。通过 `GET /api/cluster/nodes/:id/api/settings` 读取配置，`PUT` 时带上当前 `revision`。`GET /api/cluster/nodes/:id/api/state` 返回计划摘要和任务状态。
 
 批量请求 `POST /api/cluster/scan-schedule` 接收 `node_ids` 和 `schedule`。计划含 `schedule_mode`、`interval_minutes`、`schedule_times`、`schedule_weekdays`、`schedule_timezone` 和 `retain_records`。星期日为 0。
 
@@ -36,28 +36,34 @@ worker 使用本机 `unix:///var/run/docker.sock`。节点需预先准备 `pytho
 
 ## Web 接口
 
-以下路径经[节点代理](cluster.md#访问权限)访问。读取需登录。写入需管理员、JSON 请求体和 `X-CSRF-Token`。分页默认 `offset=0`、`limit=30`，最多 50 条。
+以下路径通过[节点代理](cluster.md#访问权限)访问。读取需登录。写入需管理员和 `X-CSRF-Token`，POST 和 PUT 使用 JSON 请求体。节点运维容器的读取也仅限管理员。
 
 | 接口 | 参数及结果 |
 |---|---|
-| `GET /api/jobs/workspace` | 仅管理员。当前业务容器和节点共享会话 |
-| `POST /api/jobs/workspace` | 仅管理员。`action=open` 启动或复用节点容器。`list` 和 `measure` 传 `session`、业务容器完整 ID `container`、`source` 序号、相对路径 `path` 与 `offset`。`sync` 和 `close` 传当前 `session`。挂载无变化时 `sync` 复用原容器 |
-| `GET /api/jobs/:id/view?path=/srv/data` | 服务端计算的全局用量、来源摘要和当前目录一层明细。省略 path 时打开扫描根 |
-| `GET /api/jobs/:id/snapshot` | 当前已提交的完整记录，含 `revision` |
-| `GET /api/jobs/:id/changes?revision=N` | N 之后的目录替换、祖先统计与元数据 |
-| `GET /api/jobs/:id/events?revision=N` | 同一差量结果的 SSE 推送。`view=1` 时仅通知最新版本 |
-| `GET /api/jobs/:id/overview` | 全盘摘要、设备和容器用量、完整性 |
-| `GET /api/jobs/:id/containers` | `query`、`sort_by`、`offset`、`limit`。默认按 exclusive 排序 |
-| `GET /api/jobs/:id/owners` | `offset`、`limit`。用户去重用量与跨用户共享 |
-| `GET /api/jobs/:id/container?container=ID_OR_NAME` | 容器详情与物理目录来源 |
-| `GET /api/jobs/:id/directory?path=/srv/data` | `path`、`offset`、`limit`。目录明细和已保存的文件统计 |
-| `POST /api/jobs/:id/expand` | `{ "path": "/srv/data", "revision": 0, "depth": 8 }`。返回 202 和目录任务 |
+| `GET /api/state` | 最新成功扫描 `latest`、当前任务 `active`、最近三条全盘任务摘要 `recent` 和计划摘要。选传 `record=<完整任务 ID>` 查询当前记录的 `record_revision` 和最近目录任务。记录不存在时版本为 `null`。正在扫描该记录时直接使用 `active`，不重复返回 `directory_job` |
+| `GET /api/jobs` | 每页最多 50 条全盘任务摘要。传 `before=<上一页最后一条的 created_at>` 继续读取 |
+| `GET /api/jobs/:id` | 单个任务的配置、进度及结果信息 |
+| `POST /api/jobs` | 传 `{}` 发起全盘扫描，返回 202 和任务 |
+| `POST /api/jobs/:id/cancel` | 传 `{}` 取消任务 |
+| `DELETE /api/jobs/:id` | 删除已结束的任务。删除全盘记录时一并清理关联目录任务 |
+| `GET /api/jobs/:id/view?path=/srv/data` | 服务端计算的全局用量、来源摘要和当前目录一层明细。省略 `path` 时打开扫描根 |
+| `POST /api/jobs/:id/expand` | `{"path":"/srv/data","revision":0,"depth":8}`。返回 202 和目录任务 |
+| `GET /api/settings`、`PUT /api/settings` | 仅管理员。读取或提交完整扫描配置 `value` 和版本 `revision` |
+| `PUT /api/owners` | 设置 `container_id` 的 `owner`，保存后通过 `view` 读取更新后的用量 |
+| `GET /api/storage/workspace` | 会话未启动时返回业务容器总数及可挂载数量。已启动时返回共享会话及挂载信息 |
+| `POST /api/storage/workspace` | `action=open` 启动或复用节点容器。`list` 读取目录。`sync` 和 `close` 传当前 `session`，分别更新挂载和结束会话。挂载无变化时 `sync` 复用原容器 |
+
+`list` 传 `session`、业务容器完整 ID `container`、`source` 序号、相对路径 `path` 和分页偏移 `offset`。`refresh_usage=true` 同时请求后台统计。统计期间页面约每 3 秒用 `usage_only=true` 只查会话缓存，不调用 Docker。仅查缓存时不能同时要求刷新统计或翻页。
+
+[个人状态页](members.md)由总控携带成员身份访问 worker 的 `GET /api/member-disk`。成员只能展开自己的容器。平台节点代理不开放这个内部入口。
+
+节点工作台、空间用量和扫描历史页在可见时轮询任务状态。有任务时约每 2 秒一次，空闲时约每 20 秒一次。历史列表和完整配置按需读取。需要离线完整快照时，使用 [`scan --output`](operations.md) 另行扫描。
 
 ## 目录探索
 
 查询只读已提交的版本。网页通过已有的任务状态轮询检查版本，版本变化后用 `view` 重读当前层。管理员点击灰块或**刷新此目录**，可在原记录中更新已有物理目录。版本冲突返回 409，先重读记录再决定是否重试。
 
-`depth` 限制保存的明细层数，范围 1 至 32，接口默认 1，网页默认 3。扫描仍遍历整个目标子树。`directory_analyses` 保存后缀、最大文件、mtime 和观察时间。新探索会使相交的旧统计失效。
+`depth` 限制保存的明细层数，范围 1 至 32，接口默认 1，网页默认 3。扫描仍遍历整个目标子树。在线文件清单在运维容器中按需读取。
 
 扫描中仅更新任务进度，容量图保持上次结果。完成后在同一事务提交变更目录、祖先汇总、版本和任务状态。中断或失败不会留下半次扫描的结果。未扫描路径沿用原观察值。`updated_at` 和 `scan.last_incremental` 标明更新时间和范围。
 

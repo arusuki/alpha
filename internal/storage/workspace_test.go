@@ -17,7 +17,7 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const workspaceRoute = "/api/jobs/workspace"
+const workspaceRoute = "/api/storage/workspace"
 
 type workspaceDocker struct {
 	t                 *testing.T
@@ -165,6 +165,41 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	if d.starts != 1 || d.stops != 1 {
 		t.Fatal(d.starts, d.stops)
 	}
+}
+
+func TestWorkspaceUsagePollDoesNotReadDirectory(t *testing.T) {
+	p, d := workspacePlatform(t)
+	plan := p.Expect(200, "GET", workspaceRoute, nil, nil)
+	if plan["total"] != float64(2) || plan["available"] != float64(2) || plan["containers"] != nil {
+		t.Fatal(plan)
+	}
+	session := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)["session"].(string)
+	q := object{"action": "list", "usage_only": true, "session": session, "container": d.ids[0], "source": 1, "path": "docs"}
+	node := &p.api.workspaceNode
+	node.run = func(context.Context, []string, int) (string, error) {
+		t.Fatal("cache poll invoked Docker")
+		return "", nil
+	}
+	key := measurementKey{session, "/mnt/train/workspace", "docs"}
+	node.measurements.running = &key
+	pending := p.Expect(200, "POST", workspaceRoute, q, nil)
+	if pending["measuring"] != true || pending["entries"] != nil {
+		t.Fatal(pending)
+	}
+	node.measurements.running = nil
+	node.measurements.recent = []workspaceMeasurement{{key: key, data: object{"allocated": 4096}}}
+	done := p.Expect(200, "POST", workspaceRoute, q, nil)
+	if done["measurement"].(object)["allocated"] != float64(4096) || done["entries"] != nil {
+		t.Fatal(done)
+	}
+	q["refresh_usage"] = true
+	p.Expect(400, "POST", workspaceRoute, q, nil)
+	q["action"] = "measure"
+	p.Expect(400, "POST", workspaceRoute, q, nil)
+	delete(q, "refresh_usage")
+	q["action"] = "list"
+	q["session"] = "expired"
+	p.Expect(409, "POST", workspaceRoute, q, nil)
 }
 
 func TestWorkspaceConcurrentOpen(t *testing.T) {

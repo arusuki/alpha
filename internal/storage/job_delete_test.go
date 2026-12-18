@@ -34,7 +34,7 @@ func TestDeleteScanRecords(t *testing.T) {
 	if _, err := p.db.SQL.Exec("INSERT INTO snapshot_records(job_id,revision,root_path,metadata) VALUES(?,1,'@root','{}')", base); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.db.SQL.Exec("INSERT INTO snapshot_changes(job_id,revision,path) VALUES(?,1,'/data')", base); err != nil {
+	if _, err := p.db.SQL.Exec("INSERT INTO snapshot_nodes(job_id,path,parent,position,value) VALUES(?,'/data','@root',0,'{}')", base); err != nil {
 		t.Fatal(err)
 	}
 	p.Expect(200, "DELETE", "/api/jobs/"+child, nil, nil)
@@ -48,16 +48,16 @@ func TestDeleteScanRecords(t *testing.T) {
 	}
 	for _, id := range []string{base, child, failed} {
 		p.Expect(404, "GET", "/api/jobs/"+id, nil, nil)
-		p.Expect(404, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
+		p.Expect(404, "GET", "/api/jobs/"+id+"/view", nil, nil)
 		if _, err := os.Stat(filepath.Join(p.db.Directory, "results", id)); !os.IsNotExist(err) {
 			t.Fatalf("result remains: %s %v", id, err)
 		}
 	}
 	p.Expect(404, "DELETE", "/api/jobs/"+base, nil, nil)
-	if got := p.Expect(200, "GET", "/api/state", nil, nil)["latest_id"]; got != older {
+	if got := p.Expect(200, "GET", "/api/state", nil, nil)["latest"].(object)["id"]; got != older {
 		t.Fatal(got)
 	}
-	for _, table := range []string{"snapshot_records", "snapshot_changes"} {
+	for _, table := range []string{"snapshot_records", "snapshot_nodes"} {
 		var n int
 		if err := p.db.SQL.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("%s: %d %v", table, n, err)
@@ -68,7 +68,7 @@ func TestDeleteScanRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Expect(200, "DELETE", "/api/jobs/"+older, nil, nil)
-	if got := p.Expect(200, "GET", "/api/state", nil, nil)["latest_id"]; got != nil {
+	if got := p.Expect(200, "GET", "/api/state", nil, nil)["latest"]; got != nil {
 		t.Fatal(got)
 	}
 	if _, err := os.Stat(filepath.Join(p.storage, "model.bin")); err != nil {

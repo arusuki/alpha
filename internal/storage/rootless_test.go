@@ -134,10 +134,10 @@ func TestRootlessDiskDiscoveryAccountingAndOwnership(t *testing.T) {
 	}
 	// The source's current owner controls every child without assigning labels.
 	ApplyContainerOwners(snapshot.Containers, map[string]string{parent: "bob"})
-	if _, err := memberDiskView(snapshot, "alice", child, "", 0); err == nil {
+	if _, err := memberDiskView(snapshot, buildUsage(snapshot), "alice", child, "", 0); err == nil {
 		t.Fatal("old member retained access")
 	}
-	if _, err := memberDiskView(snapshot, "bob", child, "", 0); err != nil {
+	if _, err := memberDiskView(snapshot, buildUsage(snapshot), "bob", child, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	ApplyContainerOwners(snapshot.Containers, map[string]string{})
@@ -224,6 +224,7 @@ func TestRootlessSnapshotOwnersUseLiveOverlay(t *testing.T) {
 	if err = atomicWrite(filepath.Join(p.db.Directory, "results", id, "snapshot.json"), &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	p.Login(true, "administrator", "A-test-password-123")
 	for _, owner := range []string{"alice", "bob", ""} {
 		if err = p.db.setOwner(parent, owner, "test"); err != nil {
 			t.Fatal(err)
@@ -232,17 +233,7 @@ func TestRootlessSnapshotOwnersUseLiveOverlay(t *testing.T) {
 		if want == "" {
 			want = containerorigin.RootlessOwner
 		}
-		result, err := p.api.ReadSnapshot(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Containers[1].Owner != want {
-			t.Fatal(result.Containers[1])
-		}
-		exported, err := p.api.Snapshot(id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		exported := p.Expect(200, "GET", "/api/jobs/"+id+"/view", nil, nil)["metadata"].(object)
 		row := exported["containers"].([]any)[1].(map[string]any)
 		if row["id"] != child || row["owner"] != want {
 			t.Fatal(row)
@@ -273,6 +264,7 @@ func TestRootlessSnapshotOwnersUseManualBinding(t *testing.T) {
 	if err = atomicWrite(filepath.Join(p.db.Directory, "results", id, "snapshot.json"), &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	p.Login(true, "administrator", "A-test-password-123")
 	for _, owner := range []string{"alice", "bob", ""} {
 		if err = p.db.setOwner(parent, owner, "test"); err != nil {
 			t.Fatal(err)
@@ -281,17 +273,7 @@ func TestRootlessSnapshotOwnersUseManualBinding(t *testing.T) {
 		if want == "" {
 			want = containerorigin.RootlessOwner
 		}
-		result, err := p.api.ReadSnapshot(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Containers[1].Owner != want {
-			t.Fatal(result.Containers[1])
-		}
-		exported, err := p.api.Snapshot(id)
-		if err != nil {
-			t.Fatal(err)
-		}
+		exported := p.Expect(200, "GET", "/api/jobs/"+id+"/view", nil, nil)["metadata"].(object)
 		row := exported["containers"].([]any)[1].(map[string]any)
 		if row["id"] != child || row["owner"] != want {
 			t.Fatal(row)

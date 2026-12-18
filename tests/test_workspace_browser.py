@@ -34,7 +34,9 @@ class Handler(NodeHandler):
         if path == '/api/session':
             return self.respond(dict(user=user, csrf='test', setup_required=False))
         if path == '/api/state':
-            return self.respond(dict(jobs=[job] if has_records else [], directory_jobs=[], latest_id=record if has_records else None, active=None, interval_minutes=30))
+            return self.respond(dict(recent=[job] if has_records else [], record_revision=7 if has_records else None, latest=job if has_records else None, active=None, interval_minutes=30))
+        if path == '/api/jobs':
+            return self.respond(dict(jobs=[job] if has_records else []))
         if path.endswith('/view'):
             return self.respond(snapshot_view(sample, parse_qs(urlparse(self.path).query).get('path', [''])[0]))
         if path == '/api/containers':

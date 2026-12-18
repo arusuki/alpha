@@ -161,11 +161,11 @@ func TestJobsHistoryAndPersistence(t *testing.T) {
 	if progress["capacity_known"] != true || progress["capacity_total"].(float64) <= 0 || progress["containers_remaining"] != float64(0) || progress["allocated"] != float64(record["allocated"].(int64)) {
 		t.Fatalf("completed worker lost scan progress: %v", progress)
 	}
-	result := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
-	if result["tree"].(map[string]any)["files"] != float64(1) || !strings.Contains(httpapi.JSONText(result["scan"]), p.db.Directory) {
+	result, err := p.db.readSnapshot(id)
+	if err != nil || result.Tree.Files != 1 || !strings.Contains(httpapi.JSONText(result.Scan), p.db.Directory) {
 		t.Fatal("bad worker result or data exclusion")
 	}
-	if p.Expect(200, "GET", "/api/state", nil, nil)["latest_id"] != id || p.Expect(200, "GET", "/api/snapshot", nil, nil)["job_id"] != id {
+	if p.Expect(200, "GET", "/api/state", nil, nil)["latest"].(object)["id"] != id {
 		t.Fatal("latest result mismatch")
 	}
 	reopened, err := openDatabase(p.db.Directory)
@@ -178,7 +178,7 @@ func TestJobsHistoryAndPersistence(t *testing.T) {
 		t.Fatal("settings did not persist")
 	}
 	latest, err := reopened.latest()
-	if err != nil || latest == nil || *latest != id {
+	if err != nil || latest == nil || latest.ID != id {
 		t.Fatal("history did not persist")
 	}
 }
@@ -321,9 +321,9 @@ func TestSnapshotFormatAndOwnerOverride(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(dir, "snapshot.json"), raw)
 	p.Expect(200, "PUT", "/api/owners", object{"container_id": strings.Repeat("a", 64), "owner": "override"}, nil)
-	snapshot := p.Expect(200, "GET", "/api/snapshot", nil, nil)
+	snapshot := p.Expect(200, "GET", "/api/jobs/"+jid+"/view", nil, nil)["metadata"].(object)
 	c := snapshot["containers"].([]any)[0].(map[string]any)
-	if c["owner"] != "override" || c["label_owner"] != "yuuka" {
+	if c["owner"] != "override" {
 		t.Fatal("snapshot owner override failed")
 	}
 	var unsupported Snapshot
@@ -335,7 +335,7 @@ func TestSnapshotFormatAndOwnerOverride(t *testing.T) {
 		if err := atomicWrite(filepath.Join(dir, "snapshot.json"), &unsupported); err != nil {
 			t.Fatal(err)
 		}
-		p.Expect(503, "GET", "/api/snapshot", nil, nil)
+		p.Expect(503, "GET", "/api/jobs/"+jid+"/view", nil, nil)
 	}
 }
 
@@ -477,5 +477,53 @@ func TestManagerConcurrentAdmissionAndShutdown(t *testing.T) {
 	var api *httpapi.Error
 	if _, err := p.m.Start("test", "manual"); !errors.As(err, &api) || api.Status != 503 {
 		t.Fatal("manager accepted a request after shutdown", err)
+	}
+}
+
+func waitCompletedWorker(t *testing.T, p *testPlatform, id string) object {
+	t.Helper()
+	result := waitJob(t, p.db, id)
+	if result["status"] != "completed" {
+		t.Fatal(result)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		p.m.mu.Lock()
+		err := p.m.reapLocked()
+		idle := p.m.process == nil
+		p.m.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idle {
+			return result
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("worker did not exit")
+	return nil
+}
+
+func TestStorageHTTPBoundary(t *testing.T) {
+	p := newTestPlatform(t)
+	p.Login(true, "administrator", "A-test-password-123")
+	id := strings.Repeat("f", 32)
+	for _, suffix := range []string{"snapshot", "events", "changes", "overview", "containers", "container", "owners", "directory"} {
+		p.Expect(404, "GET", "/api/jobs/"+id+"/"+suffix, nil, nil)
+	}
+	p.Expect(404, "GET", "/api/snapshot", nil, nil)
+	p.Expect(404, "GET", "/api/jobs/workspace", nil, nil)
+	p.Expect(400, "GET", "/api/state?record=bad", nil, nil)
+	latest := deleteFixture(t, p, "completed", "manual", "")
+	for range 5 {
+		deleteFixture(t, p, "failed", "manual", "")
+	}
+	state := p.Expect(200, "GET", "/api/state?record="+id, nil, nil)
+	if state["latest"].(object)["id"] != latest || state["record_revision"] != nil || state["jobs"] != nil || state["directory_jobs"] != nil || len(state["recent"].([]any)) != 3 {
+		t.Fatal(state)
+	}
+	history := p.Expect(200, "GET", "/api/jobs", nil, nil)["jobs"].([]any)
+	if len(history) != 6 || history[0].(object)["config"] != nil || history[0].(object)["progress"] != nil {
+		t.Fatal(history)
 	}
 }

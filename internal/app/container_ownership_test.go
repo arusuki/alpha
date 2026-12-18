@@ -83,7 +83,7 @@ func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
 		t.Fatal("saved ownership reported as failed", status, err)
 	}
 	result := value.(map[string]any)
-	if result["owners"].(map[string]string)[id] != "alice" || !strings.Contains(result["warning"].(string), "rootless unavailable") {
+	if result["ok"] != true || result["owners"] != nil || !strings.Contains(result["warning"].(string), "rootless unavailable") {
 		t.Fatal("missing ownership or mount warning", result)
 	}
 	var owner string

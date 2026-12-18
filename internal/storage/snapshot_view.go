@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,15 @@ import (
 
 	"project-alpha/internal/httpapi"
 )
+
+type recordView struct {
+	snapshot *Snapshot
+	usage    *usageIndex
+}
+
+func nodeSummary(n *Node) object {
+	return object{"name": n.Name, "path": n.Path, "kind": n.Kind, "allocated": n.Allocated, "apparent": n.Apparent, "files": n.Files, "errors": n.Errors, "excluded_entries": n.Excluded, "permission_denied": n.PermissionDenied, "omitted_entries": n.Omitted, "omitted_references": n.OmittedReferences, "reference": n.Reference, "reason": n.Reason, "scanning": n.Scanning, "size_unknown": n.SizeUnknown, "known": !n.SizeUnknown && !n.Scanning && n.Kind != "unreadable" && n.Kind != "excluded"}
+}
 
 // A view carries server-computed accounting and only the open directory's
 // immediate entries. Nodes used by source selectors are summaries, never trees.
@@ -127,18 +137,18 @@ func (s *Handler) readSnapshotView(r *http.Request, id string) (*recordView, err
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
-	job, err := s.Job(id)
+	var revision sql.NullInt64
+	var status string
+	err := s.DB.SQL.QueryRowContext(r.Context(), `SELECT j.status,r.revision FROM jobs j LEFT JOIN snapshot_records r ON r.job_id=j.id
+ WHERE j.id=? AND j.trigger<>'incremental'`, id).Scan(&status, &revision)
+	if err == sql.ErrNoRows {
+		return nil, httpapi.NewError(404, "扫描记录不存在")
+	}
 	if err != nil {
 		return nil, err
 	}
-	if job["status"] != "completed" {
+	if status != "completed" {
 		return nil, httpapi.NewError(409, "该任务尚未生成完整结果")
-	}
-	var revision int64
-	var stored bool
-	err = s.DB.SQL.QueryRowContext(r.Context(), "SELECT coalesce((SELECT revision FROM snapshot_records WHERE job_id=?),0),EXISTS(SELECT 1 FROM snapshot_records WHERE job_id=?)", id, id).Scan(&revision, &stored)
-	if err != nil {
-		return nil, err
 	}
 	owners, err := s.DB.owners()
 	if err != nil {
@@ -148,8 +158,8 @@ func (s *Handler) readSnapshotView(r *http.Request, id string) (*recordView, err
 	if err != nil {
 		return nil, err
 	}
-	key := fmt.Sprintf("%s:%t:%d:%s", id, stored, revision, ownerKey)
-	if !stored {
+	key := fmt.Sprintf("%s:%t:%d:%s", id, revision.Valid, revision.Int64, ownerKey)
+	if !revision.Valid {
 		info, err := os.Stat(filepath.Join(s.DB.Directory, "results", id, "snapshot.json"))
 		if err != nil {
 			return nil, httpapi.NewError(503, "该扫描结果文件无法读取")
@@ -159,10 +169,11 @@ func (s *Handler) readSnapshotView(r *http.Request, id string) (*recordView, err
 	if s.views.key == key && s.views.view != nil {
 		return s.views.view, nil
 	}
-	snapshot, err := s.ReadSnapshot(id)
+	snapshot, err := s.DB.readSnapshot(id)
 	if err != nil {
 		return nil, err
 	}
+	ApplyContainerOwners(snapshot.Containers, owners)
 	view := &recordView{snapshot: snapshot, usage: buildUsage(snapshot)}
 	if err := r.Context().Err(); err != nil {
 		return nil, err

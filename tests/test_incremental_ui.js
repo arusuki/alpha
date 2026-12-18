@@ -7,8 +7,9 @@ function element(id){
   return elements.get(id);
 }
 const sandbox={console,AbortController:class {constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}},requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{}),window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},document:{getElementById:element,querySelectorAll:()=>[],addEventListener(type,fn){if(!listeners[type])listeners[type]=[];listeners[type].push(fn);}}};
+sandbox.Usage=require('./fixture_usage');
 vm.createContext(sandbox);
-for(const path of ['dist/usage.js','dist/snapshot.js','dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
+for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox);
 const click=dataset=>listeners.click.forEach(fn=>fn({target:{closest:()=>({dataset})}}));
 sandbox.sampleText=fs.readFileSync('tests/fixtures/snapshot.json','utf8');
@@ -20,13 +21,13 @@ var leafPath=currentRoot.path+'/cache';
 var entry=(path,bytes,extra={})=>({path,name:path.split('/').pop(),kind:'directory',allocated:bytes,apparent:bytes,files:1,errors:0,children:[],...extra});
 currentRoot.children=[entry(leafPath,1024,{omitted_entries:10}),entry(currentRoot.path+'/actual-file',512,{kind:'file'})];
 platform.page='overview';platform.user={id:'admin',username:'admin',role:'admin'};platform.csrf='csrf';platform.loaded=sample.job_id;platform.followLatest=false;
-load(sample,'历史扫描结果');select('container',snapshot.containers[0]);
+load(sample,'历史扫描结果',Usage.build(sample));select('container',snapshot.containers[0]);
 var baseJob={id:sample.job_id,status:'completed',trigger:'manual',created_by:'admin',created_at:1,snapshot_revision:0,config:{},allocated:sample.tree.allocated};
-var state={jobs:[baseJob],directory_jobs:[],latest_id:'b'.repeat(32),active:null,interval_minutes:0};
+var state={recent:[baseJob],record_revision:0,latest:{id:'b'.repeat(32)},active:null,interval_minutes:0};
 var calls=[],rejectStart=false,rejectChanges=false,pauseChanges=false,resolveChanges;
 api=async(path,options={})=>{
  calls.push({path,options});
- if(path==='/api/state')return state;
+ if(path==='/api/state?record='+sample.job_id)return state;
  if(path==='/api/owners'){
   const body=JSON.parse(options.body);
   sample.containers.find(c=>c.id===body.container_id).owner=body.owner;
@@ -36,13 +37,13 @@ api=async(path,options={})=>{
   if(rejectStart)throw Error('扫描记录已更新 <script>');
   const body=JSON.parse(options.body);
   const job={id:'c'.repeat(32),status:'running',trigger:'incremental',created_by:'admin',created_at:2,config:{base_job_id:sample.job_id,base_revision:body.revision,incremental_path:body.path},progress:{entries:12,path:body.path}};
-  state={...state,jobs:[job,baseJob],active:job};return job;
+  state={...state,directory_job:{...job,...job.config},active:{...job,...job.config}};return job;
  }
  throw Error('unexpected API '+path);
 };
 SnapshotLoader.read=async(path)=>{
  calls.push({path});if(rejectChanges)throw Error('读取失败 <script>');
- const data=JSON.parse(JSON.stringify(sample));validate(data);const prepared={data,usage:Usage.build(data)};
+ const data=JSON.parse(JSON.stringify(sample));const prepared={data,usage:Usage.build(data)};
  if(pauseChanges)return new Promise(resolve=>{resolveChanges=()=>resolve(prepared);});
  return prepared;
 };
@@ -73,7 +74,7 @@ SnapshotLoader.read=async(path)=>{
   assert(element('directoryStatus').innerHTML.includes('12 项已遍历'));
   assert(element('directoryStatus').innerHTML.includes('data-cancel-expansion'));
   const callCount=run('calls.length');await run('expandLeaf(leafPath)');assert.equal(run('calls.length'),callCount,'duplicate starts are suppressed');
-  run(`state.jobs[0].status='failed';state.jobs[0].error='无法读取目录';state.active=null;`);
+  run(`state.directory_job.status='failed';state.directory_job.error='无法读取目录';state.active=null;`);
   await run('syncState()');
   assert(element('directoryStatus').innerHTML.includes('保留上次结果'));
   assert(element('directoryStatus').innerHTML.includes('无法读取目录'));
@@ -84,7 +85,7 @@ SnapshotLoader.read=async(path)=>{
     var pending=[sample.tree];while(pending.length){const n=pending.pop();if(n.path===leafPath || leafPath.startsWith(n.path+'/') || n.path==='@root'){n.allocated+=1024;n.apparent+=1024;}pending.push(...n.children);}
     leaf.omitted_entries=0;
     sample.revision=1;sample.updated_at=new Date().toISOString();
-    state.jobs[0].status='completed';state.jobs[0].error=null;state.jobs[1].snapshot_revision=1;
+    state.directory_job.status='completed';state.directory_job.error=null;state.record_revision=1;
   `);
   await run('syncState()');
   assert.equal(run('platform.loaded'),'a'.repeat(32),'history selection remains on original record');
@@ -120,7 +121,7 @@ SnapshotLoader.read=async(path)=>{
   run(`
     sample.tree.children.push(entry('/host-cache',4096,{omitted_entries:8}));
     sample.tree.allocated+=4096;sample.tree.apparent+=4096;
-    load(sample,'历史扫描结果');select('host');openDirectoryEntry(explorer.entries.findIndex(e=>e.path==='/host-cache'));
+    load(sample,'历史扫描结果',Usage.build(sample));select('host');openDirectoryEntry(explorer.entries.findIndex(e=>e.path==='/host-cache'));
   `);
   assert(element('directoryMap').innerHTML.includes('点击扫描并拆分'));
   await run(`expandLeaf('/host-cache')`);
@@ -128,7 +129,7 @@ SnapshotLoader.read=async(path)=>{
   assert.equal(run('state.active.config.incremental_path'),'/host-cache');
   run(`
     sample=JSON.parse(JSON.stringify(sample));var hostLeaf=Usage.build(sample).nodes.get('/host-cache');hostLeaf.children=[entry('/host-cache/content',2048)];hostLeaf.omitted_entries=0;
-    sample.revision++;state.jobs[0].status='completed';state.jobs[1].snapshot_revision=sample.revision;state.active=null;
+    sample.revision++;state.directory_job.status='completed';state.record_revision=sample.revision;state.active=null;
   `);
   await run('syncState()');
   assert.equal(run('selected===HOST'),true);
@@ -140,7 +141,7 @@ SnapshotLoader.read=async(path)=>{
   run(`
     var priorSnapshot=snapshot;sample=JSON.parse(JSON.stringify(sample));sample.revision++;
     Usage.build(sample).nodes.get('/host-cache').omitted_entries=2;
-    state.jobs[0].config.base_revision=snapshot.revision;state.jobs[1].snapshot_revision=sample.revision;
+    state.directory_job.config.base_revision=snapshot.revision;state.record_revision=sample.revision;
     rejectChanges=true;
   `);
   await run('syncState()');
@@ -171,12 +172,12 @@ SnapshotLoader.read=async(path)=>{
   assert.equal(await run('firstPatch'),false);
   assert(run('snapshot===beforeLate'));
   // Current API keeps the reusable directory worker outside scan history.
-  run(`pauseChanges=false;state.directory_jobs=[state.jobs[0]];state.jobs=[baseJob];state.directory_jobs[0].status='running';state.active=state.directory_jobs[0];`);
+  run(`pauseChanges=false;state.directory_job.status='running';state.active=state.directory_job;`);
   await run('syncState()');
-  assert.equal(run('platform.history.length'),1,'directory activity must not add scan history');
+  assert.equal(run('platform.recent.length'),1,'directory activity must not add scan history');
   assert(!element('jobsBody').innerHTML.includes('目录扫描'));
   assert(element('directoryStatus').innerHTML.includes('data-cancel-expansion'),'separate worker state still supports live progress and stopping');
-  run(`state.directory_jobs[0].status='failed';state.directory_jobs[0].error='扫描已停止';state.active=null;`);
+  run(`state.directory_job.status='failed';state.directory_job.error='扫描已停止';state.active=null;`);
   await run('syncState()');
   assert(element('directoryStatus').innerHTML.includes('保留上次结果'));
   console.log('Incremental UI checks passed: directory actions, permissions, escaped failures, retry, progress, duplicate prevention, revision refresh, preserved navigation and repeated drilldown.');

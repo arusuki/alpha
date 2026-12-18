@@ -29,7 +29,7 @@ class Handler(NodeHandler):
         if parsed.path == '/api/session':
             return self.respond(dict(user=dict(id='admin', username='admin', role='admin'), csrf='test'))
         if parsed.path == '/api/state':
-            return self.respond(dict(jobs=[job], directory_jobs=[], latest_id=record, active=None, interval_minutes=0))
+            return self.respond(dict(recent=[job], record_revision=job["snapshot_revision"], latest=job, active=None, interval_minutes=0))
         if parsed.path.endswith('/view'):
             path = parse_qs(parsed.query).get('path', [''])[0]
             if fail_directory and path == '/host-data': return self.respond(dict(error='目录暂时不可用'), 503)
@@ -48,7 +48,7 @@ try:
         page.wait_for_function('platform.loaded !== null && !platform.resultLoad')
         assert page.evaluate('usage.remote')
         assert not page.evaluate('usage.nodes.has("/host-data/nested")')
-        page.evaluate('() => {Usage.build=()=>{throw Error("browser accounting must not run")};}')
+        assert page.evaluate('typeof Usage.build === "undefined" && typeof SnapshotData === "undefined"')
         page.locator('.host-explorer-entry').click()
         fail_directory = True
         page.locator('[data-storage-entry]').filter(has_text='/host-data').click()

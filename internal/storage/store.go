@@ -21,7 +21,7 @@ var schema string
 
 // Initialize creates the storage module's tables and defaults in the platform transaction.
 func Initialize(tx *sql.Tx) error {
-	if _, err := tx.Exec(schema); err != nil {
+	if _, err := tx.Exec(schema + platform.DirectoryJobIndex); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("INSERT INTO settings(id,value) VALUES(1,?)", httpapi.JSONText(defaultConfig())); err != nil {
@@ -70,58 +70,79 @@ func (d *Store) saveConfig(c Config, revision int64, user platform.User) (Settin
 	return Settings{c, revision + 1}, nil
 }
 
-func decodeJobs(items []object) error {
-	for _, item := range items {
-		for _, key := range []string{"config", "progress"} {
-			var value any
-			if err := json.Unmarshal([]byte(item[key].(string)), &value); err != nil {
-				return err
-			}
-			item[key] = value
-		}
-	}
-	return nil
-}
-
-const jobProjection = "SELECT jobs.*,coalesce(h.revision,0) AS snapshot_revision FROM jobs LEFT JOIN snapshot_records h ON h.job_id=jobs.id"
-
 func (d *Store) job(id string) (object, error) {
-	items, err := platform.Rows(d.SQL, jobProjection+" WHERE jobs.id=?", id)
+	rows, err := platform.Rows(d.SQL, "SELECT jobs.*,coalesce(h.revision,0) AS snapshot_revision FROM jobs LEFT JOIN snapshot_records h ON h.job_id=jobs.id WHERE jobs.id=?", id)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) == 0 {
+	if len(rows) == 0 {
 		return nil, httpapi.NewError(404, "扫描任务不存在")
 	}
-	if err = decodeJobs(items); err != nil {
-		return nil, err
+	job := rows[0]
+	for _, key := range []string{"config", "progress"} {
+		var value object
+		if err := json.Unmarshal([]byte(job[key].(string)), &value); err != nil {
+			return nil, err
+		}
+		job[key] = value
 	}
-	return items[0], nil
+	return job, nil
 }
 
 func (d *Store) jobs(before float64) ([]object, error) {
-	items, err := platform.Rows(d.SQL, jobProjection+" WHERE created_at<? AND trigger<>'incremental' ORDER BY created_at DESC LIMIT 50", before)
-	if err != nil {
-		return nil, err
-	}
-	return items, decodeJobs(items)
+	return d.jobSummaries(before, 50)
 }
 
-func (d *Store) directoryJobs() ([]object, error) {
-	items, err := platform.Rows(d.SQL, "SELECT * FROM jobs WHERE trigger='incremental' ORDER BY created_at DESC LIMIT 50")
-	if err != nil {
-		return nil, err
-	}
-	return items, decodeJobs(items)
+func (d *Store) jobSummaries(before float64, limit int) ([]object, error) {
+	return platform.Rows(d.SQL, `SELECT j.id,j.status,j.trigger,j.created_at,j.created_by,j.finished_at,j.allocated,j.warnings,coalesce(h.revision,0) AS snapshot_revision
+ FROM jobs j LEFT JOIN snapshot_records h ON h.job_id=j.id
+ WHERE j.created_at<? AND j.trigger<>'incremental' ORDER BY j.created_at DESC LIMIT ?`, before, limit)
 }
 
-func (d *Store) latest() (*string, error) {
-	var id string
-	err := d.SQL.QueryRow("SELECT id FROM jobs WHERE status='completed' AND trigger<>'incremental' ORDER BY finished_at DESC LIMIT 1").Scan(&id)
+func (d *Store) recordRevision(id string) (*int64, error) {
+	var revision int64
+	err := d.SQL.QueryRow(`SELECT coalesce(h.revision,0) FROM jobs j LEFT JOIN snapshot_records h ON h.job_id=j.id
+ WHERE j.id=? AND j.status='completed' AND j.trigger<>'incremental'`, id).Scan(&revision)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return &id, err
+	if err != nil {
+		return nil, err
+	}
+	return &revision, nil
+}
+
+func (d *Store) taskSummary(filter string, args ...any) (object, error) {
+	rows, err := platform.Rows(d.SQL, `SELECT id,status,trigger,created_at,started_at,finished_at,error,
+ CASE WHEN status IN ('queued','running','cancelling') THEN progress ELSE '{}' END AS progress,
+ json_extract(config,'$.base_job_id') AS base_job_id,json_extract(config,'$.incremental_path') AS incremental_path
+ FROM jobs WHERE `+filter+" LIMIT 1", args...)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	row := rows[0]
+	var progress object
+	if err := json.Unmarshal([]byte(row["progress"].(string)), &progress); err != nil {
+		return nil, err
+	}
+	row["progress"] = progress
+	return row, nil
+}
+
+type completedScan struct {
+	ID         string   `json:"id"`
+	Allocated  *int64   `json:"allocated"`
+	FinishedAt *float64 `json:"finished_at"`
+}
+
+func (d *Store) latest() (*completedScan, error) {
+	var scan completedScan
+	err := d.SQL.QueryRow(`SELECT id,allocated,finished_at FROM jobs
+ WHERE status='completed' AND trigger<>'incremental' ORDER BY finished_at DESC LIMIT 1`).Scan(&scan.ID, &scan.Allocated, &scan.FinishedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return &scan, err
 }
 
 func (d *Store) owners() (map[string]string, error) {

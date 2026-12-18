@@ -493,8 +493,7 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 	target, _ := url.Parse(n.URL)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	// Streaming and slow requests lose access when the central session or node
-	// registration is revoked; reconnects always pass through platform auth.
+	// Revoke long-running operations when the session or node changes.
 	go func() {
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
@@ -520,7 +519,7 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 		defer transport.CloseIdleConnections()
 	}
 	proxy := httputil.ReverseProxy{
-		Transport: transport, FlushInterval: -1,
+		Transport: transport,
 		Rewrite: func(p *httputil.ProxyRequest) {
 			p.Out.URL.Scheme = target.Scheme
 			p.Out.URL.Host = target.Host
@@ -529,7 +528,7 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 			p.Out.Host = target.Host
 			// Only operational headers cross the trust boundary.
 			p.Out.Header = make(http.Header)
-			for _, key := range []string{"Content-Type", "If-None-Match", "Last-Event-ID", "Accept"} {
+			for _, key := range []string{"Content-Type", "Accept"} {
 				if v := p.In.Header.Get(key); v != "" {
 					p.Out.Header.Set(key, v)
 				}
@@ -542,7 +541,7 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 				return fmt.Errorf("worker authentication rejected")
 			}
 			resp.Header.Del("Location")
-			if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.StatusCode != 304 {
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 				return fmt.Errorf("worker redirect rejected")
 			}
 			return nil

@@ -70,7 +70,8 @@ func buildFutureUpdater(t *testing.T, minimum, schema int, tag string) []byte {
 				var steps strings.Builder
 				steps.WriteString("\nfunc init() {\n")
 				for v := platform.DatabaseVersion; v < schema; v++ {
-					fmt.Fprintf(&steps, "databaseUpgrades = append(databaseUpgrades, databaseUpgrade{From:%d, To:%d, Apply:func(*sql.Tx)error{return nil}})\n", v, v+1)
+					fmt.Fprintf(&steps, "databaseUpgrades = append(databaseUpgrades, databaseUpgrade{From:%d, To:%d})\n", v, v+1)
+					source = strings.Replace(source, "switch step.From {", fmt.Sprintf("switch step.From {\ncase %d: return nil", v), 1)
 				}
 				steps.WriteString("}\n")
 				source += steps.String()

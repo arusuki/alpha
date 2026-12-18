@@ -40,8 +40,7 @@ func incrementalFixture(t *testing.T) (*Snapshot, Config, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Two containers share a physical source: frontend ownership is rebuilt from
-	// the tree, and writable-layer summaries must match the same updated bytes.
+	// Both writable-layer summaries must track the same physical bytes.
 	base.Containers = []Container{{ID: strings.Repeat("a", 64), Name: "first", UpperPath: &target, Mounts: []ContainerMount{}}, {ID: strings.Repeat("b", 64), Name: "second", UpperPath: &target, Mounts: []ContainerMount{}}}
 	base.Resources = append(base.Resources, Resource{Path: target, Kinds: []string{"writable"}, Containers: []string{base.Containers[0].ID, base.Containers[1].ID}})
 	return base, c, target, other
@@ -156,10 +155,6 @@ func TestIncrementalDepthRetainsDetailInOneTraversal(t *testing.T) {
 				if (nodes[path] != nil) != (i < depth) {
 					t.Fatalf("wrong retained depth at %s", path)
 				}
-			}
-			analysis := result.DirectoryAnalyses[target].Analysis
-			if analysis == nil || len(analysis.Largest) != 2 {
-				t.Fatal("one traversal did not include deep file analysis")
 			}
 		})
 	}
@@ -285,12 +280,12 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	p.Expect(200, "PUT", "/api/settings", object{"revision": 2, "value": c}, nil)
 	job := p.Expect(202, "POST", "/api/jobs", nil, nil)
 	id := job["id"].(string)
-	waitChangesWorker(t, p, id)
+	waitCompletedWorker(t, p, id)
 	raw, err := os.ReadFile(filepath.Join(p.db.Directory, "results", id, "snapshot.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	public := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
+	public := p.Expect(200, "GET", "/api/jobs/"+id+"/view", nil, nil)["metadata"].(object)
 	if _, ok := public["incremental_accounting"]; ok {
 		t.Fatal("private inode index leaked")
 	}
@@ -312,7 +307,7 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	if result := waitJob(t, p.db, eid); result["status"] != "completed" {
 		t.Fatal(result)
 	}
-	updated := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
+	updated := p.Expect(200, "GET", "/api/jobs/"+id+"/view", nil, nil)["metadata"].(object)
 	if updated["job_id"] != id || numberInt64(updated["revision"]) != 1 {
 		t.Fatal("original record identity or revision changed incorrectly")
 	}
@@ -324,14 +319,14 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 		t.Fatal("immutable baseline overwritten")
 	}
 	history := p.Expect(200, "GET", "/api/jobs/"+id, nil, nil)
-	if history["allocated"] != updated["tree"].(map[string]any)["allocated"] || history["snapshot_revision"] != updated["revision"] {
+	if history["snapshot_revision"] != updated["revision"] {
 		t.Fatal("history totals/version stale")
 	}
 	latest, err := p.db.latest()
-	if err != nil || latest == nil || *latest != id {
+	if err != nil || latest == nil || latest.ID != id {
 		t.Fatal("incremental task replaced latest baseline")
 	}
-	currentSnapshot, err := p.api.Service.ReadSnapshot(id)
+	currentSnapshot, err := p.db.readSnapshot(id)
 	if err != nil || currentSnapshot.Revision != numberInt64(updated["revision"]) || float64(currentSnapshot.Tree.Allocated) != history["allocated"] {
 		t.Fatalf("snapshot has stale head: %v", err)
 	}
@@ -421,7 +416,20 @@ func TestIncrementalAncestorDeviceDeltas(t *testing.T) {
 	}
 }
 
-func TestInspectDirectoriesReusesDockerHelper(t *testing.T) {
+func TestDetailPathGuard(t *testing.T) {
+	dir := t.TempDir()
+	c := defaultConfig()
+	c.Exclude = []string{filepath.Join(dir, "excluded")}
+	os.MkdirAll(c.Exclude[0], 0o700)
+	os.Symlink(c.Exclude[0], filepath.Join(dir, "escape"))
+	for _, path := range []string{"relative", "/proc/1", "/sys", "/dev", "/run", "/var/lib/docker/overlay2/layer/merged", filepath.Join(dir, "escape")} {
+		if _, err := validateDetailPath(path, c, ""); err == nil {
+			t.Fatalf("accepted forbidden path %s", path)
+		}
+	}
+}
+
+func TestInspectDirectoryReusesDockerHelper(t *testing.T) {
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "data.bin"), make([]byte, 8192))
 	c := defaultConfig()
@@ -441,9 +449,9 @@ func TestInspectDirectoriesReusesDockerHelper(t *testing.T) {
 	frame := httpapi.JSONText(helperEvent{Progress: object{"phase": "directory", "entries": 2}}) + "\n" + httpapi.JSONText(helperEvent{Result: expected})
 	safeFrame := strings.ReplaceAll(frame, "'", "'\"'\"'")
 	mustWrite(t, scriptPath, []byte(strings.Replace(string(script), empty, safeFrame, 1)))
-	input := DirectoryInspection{Paths: []string{dir}, RetainPaths: []string{filepath.Join(dir, "data.bin")}, Seed: []InodeRecord{{Device: 1, Inode: 2, Path: "/outside"}}}
+	input := helperRequest{Config: c, Paths: []string{dir}, RetainPaths: []string{filepath.Join(dir, "data.bin")}, Seed: []InodeRecord{{Device: 1, Inode: 2, Path: "/outside"}}}
 	updates := 0
-	actual, err := InspectDirectories(context.Background(), c, input, func(v object) error {
+	actual, err := inspectDirectory(context.Background(), input, func(v object) error {
 		if v["phase"] == "directory" && numberInt64(v["entries"]) == 2 {
 			updates++
 		}
@@ -470,7 +478,7 @@ func TestInspectDirectoriesReusesDockerHelper(t *testing.T) {
 	expected.Tree.Children[0].Path = "/changed-path"
 	badFrame := strings.ReplaceAll(httpapi.JSONText(helperEvent{Result: expected}), "'", "'\"'\"'")
 	mustWrite(t, scriptPath, []byte(strings.Replace(string(script), empty, badFrame, 1)))
-	if _, err = InspectDirectories(context.Background(), c, input, nil); err == nil {
+	if _, err = inspectDirectory(context.Background(), input, nil); err == nil {
 		t.Fatal("accepted changed scan root")
 	}
 }

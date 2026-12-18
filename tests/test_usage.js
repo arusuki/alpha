@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('assert');
 const fs = require('fs');
-const Usage = require('../dist/usage.js');
+const Usage = require('./fixture_usage');
 const node = (path, bytes, children=[], extra={}) => ({path,name:path.split('/').pop(),kind:'directory',allocated:bytes,apparent:bytes,files:0,errors:0,children,...extra});
 const container = (id, owner, upper_path, mounts=[]) => ({id,name:id,owner,upper_path,mounts,state:'running',writable_layer:{allocated:upper_path?0:null,apparent:upper_path?0:null,status:upper_path?'complete':'unavailable',permission_denied:false}});
 const mount = source => ({source,type:'bind',destination:source,rw:true});
@@ -18,113 +18,28 @@ const data = (children, containers, resources=[]) => ({
 });
 const conserved = (d,m) => assert.equal(m.exclusive+m.shared+m.unrelated,d.tree.allocated,'known allocated bytes must be conserved');
 const demo = JSON.parse(fs.readFileSync('tests/fixtures/snapshot.json','utf8'));
-let result = Usage.build(demo);
-const gib = 1024**3;
-assert(Math.abs(result.owners.get('yuuka').bytes-96*gib)<=2);
-assert(Math.abs(result.owners.get('lin').bytes-48*gib)<=2);
-assert.equal(result.shared,696*gib);
-assert.equal(result.crossOwner,696*gib);
-assert.equal(result.unrelated,8*gib);
-conserved(demo,result);
 // Host-root binds (read-only or writable) convey access, not disk ownership.
 for (const rw of [false,true]) {
   const s = JSON.parse(JSON.stringify(demo));
-  const baseline = Usage.build(s), c = s.containers[0];
+  const c = s.containers[0];
   c.mounts.push({type:'bind',source:'/',destination:'/run/host',rw});
   s.resources.push(resource('/',[c.id],['host','bind']));
   const actual = Usage.build(s);
-  for (const field of ['exclusive','shared','unrelated','crossOwner']) assert.equal(actual[field],baseline[field]);
-  for (const [id,row] of actual.containers) for (const field of ['exclusive','shared','known','partial']) assert.equal(row[field],baseline.containers.get(id)[field]);
   const source = Usage.sources(s,actual,c).find(s=>s.destination==='/run/host');
   assert(source.accessOnly);assert(source.hint.includes('不计入容器用量'));
-  conserved(s,actual);
 }
-// Parent/child mounts: only their intersection is shared, including collapsed bytes.
 // Partition entrances are discovered from the snapshot, regardless of path or RW.
-for (const entrance of ['/boot/efi','/data','/mnt/arbitrary partition']) for (const rw of [false,true]) {
-  const directory=entrance+'/app-data', other=entrance+'-other';
-  const s=data([node(entrance,100,[node(directory,30)]),node(other,20),node('/upper',10)],
-    [container('monitor','ops','/upper'),container('app','alice',null,[mount(directory),mount(other)])]);
-  s.filesystems=[{mount:entrance,fs:'ext4'}];
-  const baseline=Usage.build(s), monitor=s.containers[0];
-  monitor.mounts.push({...mount(entrance),rw});
-  s.resources.push(resource(entrance,['monitor']));
-  const actual=Usage.build(s);
-  for(const field of ['exclusive','shared','unrelated','crossOwner']) assert.equal(actual[field],baseline[field]);
-  assert.equal(actual.containers.get('monitor').exclusive,10);
-  assert.equal(actual.containers.get('app').exclusive,50);
-  assert.equal(actual.unrelated,70);
-  assert.deepEqual(actual.owners,baseline.owners);
-  assert(Usage.sources(s,actual,monitor).find(source=>source.path===entrance).accessOnly);
-  assert(Usage.sources(s,actual,s.containers[1]).filter(source=>source.type==='bind').every(source=>!source.accessOnly));
-  conserved(s,actual);
-  // Removing a mount-table entry makes this an ordinary bind again.
-  s.filesystems=[];
-  assert.equal(Usage.build(s).containers.get('monitor').exclusive,80);
-  // Named volumes at the same path retain their ownership semantics.
-  s.filesystems=[{mount:entrance,fs:'ext4'}];
-  s.resources[s.resources.length-1].kinds=['volume'];
-  monitor.mounts[0].type='volume';
-  assert.equal(Usage.build(s).containers.get('monitor').exclusive,80);
-  assert(!Usage.sources(s,Usage.build(s),monitor).find(source=>source.path===entrance).accessOnly);
+for (const type of ['bind','volume']) {
+  const c=container('monitor','ops',null,[{...mount('/data'),type}]);
+  const s=data([node('/data',100)],[c]);
+  s.filesystems=[{mount:'/data',fs:'ext4'}];
+  const src=Usage.sources(s,Usage.build(s),c).find(source=>source.path==='/data');
+  assert.equal(src.accessOnly,type==='bind');
 }
-let fixture = data([node('/data',100,[node('/data/models',60)])],[container('a','alice','/data'),container('b','bob','/data/models')]);
-result=Usage.build(fixture);
-assert.equal(result.containers.get('a').exclusive,40);
-assert.equal(result.containers.get('a').shared,60);
-assert.equal(result.containers.get('b').exclusive,0);
-assert.equal(result.owners.get('alice').bytes,40);
-assert.equal(result.crossOwner,60);
-conserved(fixture,result);
-// The same user's shared source is charged once, never twice.
-fixture.containers[1].owner='alice'; result=Usage.build(fixture);
-assert.equal(result.owners.get('alice').bytes,100);
-assert.equal(result.crossOwner,0);
-// Duplicate mount destinations and duplicate resource rows do not increase usage.
-fixture=data([node('/models',80)],[container('a','alice',null,[mount('/models'),mount('/models')]),container('b','bob',null,[mount('/models')])],[resource('/models',['a','b']),resource('/models',['a'])]);
-result=Usage.build(fixture);
-assert.equal(result.shared,80);assert.equal(result.containers.get('a').shared,80);
-assert(result.containers.get('a').partial);conserved(fixture,result);
-// A hard link is shared even when only its first path carries allocated bytes.
-fixture=data([node('/a',40,[node('/a/file',40)]),node('/b',0,[node('/b/file',0,[],{kind:'reference',reference:'/a/file'})])],[container('a','alice','/a'),container('b','bob','/b')]);
-result=Usage.build(fixture);
-assert.equal(result.shared,40);assert.equal(result.crossOwner,40);assert.equal(result.exclusive,0);
-// Directory alias propagation must also follow hard links inside its target.
-fixture=data([node('/a',40,[node('/a/own',10),node('/a/link',0,[],{kind:'reference',reference:'/c/file'})]),node('/b',0,[],{kind:'reference',reference:'/a'}),node('/c',20,[node('/c/file',20)])],[container('a','alice','/a'),container('b','bob','/b'),container('c','chen','/c')]);
-result=Usage.build(fixture);
-assert.equal(result.containers.get('b').shared,60);
-assert.equal(result.shared,60);conserved(fixture,result);
-// Unassigned containers must not be treated as one known person.
-fixture=data([node('/shared',80)],[container('a','未标注','/shared'),container('b','  ','/shared')]);
-result=Usage.build(fixture);assert.equal(result.owners.get('').bytes,0);assert.equal(result.crossOwner,80);
-fixture.containers.pop();result=Usage.build(fixture);assert.equal(result.owners.get('').bytes,80);
-// Logs and exclusive mounts contribute to the container, host-only files do not.
-fixture=data([node('/upper',10),node('/logs/a',20),node('/volume',30),node('/host',50)],[{...container('a','alice','/upper',[mount('/volume')]),log_path:'/logs/a/a-json.log'}],[resource('/logs/a',['a'],['container-data'])]);
-result=Usage.build(fixture);assert.equal(result.owners.get('alice').bytes,60);assert.equal(result.unrelated,50);conserved(fixture,result);
-// Missing physical data is not replaced with Docker SizeRw.
-fixture=data([], [{...container('a','alice',null),size_rw:123456}]);
-result=Usage.build(fixture);assert(!result.containers.get('a').known);assert(result.containers.get('a').partial);
-// An excluded descendant makes its container and owner partial, even with no errors.
-fixture=data([node('/upper',10,[node('/upper/excluded',0,[],{kind:'excluded'})])],[container('a','alice','/upper')]);
-result=Usage.build(fixture);assert(result.owners.get('alice').partial);assert.equal(result.owners.get('alice').bytes,10);
-fixture.tree.children[0]=node('/upper',0,[],{kind:'unreadable',errors:1});result=Usage.build(fixture);assert(!result.owners.get('alice').known);
-fixture=data([node('/upper',10,[],{omitted_entries:3})],[container('a','alice','/upper')]);
-result=Usage.build(fixture);assert(!result.attributionLimited);assert(!result.containers.get('a').partial);
-fixture.scan.omitted_references=1;result=Usage.build(fixture);assert(result.attributionLimited);
-// Folded exclusions make the containing layer partial.
-fixture=data([node('/upper',10,[],{excluded_entries:1,omitted_entries:4})],[container('a','alice','/upper')]);
-fixture.containers[0].writable_layer={allocated:10,apparent:10,status:'partial',permission_denied:false};result=Usage.build(fixture);
-assert(result.containers.get('a').partial);assert.equal(result.containers.get('a').writable.status,'partial');
-// An explicit unreadable layer never becomes zero or gets charged at SizeRw.
-fixture.containers[0].writable_layer={allocated:null,apparent:null,status:'unreadable',reason:'permission denied',permission_denied:true};
-fixture.containers[0].size_rw=1024**4;result=Usage.build(fixture);
-assert.equal(result.containers.get('a').writable.allocated,null);assert(!result.containers.get('a').writable.known);
-assert.equal(result.exclusive,10);conserved(fixture,result);
-console.log('Usage checks passed: shared and nested mounts, owner de-duplication, inode references, logs, unassigned users, unknown/partial values and byte conservation.');
 
 // Explorer areas must conserve bytes, including directory metadata and omitted data.
-fixture=data([node('/upper',100,[node('/upper/large',60),node('/upper/empty',0),node('/upper/denied',0,[],{kind:'unreadable',errors:1}),node('/upper/alias',0,[],{kind:'reference',reference:'/upper/large'})],{omitted_entries:3})],[container('a','alice','/upper')]);
-result=Usage.build(fixture);
+let fixture=data([node('/upper',100,[node('/upper/large',60),node('/upper/empty',0),node('/upper/denied',0,[],{kind:'unreadable',errors:1}),node('/upper/alias',0,[],{kind:'reference',reference:'/upper/large'})],{omitted_entries:3})],[container('a','alice','/upper')]);
+let result=Usage.build(fixture);
 let entries=Usage.directoryEntries(result,result.nodes.get('/upper'));
 assert.equal(entries.reduce((sum,e)=>sum+(e.bytes||0),0),100);
 assert.equal(entries.find(e=>e.kind==='residual').bytes,40);

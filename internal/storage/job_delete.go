@@ -24,7 +24,7 @@ func (m *Manager) deleteLocked(id, actor string) (object, error) {
 		} else if err != nil {
 			return err
 		}
-		items, err := platform.Rows(tx, "SELECT id,status FROM jobs WHERE id=? OR json_extract(config,'$.base_job_id')=?", id, id)
+		items, err := platform.Rows(tx, "SELECT id,status FROM jobs WHERE id=? OR (trigger='incremental' AND json_extract(config,'$.base_job_id')=?)", id, id)
 		if err != nil {
 			return err
 		}
@@ -34,7 +34,7 @@ func (m *Manager) deleteLocked(id, actor string) (object, error) {
 				return httpapi.NewError(409, "该记录或关联目录任务仍在运行，请等待结束或取消任务后再删除")
 			}
 			// IDs also become directory names. Never accept paths from stored data.
-			if !jobRoute.MatchString("/api/jobs/"+jobID) || len(jobID) != 32 {
+			if !scanIDPattern.MatchString(jobID) {
 				return httpapi.NewError(500, "扫描记录标识无效")
 			}
 			deleted = append(deleted, jobID)

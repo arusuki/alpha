@@ -191,9 +191,6 @@ func (p scanWorker) storeDirectory(ctx context.Context, tx *sql.Tx, write *snaps
 	if err := write.store(ctx, tx, plan.BaseJobID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT INTO snapshot_changes(job_id,revision,path) VALUES(?,?,?) ON CONFLICT(job_id,path) DO UPDATE SET revision=excluded.revision", plan.BaseJobID, result.Revision, plan.IncrementalPath); err != nil {
-		return err
-	}
 	r, err := tx.Exec("UPDATE jobs SET allocated=?,files=?,warnings=?,progress=json_set(progress,'$.allocated',?,'$.record_allocated',?) WHERE id=? AND status='completed'", result.Tree.Allocated, result.Tree.Files, len(result.Warnings), result.Tree.Allocated, result.Tree.Allocated, plan.BaseJobID)
 	if err != nil {
 		return err
