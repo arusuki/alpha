@@ -89,12 +89,12 @@ func TestVirtualFilesystemIsKeptForAccountingButExcludedFromCapacity(t *testing.
 	if err := syscall.Lstat(root, &st); err != nil {
 		t.Fatal(err)
 	}
-	virtual := newScanner(defaultConfig(), []MountInfo{{Path: root, FS: "tmpfs"}}, nil)
+	virtual := newScanner(defaultConfig(), []MountInfo{{Path: root, FS: "tmpfs"}})
 	virtual.observeDevice(uint64(st.Dev), root)
 	if len(virtual.capacities) != 0 || len(virtual.filesystems()) != 1 {
 		t.Fatalf("virtual filesystem capacity leaked or accounting disappeared: %+v %+v", virtual.capacities, virtual.filesystems())
 	}
-	physical := newScanner(defaultConfig(), []MountInfo{{Path: root, FS: "ext4"}}, nil)
+	physical := newScanner(defaultConfig(), []MountInfo{{Path: root, FS: "ext4"}})
 	physical.observeDevice(uint64(st.Dev), root)
 	if len(physical.capacities) != 1 {
 		t.Fatalf("physical filesystem capacity missing: %+v", physical.capacities)
@@ -190,10 +190,10 @@ func TestDiscoveryProgressBeforeEachSlowContainerQuery(t *testing.T) {
 			args = args[2:]
 		}
 		if args[0] == "ps" {
-			if strings.Join(args, " ") != "ps -a --no-trunc --format {{.ID}}\t{{.Names}}" {
+			if strings.Join(args, " ") != "ps -a --no-trunc --format "+inventoryFormat {
 				t.Fatalf("container list must include names before size queries: %v", args)
 			}
-			return fmt.Sprintf("%s\tcontainer-1\n%s\tcontainer-2\n%s\tcontainer-3\n", ids[0], ids[1], ids[2]), nil
+			return fmt.Sprintf("%s\tcontainer-1\n%s\tcontainer-2\n%s\tcontainer-3\nignored\tproject-alpha-ops-example internal\n", ids[0], ids[1], ids[2]), nil
 		}
 		if args[0] != "container" {
 			return base(ctx, args, timeout)

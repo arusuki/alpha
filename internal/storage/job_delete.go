@@ -10,15 +10,9 @@ import (
 	"project-alpha/internal/platform"
 )
 
-// Delete removes a record and its directory tasks under the same lock used to
-// start workers. Published directory results cannot be removed independently.
+// Delete removes a record and its directory tasks together.
 func (m *Manager) Delete(id, actor string) (object, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.reapLocked(); err != nil {
-		return nil, err
-	}
-	return m.deleteLocked(id, actor)
+	return m.submit(scanRequest{action: "delete", id: id, actor: actor})
 }
 
 func (m *Manager) deleteLocked(id, actor string) (object, error) {

@@ -2,14 +2,12 @@ package storage
 
 import "path/filepath"
 
-// The baseline is immutable throughout one exploration. Cache the context that
-// cannot change and rebuild only the observed branch for each checkpoint.
+// Only the selected subtree is remeasured. Preserve external inode claims.
 type directoryMerge struct {
 	base              *Snapshot
 	path              string
 	baseNodes         map[string]*Node
 	outsideCount      int
-	outsideLimited    bool
 	outsideReferences []*Node
 	outsideDeferred   map[string]bool
 	outsideAccounting []InodeRecord
@@ -40,7 +38,6 @@ func newDirectoryMerge(base *Snapshot, path string) (*directoryMerge, error) {
 		}
 		m.outsideCount++
 		if n.Scanning || n.SizeUnknown {
-			m.outsideLimited = true
 			markDeferred(m.outsideDeferred, n.Path)
 		}
 		if n.Kind == "reference" {
@@ -81,20 +78,4 @@ func findSnapshotNode(tree *Node, path string) *Node {
 		tree = next
 	}
 	return tree
-}
-
-func directoryAncestors(tree *Node, path string) map[string]*Node {
-	nodes := map[string]*Node{}
-	for tree != nil && tree.Path != path {
-		nodes[tree.Path] = tree
-		var next *Node
-		for _, child := range tree.Children {
-			if within(path, child.Path) {
-				next = child
-				break
-			}
-		}
-		tree = next
-	}
-	return nodes
 }

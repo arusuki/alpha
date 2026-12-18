@@ -98,19 +98,9 @@ func TestDirectoryAnalysisInvalidation(t *testing.T) {
 	observation := DirectoryAnalysis{ObservedAt: "old", Analysis: &FileAnalysis{}}
 	base.DirectoryAnalyses = map[string]DirectoryAnalysis{target: observation, filepath.Join(target, "a"): observation, filepath.Dir(target): observation, other: observation}
 	before := httpapi.JSONText(base.DirectoryAnalyses)
-	published := 0
-	result, err := expandDirectory(context.Background(), base, c, target, nil, func(partial *Snapshot) error {
-		published++
-		if len(partial.DirectoryAnalyses) != 1 || partial.DirectoryAnalyses[other].ObservedAt != "old" {
-			t.Fatal("partial update retained overlapping file statistics")
-		}
-		return nil
-	})
+	result, err := expandDirectory(context.Background(), base, c, target, nil)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if published == 0 {
-		t.Fatal("missing incremental publications")
 	}
 	if httpapi.JSONText(base.DirectoryAnalyses) != before {
 		t.Fatal("mutated old record's file statistics")

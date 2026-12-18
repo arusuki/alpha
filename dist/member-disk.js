@@ -9,7 +9,14 @@ const MemberDiskUI=(()=>{
   };
   const size=row=>row.known?bytes(row.allocated)+(row.partial?'（部分统计）':''):'尚未统计';
   function create(root,{active,request}){
-    root.innerHTML='<div class="disk-toolbar"><p id="diskObserved" class="muted"></p><button id="diskRefresh" type="button">刷新磁盘用量</button></div><p id="diskStatus" class="error" role="status" aria-live="polite"></p><div id="diskCapacitySummary" class="disk-capacity-summary"></div><div id="diskFilesystems" class="filesystem-grid"></div><section id="diskDistribution" class="disk-distribution" aria-label="节点空间归属分布"></section><div class="disk-containers-heading"><h3>我的容器</h3><span class="muted">点击展开目录用量</span></div><p class="muted disk-note">按已统计用量从大到小排列；实色为独占，斜纹为共享引用。共享空间不能跨容器重复相加，可写层已包含在内。</p><div id="diskContainers" class="disk-containers"></div>';
+    root.innerHTML=`<div class="disk-toolbar"><p id="diskObserved" class="muted"></p><button id="diskRefresh" type="button">刷新磁盘用量</button></div>
+      <p id="diskStatus" class="error" role="status" aria-live="polite"></p>
+      <div id="diskCapacitySummary" class="disk-capacity-summary"></div>
+      <div id="diskFilesystems" class="filesystem-grid"></div>
+      <section id="diskDistribution" class="disk-distribution" aria-label="节点空间归属分布"></section>
+      <div class="disk-containers-heading"><h3>我的容器</h3><span class="muted">点击展开目录用量</span></div>
+      <p class="muted disk-note">按已统计用量从大到小排列；实色为独占，斜纹为共享引用。共享空间不能跨容器重复相加，可写层已包含在内。</p>
+      <div id="diskContainers" class="disk-containers"></div>`;
     const $=id=>root.querySelector('#'+id);
     let epoch=0,controllers=new Set(),loaded=false;
     const explorers=new WeakMap();
@@ -37,7 +44,9 @@ const MemberDiskUI=(()=>{
         const containers=data.containers.filter(c=>c.expandable).sort((a,b)=>Number(b.known)-Number(a.known)||(b.exclusive+b.shared)-(a.exclusive+a.shared));
         const max=containers.reduce((value,c)=>c.known?Math.max(value,c.exclusive+c.shared):value,1);
         $('diskContainers').innerHTML=containers.map(c=>{
-          const title=`<span class="disk-container-heading"><span class="disk-container-name">${esc(c.name)}</span><strong>${c.known?bytes(c.exclusive+c.shared):'尚未统计'}</strong></span><span class="disk-container-track" aria-hidden="true"><i style="width:${c.known?c.exclusive/max*100:0}%"></i><i class="disk-shared-fill" style="width:${c.known?c.shared/max*100:0}%"></i></span><span class="disk-container-size">独占 ${c.known?bytes(c.exclusive):'未知'} · 共享 ${c.known?bytes(c.shared):'未知'}${c.partial?' · 部分统计':''}</span>`;
+          const title=`<span class="disk-container-heading"><span class="disk-container-name">${esc(c.name)}</span><strong>${c.known?bytes(c.exclusive+c.shared):'尚未统计'}</strong></span>
+            <span class="disk-container-track" aria-hidden="true"><i style="width:${c.known?c.exclusive/max*100:0}%"></i><i class="disk-shared-fill" style="width:${c.known?c.shared/max*100:0}%"></i></span>
+            <span class="disk-container-size">独占 ${c.known?bytes(c.exclusive):'未知'} · 共享 ${c.known?bytes(c.shared):'未知'}${c.partial?' · 部分统计':''}</span>`;
           return `<details class="disk-container" data-disk-container="${esc(c.id)}"><summary>${title}</summary><div class="disk-detail"></div></details>`;
         }).join('')||'<p class="muted">本次扫描中暂无属于你的容器用量记录</p>';
         root.querySelectorAll('[data-disk-container]').forEach(details=>{
@@ -68,7 +77,10 @@ const MemberDiskUI=(()=>{
       const item=(s,content,style='')=>s.id
         ?`<button type="button" data-disk-open="${esc(s.id)}" ${attributes(s)} style="${style}">${content}</button>`
         :`<span ${attributes(s)} style="${style}">${content}</span>`;
-      $('diskDistribution').innerHTML=`<div class="attribution-heading"><h3>已扫描空间 · 按用户 / 容器归属</h3><strong>${bytes(total)}</strong></div><div class="attribution-bar" aria-label="已扫描空间分布">${segments.filter(s=>s.bytes>0).map(s=>item(s,'',`width:${total>0?s.bytes/total*100:0}%;--swatch:${s.color}`)).join('')}</div><div class="storage-legend">${segments.filter(s=>s.container||s.bytes>0).map(s=>item({...s,className:''},`<i class="${s.className||''}" style="--swatch:${s.color}"></i><span>${esc(s.name)}</span><b>${amount(s)}${s.partial?' · 部分统计':''}</b>`)).join('')||'<span>尚无已统计的空间</span>'}</div><p class="storage-note">彩色容器段表示独占空间，共享数据在全节点只计一次；这里仅展示已扫描空间。点击自己的色块或图例展开目录明细。</p>`;
+      $('diskDistribution').innerHTML=`<div class="attribution-heading"><h3>已扫描空间 · 按用户 / 容器归属</h3><strong>${bytes(total)}</strong></div>
+        <div class="attribution-bar" aria-label="已扫描空间分布">${segments.filter(s=>s.bytes>0).map(s=>item(s,'',`width:${total>0?s.bytes/total*100:0}%;--swatch:${s.color}`)).join('')}</div>
+        <div class="storage-legend">${segments.filter(s=>s.container||s.bytes>0).map(s=>item({...s,className:''},`<i class="${s.className||''}" style="--swatch:${s.color}"></i><span>${esc(s.name)}</span><b>${amount(s)}${s.partial?' · 部分统计':''}</b>`)).join('')||'<span>尚无已统计的空间</span>'}</div>
+        <p class="storage-note">彩色容器段表示独占空间，共享数据在全节点只计一次；这里仅展示已扫描空间。点击自己的色块或图例展开目录明细。</p>`;
     }
     async function loadDetail(details,container,path,offset,trail,generation,currentGeneration,initial=false){
       if(!active())return;
@@ -86,7 +98,13 @@ const MemberDiskUI=(()=>{
         }
         const label=p=>explorer.sources.find(s=>s.path===p)?.label||p.split('/').filter(Boolean).at(-1)||'容器用量来源';
         const rows=path?data.entries:data.sources,steps=[...trail,{path,offset}];
-        body.innerHTML=`<div class="disk-source-picker" aria-label="容器用量来源">${explorer.sources.map((source,i)=>`<button type="button" data-disk-root="${i}" aria-pressed="${path===source.path||trail.some(step=>step.path===source.path)}" ${source.expandable?'':'disabled'}>${esc(source.label)}<small>${size(source)}</small></button>`).join('')}</div><nav class="disk-breadcrumbs" aria-label="容量图目录路径">${path?'<button type="button" data-disk-back aria-label="返回上级目录">↑</button>':''}${steps.map((step,i)=>`<button type="button" data-disk-crumb="${i}" ${i===steps.length-1?'aria-current="location"':''}>${esc(label(step.path))}</button>`).join('<span aria-hidden="true">/</span>')}</nav><p class="disk-detail-path muted">${esc(path||'请选择一个用量来源，查看交互式容量图。来源可能共享或包含，不能直接相加。')}</p>${path?'<div class="disk-map" role="group" aria-label="目录容量图"></div><p class="muted disk-map-note">面积代表实际磁盘占用；点击目录下钻，点击文件查看用量。零占用和未知项见下方列表。</p><p class="disk-map-inspector" role="status" hidden></p>':''}<div class="disk-source-list"></div>${path?`<p class="muted">当前目录 ${size(data.node)}。${data.node.partial?'明细尚不完整，请等待管理员补充扫描。':''}</p>`:''}<div class="disk-pagination">${offset?'<button type="button" data-disk-prev>上一页</button>':''}${data.has_more?'<button type="button" data-disk-next>下一页</button>':''}</div>`;
+        body.innerHTML=`<div class="disk-source-picker" aria-label="容器用量来源">
+            ${explorer.sources.map((source,i)=>`<button type="button" data-disk-root="${i}" aria-pressed="${path===source.path||trail.some(step=>step.path===source.path)}" ${source.expandable?'':'disabled'}>${esc(source.label)}<small>${size(source)}</small></button>`).join('')}</div>
+          <nav class="disk-breadcrumbs" aria-label="容量图目录路径">${path?'<button type="button" data-disk-back aria-label="返回上级目录">↑</button>':''}${steps.map((step,i)=>`<button type="button" data-disk-crumb="${i}" ${i===steps.length-1?'aria-current="location"':''}>${esc(label(step.path))}</button>`).join('<span aria-hidden="true">/</span>')}</nav>
+          <p class="disk-detail-path muted">${esc(path||'请选择一个用量来源，查看交互式容量图。来源可能共享或包含，不能直接相加。')}</p>
+          ${path?'<div class="disk-map" role="group" aria-label="目录容量图"></div><p class="muted disk-map-note">面积代表实际磁盘占用；点击目录下钻，点击文件查看用量。零占用和未知项见下方列表。</p><p class="disk-map-inspector" role="status" hidden></p>':''}
+          <div class="disk-source-list"></div>${path?`<p class="muted">当前目录 ${size(data.node)}。${data.node.partial?'明细尚不完整，请等待管理员补充扫描。':''}</p>`:''}
+          <div class="disk-pagination">${offset?'<button type="button" data-disk-prev>上一页</button>':''}${data.has_more?'<button type="button" data-disk-next>下一页</button>':''}</div>`;
         const openRow=i=>{
           const row=rows[i];
           if(row.expandable)navigate(row.path,0,[...trail,{path,offset}]);
@@ -109,7 +127,9 @@ const MemberDiskUI=(()=>{
           const colors=['#4f704f','#436b89','#84609a','#a06841','#487d78','#766a43'];
           map.innerHTML=tiles.map(tile=>{
             const title=tile.name+' · '+bytes(tile.bytes)+(tile.expandable?' · 点击下钻':' · 点击查看用量');
-            return `<button type="button" class="disk-map-tile ${tile.index<0?'disk-map-remainder':''} ${tile.w<12||tile.h/height<.15?'disk-map-small':''}" data-disk-tile="${tile.index}" style="left:${tile.x}%;top:${tile.y/height*100}%;width:${tile.w}%;height:${tile.h/height*100}%;--disk-tile:${colors[Math.max(0,tile.index)%colors.length]}" title="${esc(title)}" aria-label="${esc(title)}"><span>${esc(tile.name)}</span><strong>${bytes(tile.bytes)}</strong><small>${tile.expandable?'点击下钻 →':'查看用量'}</small></button>`;
+            return `<button type="button" class="disk-map-tile ${tile.index<0?'disk-map-remainder':''} ${tile.w<12||tile.h/height<.15?'disk-map-small':''}"
+              data-disk-tile="${tile.index}" style="left:${tile.x}%;top:${tile.y/height*100}%;width:${tile.w}%;height:${tile.h/height*100}%;--disk-tile:${colors[Math.max(0,tile.index)%colors.length]}"
+              title="${esc(title)}" aria-label="${esc(title)}"><span>${esc(tile.name)}</span><strong>${bytes(tile.bytes)}</strong><small>${tile.expandable?'点击下钻 →':'查看用量'}</small></button>`;
           }).join('')||'<p class="disk-map-empty">暂无已统计的非零占用；可从下方列表继续浏览目录。</p>';
           map.querySelectorAll('[data-disk-tile]').forEach(button=>button.addEventListener('click',()=>{
             const i=Number(button.dataset.diskTile);

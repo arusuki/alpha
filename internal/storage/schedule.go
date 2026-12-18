@@ -20,6 +20,10 @@ func (c Config) validateSchedule() error {
 	if c.RetainRecords < 0 || c.RetainRecords > 10000 {
 		return httpapi.NewError(400, "扫描记录保留数量必须在 0–10000 之间，0 表示不自动清理")
 	}
+	return c.validateCalendar()
+}
+
+func (c Config) validateCalendar() error {
 	if c.ScheduleTimezone == "" || c.ScheduleTimezone == "Local" || len(c.ScheduleTimezone) > 100 {
 		return httpapi.NewError(400, "请指定有效的 IANA 时区，例如 Asia/Shanghai 或 UTC")
 	}

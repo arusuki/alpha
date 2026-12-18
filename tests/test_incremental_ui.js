@@ -6,7 +6,7 @@ function element(id){
   if(!elements.has(id))elements.set(id,{id,value:'',hidden:false,disabled:false,open:false,innerHTML:'',textContent:'',dataset:{},style:{},listeners:{},querySelector(){return {focus(){}};},classList:{toggle(){},remove(){}},setAttribute(){},removeAttribute(){},addEventListener(type,fn){this.listeners[type]=fn;},showModal(){this.open=true;},close(){this.open=false;}});
   return elements.get(id);
 }
-const sandbox={console,EventSource:class {addEventListener(){} close(){}},AbortController:class {constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}},requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{}),window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},document:{getElementById:element,querySelectorAll:()=>[],addEventListener(type,fn){if(!listeners[type])listeners[type]=[];listeners[type].push(fn);}}};
+const sandbox={console,AbortController:class {constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}},requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{}),window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},document:{getElementById:element,querySelectorAll:()=>[],addEventListener(type,fn){if(!listeners[type])listeners[type]=[];listeners[type].push(fn);}}};
 vm.createContext(sandbox);
 for(const path of ['dist/usage.js','dist/snapshot.js','dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox);
@@ -22,20 +22,8 @@ currentRoot.children=[entry(leafPath,1024,{omitted_entries:10}),entry(currentRoo
 platform.page='overview';platform.user={id:'admin',username:'admin',role:'admin'};platform.csrf='csrf';platform.loaded=sample.job_id;platform.followLatest=false;
 load(sample,'历史扫描结果');select('container',snapshot.containers[0]);
 var baseJob={id:sample.job_id,status:'completed',trigger:'manual',created_by:'admin',created_at:1,snapshot_revision:0,config:{},allocated:sample.tree.allocated};
-var state={jobs:[baseJob],directory_jobs:[],directory_jobs:[],latest_id:'b'.repeat(32),active:null,interval_minutes:0};
+var state={jobs:[baseJob],directory_jobs:[],latest_id:'b'.repeat(32),active:null,interval_minutes:0};
 var calls=[],rejectStart=false,rejectChanges=false,pauseChanges=false,resolveChanges;
-function changesFor(data,revision,path) {
- const copy=JSON.parse(JSON.stringify(data)), {tree,...metadata}=copy;
- const replacements=[],ancestors=[];
- function collect(n) {
-  if(n.path===path){replacements.push(n);return;}
-  if(n.path==='@root' || path.startsWith(n.path.replace(/\\/$/,'')+'/')){
-   const {children,...row}=n;ancestors.push(row);children.forEach(collect);
-  }
- }
- if(copy.revision>revision)collect(tree);
- return {job_id:copy.job_id,base_revision:revision,revision:copy.revision,metadata,replacements,ancestors};
-}
 api=async(path,options={})=>{
  calls.push({path,options});
  if(path==='/api/state')return state;
@@ -43,12 +31,6 @@ api=async(path,options={})=>{
   const body=JSON.parse(options.body);
   sample.containers.find(c=>c.id===body.container_id).owner=body.owner;
   return {owners:{[body.container_id]:body.owner}};
- }
- if(path.includes('/changes?revision=')){
-  if(rejectChanges)throw Error('读取失败 <script>');
-  const patch=changesFor(sample,Number(path.split('revision=')[1]),state.jobs[0].config.incremental_path);
-  if(pauseChanges)return new Promise(resolve=>{resolveChanges=()=>resolve(patch);});
-  return patch;
  }
  if(path.endsWith('/expand')){
   if(rejectStart)throw Error('扫描记录已更新 <script>');
@@ -66,11 +48,11 @@ SnapshotLoader.read=async(path)=>{
 };
 `);
 (async()=>{
-  assert(!element('explorerContent').innerHTML.includes('data-expand-path'),'no general directory toolbar action');
+  assert.equal(element('directoryDepthControl').hidden,false);
+  assert.equal(element('directorySyncLabel').hidden,true,'historical scans never auto-refresh');
   click({storageEntry:String(run(`explorer.entries.findIndex(e=>e.name==='cache')`))});
   assert.equal(run('explorer.trail.length'),2);
   assert(element('directoryMap').innerHTML.includes('点击扫描并拆分'),'arriving at a folded leaf offers continuation');
-  assert(!element('explorerContent').innerHTML.includes('data-expand-path'));
   assert.equal(element('directoryDepth').value,'3','default retains several levels in one traversal');
   assert.equal(element('directoryDepthControl').hidden,false);
   element('directoryDepth').listeners.change({target:{value:'8'}});
@@ -80,7 +62,7 @@ SnapshotLoader.read=async(path)=>{
   assert(!element('directorySelection').innerHTML.includes('data-expand-path'));assert(element('directoryStatus').innerHTML.includes('管理员'));
   run('platform.user.role="admin";refreshDirectoryScan();rejectStart=true');
   await run('expandLeaf(leafPath)');
-  assert(element('directoryStatus').innerHTML.includes('点击灰块重试'));
+  assert(element('directoryStatus').innerHTML.includes('保留上次结果'));
   assert(element('directoryStatus').innerHTML.includes('&lt;script&gt;'));assert(!element('directoryStatus').innerHTML.includes('<script>'));
   run('rejectStart=false');
   await run('expandLeaf(leafPath)');
@@ -93,7 +75,7 @@ SnapshotLoader.read=async(path)=>{
   const callCount=run('calls.length');await run('expandLeaf(leafPath)');assert.equal(run('calls.length'),callCount,'duplicate starts are suppressed');
   run(`state.jobs[0].status='failed';state.jobs[0].error='无法读取目录';state.active=null;`);
   await run('syncState()');
-  assert(element('directoryStatus').innerHTML.includes('点击灰块重试'));
+  assert(element('directoryStatus').innerHTML.includes('保留上次结果'));
   assert(element('directoryStatus').innerHTML.includes('无法读取目录'));
   const bytesBefore=run('usage.exclusive+usage.shared+usage.unrelated');
   run('var untouchedBranch=snapshot.tree.children.find(n=>!leafPath.startsWith(n.path+"/"))');
@@ -126,7 +108,6 @@ SnapshotLoader.read=async(path)=>{
   assert(!element('directorySelection').innerHTML.includes('data-expand-path'),'real files do not offer continuation');
   // Zero-byte folded entries still provide a route to deeper directories.
   run(`var n=usage.nodes.get(leafPath);n.children=[];n.allocated=0;n.omitted_entries=3;renderExplorer();openDirectoryEntry(explorer.entries.findIndex(e=>e.name==='cache'))`);
-  assert(element('mapUnmeasured').innerHTML.includes('点击扫描'));
   assert(element('mapUnmeasured').innerHTML.includes('点击扫描'),'zero-byte pending blocks remain clickable');
   run(`var deferred=usage.nodes.get(leafPath);deferred.omitted_entries=0;deferred.size_unknown=true;deferred.children=[];explorer.trail=explorer.trail.slice(0,1);renderExplorer();`);
   const unknownIndex=run(`explorer.entries.findIndex(e=>e.name==='cache')`);
@@ -134,7 +115,6 @@ SnapshotLoader.read=async(path)=>{
   click({storageEntry:String(unknownIndex)});
   assert.equal(run('explorer.trail[explorer.trail.length-1].path'),run('leafPath'),'unknown directories remain navigable');
   assert(element('mapUnmeasured').innerHTML.includes('点击扫描'),'deferred directories can continue without an omitted-entry count');
-  assert(element('mapUnmeasured').innerHTML.includes('点击扫描'));
   // The same publication flow supports folded host paths and keeps the host
   // selection open when the original history record gains a new revision.
   run(`
@@ -198,6 +178,6 @@ SnapshotLoader.read=async(path)=>{
   assert(element('directoryStatus').innerHTML.includes('data-cancel-expansion'),'separate worker state still supports live progress and stopping');
   run(`state.directory_jobs[0].status='failed';state.directory_jobs[0].error='扫描已停止';state.active=null;`);
   await run('syncState()');
-  assert(element('directoryStatus').innerHTML.includes('点击灰块重试'));
-  console.log('Incremental UI checks passed: leaf-only actions, permissions, escaped failures, retry, progress, duplicate prevention, revision refresh, preserved navigation and repeated drilldown.');
+  assert(element('directoryStatus').innerHTML.includes('保留上次结果'));
+  console.log('Incremental UI checks passed: directory actions, permissions, escaped failures, retry, progress, duplicate prevention, revision refresh, preserved navigation and repeated drilldown.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

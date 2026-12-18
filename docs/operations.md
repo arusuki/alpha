@@ -55,7 +55,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 ./bin/project-alpha scan --no-docker --root /srv/models --output snapshots/latest.json
 ```
 
-`host` 按服务账号权限读取。`docker` 使用只读辅助容器。`auto` 在普通账号启用 Docker 时使用容器，否则直接读取。辅助镜像默认 `alpine:latest`，可用 `PROJECT_ALPHA_SCAN_HELPER_IMAGE` 覆盖。本地缺少时自动拉取，启动失败则扫描失败。`normal` 最多并发 4 路，`fast` 使用全部可见逻辑 CPU。详见[空间计算](accounting.md)和[扫描记录](records.md)。
+`host` 按服务账号权限读取。`docker` 使用只读辅助容器。`auto` 在普通账号启用 Docker 时使用容器，否则直接读取。辅助镜像默认 `alpine:latest`，可用 `PROJECT_ALPHA_SCAN_HELPER_IMAGE` 覆盖。本地缺少时自动拉取，启动失败则扫描失败。`normal` 将扫描进程和只读辅助容器各自的 Go 并发限制为 1，遍历时每 256 项等待一次 10 毫秒节拍。慢盘不会积攒额外额度。`fast` 取消遍历限速，使用全部可见逻辑 CPU，并额外查询 Docker 逻辑大小。详见[空间计算](accounting.md)和[扫描记录](records.md)。
 
 ## 进程监控
 

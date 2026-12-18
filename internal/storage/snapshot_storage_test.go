@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
@@ -128,22 +127,19 @@ func TestDirectoryProcessCleanupPreservesPublishedResults(t *testing.T) {
 			if err := atomicWrite(filepath.Join(p.db.Directory, "results", id, "snapshot.json"), base); err != nil {
 				t.Fatal(err)
 			}
+			first, err := p.m.StartIncremental("test", id, target, 0, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitChangesWorker(t, p, first["id"].(string))
 			originalCommand := p.m.command
 			p.m.command = func(string, string) *exec.Cmd { return exec.Command("sleep", "60") }
-			job, err := p.m.StartIncremental("test", id, target, 0, 1)
+			job, err := p.m.StartIncremental("test", id, target, 1, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
 			worker := job["id"].(string)
 			if _, err := p.db.SQL.Exec("UPDATE jobs SET status='running' WHERE id=?", worker); err != nil {
-				t.Fatal(err)
-			}
-			plan := scanPlan{Config: c, BaseJobID: id, IncrementalPath: target}
-			partial, err := expandForTest(context.Background(), base, c, target, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := p.db.publishDirectory(context.Background(), worker, plan, partial, object{}, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			if cancelled {
@@ -178,40 +174,6 @@ func TestDirectoryProcessCleanupPreservesPublishedResults(t *testing.T) {
 	}
 }
 
-func TestDirectoryPublicationRollbackKeepsPreviousNodes(t *testing.T) {
-	p := newTestPlatform(t)
-	base, c, target, _ := incrementalFixture(t)
-	id, worker := platform.RandomHex(16), platform.RandomHex(16)
-	plan := scanPlan{Config: c, BaseJobID: id, IncrementalPath: target}
-	if _, err := p.db.SQL.Exec("INSERT INTO jobs(id,status,trigger,created_by,created_at,config) VALUES(?,'completed','manual','test',1,?),(?,'running','incremental','test',2,?)", id, httpapi.JSONText(c), worker, httpapi.JSONText(plan)); err != nil {
-		t.Fatal(err)
-	}
-	result, err := expandForTest(context.Background(), base, c, target, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.db.publishDirectory(context.Background(), worker, plan, result, object{}, false, nil); err != nil {
-		t.Fatal(err)
-	}
-	previous, _ := p.db.readSnapshot(id)
-	if _, err := p.db.SQL.Exec("CREATE TRIGGER reject_revision BEFORE INSERT ON snapshot_changes BEGIN SELECT RAISE(ABORT,'test publication rollback'); END"); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(target, "new.bin"), make([]byte, 32768))
-	result, err = expandForTest(context.Background(), previous, c, target, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result.UpdatedAt = time.Now().String()
-	if err := p.db.publishDirectory(context.Background(), worker, plan, result, object{}, false, previous); err == nil {
-		t.Fatal("failed transaction was published")
-	}
-	stored, err := p.db.readSnapshot(id)
-	if err != nil || httpapi.JSONText(stored) != httpapi.JSONText(previous) {
-		t.Fatalf("failed publication modified saved nodes: %v", err)
-	}
-}
-
 func TestDirectoryPublicationSkipsUnchangedRows(t *testing.T) {
 	p := newTestPlatform(t)
 	base, c, target, _ := incrementalFixture(t)
@@ -221,11 +183,12 @@ func TestDirectoryPublicationSkipsUnchangedRows(t *testing.T) {
 	if _, err := p.db.SQL.Exec("INSERT INTO jobs(id,status,trigger,created_by,created_at,config) VALUES(?,'completed','manual','test',1,?),(?,'running','incremental','test',2,?)", id, httpapi.JSONText(c), worker, httpapi.JSONText(plan)); err != nil {
 		t.Fatal(err)
 	}
-	first, err := expandDirectory(context.Background(), base, c, target, nil, nil)
+	first, err := expandDirectory(context.Background(), base, c, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.db.publishDirectory(context.Background(), worker, plan, first, object{}, false, nil); err != nil {
+	publisher := scanWorker{p.db, worker, plan}
+	if err := publisher.publish(context.Background(), base, first, object{}); err != nil {
 		t.Fatal(err)
 	}
 	unchanged := filepath.Join(target, "a", "b", "c", "d", "e", "file.bin")
@@ -239,14 +202,18 @@ func TestDirectoryPublicationSkipsUnchangedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(target, "new.bin"), make([]byte, 32768))
-	second, err := expandDirectory(context.Background(), first, c, target, nil, nil)
+	second, err := expandDirectory(context.Background(), first, c, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snapshotNodes(first.Tree)[unchanged] == snapshotNodes(second.Tree)[unchanged] {
 		t.Fatal("fixture must rescan into new node objects")
 	}
-	if err := p.db.publishDirectory(context.Background(), worker, plan, second, object{}, false, first); err != nil {
+	if _, err := p.db.SQL.Exec("UPDATE jobs SET status='running' WHERE id=?", worker); err != nil {
+		t.Fatal(err)
+	}
+	publisher.plan.BaseRevision = first.Revision
+	if err := publisher.publish(context.Background(), first, second, object{}); err != nil {
 		t.Fatal(err)
 	}
 	stored, err := p.db.readSnapshot(id)

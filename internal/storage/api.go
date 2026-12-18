@@ -14,11 +14,12 @@ import (
 // Handler exposes storage routes through the authenticated platform server.
 type Handler struct {
 	*Service
-	views snapshotViewCache
+	views         snapshotViewCache
+	workspaceNode nodeWorkspace
 }
 
 func NewHandler(db *Store, manager *Manager) *Handler {
-	return &Handler{Service: NewService(db, manager)}
+	return &Handler{Service: NewService(db, manager), workspaceNode: nodeWorkspace{run: runDocker}}
 }
 
 var jobRoute = regexp.MustCompile(`^/api/jobs/([a-f0-9]{32})(/cancel|/view|/snapshot|/expand|/changes|/events|/overview|/containers|/owners|/container|/directory)?$`)
@@ -26,6 +27,8 @@ var jobRoute = regexp.MustCompile(`^/api/jobs/([a-f0-9]{32})(/cancel|/view|/snap
 func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	route, method := r.URL.Path, r.Method
 	switch route {
+	case "/api/jobs/workspace":
+		return s.workspace(w, r, user)
 	case httpapi.MemberDiskPath:
 		if method == "GET" {
 			result, err := s.memberDisk(r, user)
@@ -61,7 +64,7 @@ func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 			if id == nil {
 				return 0, nil, httpapi.NewError(404, "还没有完成的扫描，请先在平台发起扫描")
 			}
-			return s.serveSnapshot(w, r, *id)
+			return 0, nil, s.serveSnapshot(w, r, *id)
 		}
 	default:
 		if match := jobRoute.FindStringSubmatch(route); match != nil {
@@ -104,7 +107,7 @@ func (s *Handler) scanState() (int, any, error) {
 			break
 		}
 	}
-	return 200, object{"jobs": jobs, "directory_jobs": directories, "latest_id": latest, "active": active, "interval_minutes": config.Value.IntervalMinutes, "schedule_mode": config.Value.ScheduleMode, "schedule_times": config.Value.ScheduleTimes, "schedule_weekdays": config.Value.ScheduleWeekdays, "schedule_timezone": config.Value.ScheduleTimezone, "retain_records": config.Value.RetainRecords, "history_floor": historyFloor}, nil
+	return 200, object{"jobs": jobs, "directory_jobs": directories, "latest_id": latest, "active": active, "interval_minutes": config.Value.IntervalMinutes, "scan_mode": config.Value.ScanMode, "schedule_mode": config.Value.ScheduleMode, "schedule_times": config.Value.ScheduleTimes, "schedule_weekdays": config.Value.ScheduleWeekdays, "schedule_timezone": config.Value.ScheduleTimezone, "retain_records": config.Value.RetainRecords, "history_floor": historyFloor}, nil
 }
 
 func (s *Handler) jobs(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -175,11 +178,11 @@ func (s *Handler) jobRequest(w http.ResponseWriter, r *http.Request, user platfo
 	case "GET":
 		switch action {
 		case "/events":
-			return s.streamSnapshot(w, r, id)
+			return 0, nil, s.streamSnapshot(w, r, id)
 		case "/view":
 			return s.serveSnapshotView(w, r, id)
 		case "/snapshot":
-			return s.serveSnapshot(w, r, id)
+			return 0, nil, s.serveSnapshot(w, r, id)
 		case "/changes":
 			values := r.URL.Query()["revision"]
 			if len(values) != 1 {

@@ -24,13 +24,9 @@ func inventory(db *platform.Database) (cluster.Inventory, error) {
 	}
 	defer tx.Rollback()
 	byID := map[string]cluster.Container{}
-	owners, err := platform.Rows(tx, platform.ContainerOwnersSQL)
+	ownerMap, err := platform.ContainerOwners(tx)
 	if err != nil {
 		return out, err
-	}
-	ownerMap := map[string]string{}
-	for _, r := range owners {
-		ownerMap[r["container_id"].(string)] = r["owner"].(string)
 	}
 	var raw sql.NullString
 	err = tx.QueryRow(`SELECT j.id,r.metadata FROM jobs j LEFT JOIN snapshot_records r ON r.job_id=j.id
@@ -69,25 +65,25 @@ func inventory(db *platform.Database) (cluster.Inventory, error) {
 			byID[c.ID] = cluster.Container{ID: c.ID, Name: c.Name, Owner: c.Owner, State: c.State, ObservedAt: snapshot.FinishedAt}
 		}
 	}
-	rows, err := platform.Rows(tx, "SELECT id,name,owner FROM managed_containers")
+	rows, err := tx.Query("SELECT id,name,owner FROM managed_containers")
 	if err != nil {
 		return out, err
 	}
-	for _, r := range rows {
-		id := r["id"].(string)
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, owner string
+		if err := rows.Scan(&id, &name, &owner); err != nil {
+			return out, err
+		}
+		if override, ok := ownerMap[id]; ok {
+			owner = override
+		}
 		c := byID[id]
-		c.ID = id
-		c.Name = r["name"].(string)
-		c.Owner = r["owner"].(string)
-		c.Managed = true
+		c.ID, c.Name, c.Owner, c.Managed = id, name, owner, true
 		byID[id] = c
 	}
-
-	for _, r := range owners {
-		if c, ok := byID[r["container_id"].(string)]; ok && c.Managed {
-			c.Owner = r["owner"].(string)
-			byID[c.ID] = c
-		}
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 	jobs, err := platform.Rows(tx, "SELECT id,status,progress FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1")
 	if err != nil {

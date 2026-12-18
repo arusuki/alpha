@@ -57,7 +57,7 @@ func TestBlockIdentityPartitionsAndBackingDisks(t *testing.T) {
 }
 
 func TestCapacityProgressKeepsFilesystemsIndependent(t *testing.T) {
-	s := newScanner(defaultConfig(), []MountInfo{}, nil)
+	s := newScanner(defaultConfig(), []MountInfo{})
 	s.capacities[1] = scanCapacity{100, 90, 5, object{"device": "1", "mount": "/"}}
 	s.capacities[2] = scanCapacity{200, 20, 170, object{"device": "2", "mount": "/data"}}
 	rows := s.capacityFilesystems()

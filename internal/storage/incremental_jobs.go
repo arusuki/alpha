@@ -90,13 +90,16 @@ func (d *Store) validateIncrementalRequest(id, path string, revision int64) erro
 	return nil
 }
 
-// StartIncremental queues a directory scan using the existing worker lock.
+// StartIncremental validates and queues a refresh in the manager loop.
 func (m *Manager) StartIncremental(actor, id, path string, revision int64, depth int) (object, error) {
 	if err := validateIncrementalDepth(depth); err != nil {
 		return nil, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	return m.submit(scanRequest{action: "expand", actor: actor, id: id, path: path, revision: revision, depth: depth})
+}
+
+func (m *Manager) expandLocked(req *scanRequest) (object, error) {
+	id, path, revision := req.id, req.path, req.revision
 	job, err := m.db.job(id)
 	if err != nil {
 		return nil, err
@@ -122,113 +125,88 @@ func (m *Manager) StartIncremental(actor, id, path string, revision int64, depth
 	plan.IncrementalPath = path
 	plan.Root = []string{path}
 	plan.IncludeDockerRoot = false
-	plan.MaxDepth = depth
+	plan.MaxDepth = req.depth
 	plan.MaxNodes = maxScanNodes
-	return m.startPlanLocked(actor, "incremental", plan)
-}
-
-// Each observation is durable before its revision becomes visible. Cancellation
-// retains already published observations and cannot publish an unfinished write.
-type directoryPublisher struct {
-	db     *Store
-	id     string
-	plan   scanPlan
-	writer *snapshotWriter
-}
-
-func (d *Store) newDirectoryPublisher(id string, plan scanPlan, previous *Snapshot) (*directoryPublisher, error) {
-	p := &directoryPublisher{db: d, id: id, plan: plan}
-	if plan.BaseJobID == "" {
-		return p, nil
-	}
-	var initialized bool
-	if err := d.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM snapshot_records WHERE job_id=?)", plan.BaseJobID).Scan(&initialized); err != nil {
+	settings, err := m.db.config()
+	if err != nil {
 		return nil, err
 	}
-	if initialized && previous == nil {
-		var err error
-		previous, err = d.storedSnapshot(plan.BaseJobID)
-		if err != nil {
-			return nil, err
-		}
-	}
-	p.writer = newSnapshotWriter(previous, initialized)
-	return p, nil
+	plan.ScanMode = settings.Value.ScanMode
+	return m.startPlanLocked(req.actor, "incremental", plan)
 }
 
-func (p *directoryPublisher) publish(ctx context.Context, result *Snapshot, progress object, complete bool) error {
+type scanWorker struct {
+	db   *Store
+	id   string
+	plan scanPlan
+}
+
+func (p scanWorker) publish(ctx context.Context, previous, result *Snapshot, progress object) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	d, id, plan := p.db, p.id, p.plan
 	var write *snapshotWrite
-	if p.writer != nil {
+	if plan.BaseJobID != "" {
+		if previous == nil || previous.Revision != plan.BaseRevision || result.Revision != plan.BaseRevision+1 {
+			return fmt.Errorf("目录发布基准版本已变化")
+		}
+		// Revision zero lives in snapshot.json. The first expansion seeds SQL.
+		if plan.BaseRevision == 0 {
+			previous = nil
+		}
 		var err error
-		write, err = p.writer.prepare(ctx, plan.IncrementalPath, result)
+		write, err = prepareSnapshotWrite(ctx, plan.IncrementalPath, previous, result)
 		if err != nil {
 			return err
 		}
 	}
-	err := d.Transaction(func(tx *sql.Tx) error {
+	return d.Transaction(func(tx *sql.Tx) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var status string
-		if err := tx.QueryRow("SELECT status FROM jobs WHERE id=?", id).Scan(&status); err != nil {
+		change := jobChange{status: "completed", id: id, result: result, progress: progress}
+		if err := change.apply(ctx, tx); err != nil {
 			return err
 		}
-		if status != "running" {
-			return context.Canceled
-		}
-		at := platform.Now()
-		if plan.BaseJobID != "" {
-			var revision int64
-			if err := tx.QueryRow("SELECT coalesce((SELECT revision FROM snapshot_records WHERE job_id=?),0)", plan.BaseJobID).Scan(&revision); err != nil {
-				return err
-			}
-			if revision != result.Revision-1 || revision < plan.BaseRevision {
-				return fmt.Errorf("扫描记录版本已变化，目录结果未发布")
-			}
-			if previous := p.writer.previous; previous != nil && previous.Revision != revision {
-				return fmt.Errorf("目录发布基准版本已变化")
-			}
-			if err := write.store(ctx, tx, plan.BaseJobID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("INSERT INTO snapshot_changes(job_id,revision,path) VALUES(?,?,?) ON CONFLICT(job_id,path) DO UPDATE SET revision=excluded.revision", plan.BaseJobID, result.Revision, plan.IncrementalPath); err != nil {
-				return err
-			}
-			// Keep the original task's scan context; a directory task's counters
-			// are never the cumulative counters of the saved record.
-			r, err := tx.Exec("UPDATE jobs SET allocated=?,files=?,warnings=?,progress=json_set(progress,'$.allocated',?,'$.record_allocated',?) WHERE id=? AND status='completed'", result.Tree.Allocated, result.Tree.Files, len(result.Warnings), result.Tree.Allocated, result.Tree.Allocated, plan.BaseJobID)
-			if err != nil {
-				return err
-			}
-			n, err := r.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n != 1 {
-				return fmt.Errorf("原扫描记录不可更新")
-			}
-		}
-		if !complete {
+		if write == nil {
 			return nil
 		}
-		if _, err := tx.Exec("UPDATE jobs SET status='completed',finished_at=?,allocated=?,files=?,warnings=?,progress=? WHERE id=?", at, result.Tree.Allocated, result.Tree.Files, len(result.Warnings), httpapi.JSONText(progress), id); err != nil {
-			return err
-		}
-		if plan.BaseJobID == "" {
-			return nil
-		}
-		var actor string
-		if err := tx.QueryRow("SELECT created_by FROM jobs WHERE id=?", id).Scan(&actor); err != nil {
-			return err
-		}
-		return platform.Audit(tx, actor, "scan.expand", plan.BaseJobID+" / "+plan.IncrementalPath+" / "+id)
+		return p.storeDirectory(ctx, tx, write)
 	})
-	if err == nil && write != nil {
-		p.writer.committed(write)
+}
+
+func (p scanWorker) storeDirectory(ctx context.Context, tx *sql.Tx, write *snapshotWrite) error {
+	plan, result := p.plan, write.result
+	var revision int64
+	var actor string
+	err := tx.QueryRow(`SELECT j.created_by, coalesce(r.revision,0) FROM jobs j
+ LEFT JOIN snapshot_records r ON r.job_id=? WHERE j.id=?`, plan.BaseJobID, p.id).Scan(&actor, &revision)
+	if err != nil {
+		return err
 	}
-	return err
+	if revision != plan.BaseRevision {
+		return fmt.Errorf("扫描记录版本已变化，目录结果未发布")
+	}
+	if err := write.store(ctx, tx, plan.BaseJobID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO snapshot_changes(job_id,revision,path) VALUES(?,?,?) ON CONFLICT(job_id,path) DO UPDATE SET revision=excluded.revision", plan.BaseJobID, result.Revision, plan.IncrementalPath); err != nil {
+		return err
+	}
+	r, err := tx.Exec("UPDATE jobs SET allocated=?,files=?,warnings=?,progress=json_set(progress,'$.allocated',?,'$.record_allocated',?) WHERE id=? AND status='completed'", result.Tree.Allocated, result.Tree.Files, len(result.Warnings), result.Tree.Allocated, result.Tree.Allocated, plan.BaseJobID)
+	if err != nil {
+		return err
+	}
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("原扫描记录不可更新")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return platform.Audit(tx, actor, "scan.expand", plan.BaseJobID+" / "+plan.IncrementalPath+" / "+p.id)
 }

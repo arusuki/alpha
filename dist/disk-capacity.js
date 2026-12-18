@@ -14,8 +14,20 @@ const DiskCapacity = (() => {
   function cards(disks,{esc,fmt,highlight}) {
     return disks.map(d => {
       const reserved = Math.max(0,d.total-d.used-d.available), denominator = Math.max(d.total,d.used+d.available);
-      return `<article class="filesystem-card"><div class="filesystem-heading"><div><span class="disk-icon" aria-hidden="true">▤</span><strong class="mono">${esc(d.mount)}${d === highlight ? ' · Docker' : ''}</strong><span class="sub">${esc(d.fs)} · 总容量 ${fmt(d.total)}</span></div><strong>${percentLabel(d.used,d.total)}<small>已用</small></strong></div>${diskIdentityLabel(d) ? `<p class="filesystem-device">${esc(diskIdentityLabel(d))}</p>` : ''}<div class="capacity-bar" role="img" aria-label="${esc(d.mount)}：已用 ${fmt(d.used)}，可用 ${fmt(d.available)}，保留 ${fmt(reserved)}"><span style="width:${percent(d.used,denominator)}%;background:#4361d8"></span><span class="reserved-fill" style="width:${percent(reserved,denominator)}%"></span></div><div class="capacity-labels"><span><i style="--swatch:#4361d8"></i>已用 ${fmt(d.used)}</span><span>可用 ${fmt(d.available)}${reserved ? ` · 保留 ${fmt(reserved)}` : ''}</span></div></article>`;
+      const identity = diskIdentityLabel(d);
+      return `<article class="filesystem-card">
+        <div class="filesystem-heading">
+          <div><span class="disk-icon" aria-hidden="true">▤</span><strong class="mono">${esc(d.mount)}${d === highlight ? ' · Docker' : ''}</strong><span class="sub">${esc(d.fs)} · 总容量 ${fmt(d.total)}</span></div>
+          <strong>${percentLabel(d.used,d.total)}<small>已用</small></strong>
+        </div>
+        ${identity ? `<p class="filesystem-device">${esc(identity)}</p>` : ''}
+        <div class="capacity-bar" role="img" aria-label="${esc(d.mount)}：已用 ${fmt(d.used)}，可用 ${fmt(d.available)}，保留 ${fmt(reserved)}">
+          <span style="width:${percent(d.used,denominator)}%;background:#4361d8"></span>
+          <span class="reserved-fill" style="width:${percent(reserved,denominator)}%"></span>
+        </div>
+        <div class="capacity-labels"><span><i style="--swatch:#4361d8"></i>已用 ${fmt(d.used)}</span><span>可用 ${fmt(d.available)}${reserved ? ` · 保留 ${fmt(reserved)}` : ''}</span></div>
+      </article>`;
     }).join('') || '<p class="muted">暂无分区容量数据</p>';
   }
-  return {filesystems,summary,cards};
+  return {filesystems,summary,cards,percent,percentLabel};
 })();

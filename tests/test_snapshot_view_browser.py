@@ -30,8 +30,6 @@ class Handler(NodeHandler):
             return self.respond(dict(user=dict(id='admin', username='admin', role='admin'), csrf='test'))
         if parsed.path == '/api/state':
             return self.respond(dict(jobs=[job], directory_jobs=[], latest_id=record, active=None, interval_minutes=0))
-        if parsed.path.endswith('/events'):
-            self.send_response(204); self.end_headers(); return
         if parsed.path.endswith('/view'):
             path = parse_qs(parsed.query).get('path', [''])[0]
             if fail_directory and path == '/host-data': return self.respond(dict(error='目录暂时不可用'), 503)
@@ -91,7 +89,7 @@ try:
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.locator('#containerDialog').screenshot(path='/tmp/project-alpha-snapshot-view.png')
-        assert not any('/snapshot' in path or '/changes' in path for path in requests if path.startswith('/api/'))
+        assert not any(urlparse(path).path.endswith(('/snapshot', '/changes', '/events')) for path in requests)
         assert not errors, errors
         browser.close()
         print('Server display browser checks passed: lazy reads, retry, no browser accounting, live refresh and mobile.')

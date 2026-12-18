@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -141,5 +142,36 @@ func TestSnapshotBranchUsesParentLookup(t *testing.T) {
 		if text := httpapi.JSONText(plan); !strings.Contains(text, "snapshot_node_parents (job_id=? AND parent=?)") {
 			t.Fatalf("recursive traversal does not seek by parent: %s", text)
 		}
+	}
+}
+
+func TestWorkerRequiresExistingWorkerDatabase(t *testing.T) {
+	dir := t.TempDir()
+	reject := func() {
+		t.Helper()
+		if db, err := openWorkerStore(dir); err == nil {
+			db.SQL.Close()
+			t.Fatal("scan worker accepted an invalid store")
+		}
+	}
+	reject()
+	if _, err := os.Stat(filepath.Join(dir, "platform.sqlite3")); !os.IsNotExist(err) {
+		t.Fatal("worker initialized a missing database", err)
+	}
+	db, err := openDatabase(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	if _, err = db.SQL.Exec("INSERT INTO service_identity VALUES(1,'control','test')"); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if _, err = db.SQL.Exec("UPDATE service_identity SET mode='worker'; PRAGMA user_version=1"); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	if version, role, err := db.DatabaseIdentity(); err != nil || version != 1 || role != "worker" {
+		t.Fatal("worker altered an unsupported database", version, role, err)
 	}
 }

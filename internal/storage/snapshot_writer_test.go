@@ -27,21 +27,24 @@ func TestSnapshotWriterRollbackRetryAndIdentityChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := merger.merge(physical, true)
+	first, err := merger.merge(physical)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first.Revision = 1
-	p, err := db.newDirectoryPublisher("worker", scanPlan{BaseJobID: "base", IncrementalPath: path}, base)
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := scanWorker{db, "worker", scanPlan{BaseJobID: "base", IncrementalPath: path}}
 	ctx := context.Background()
-	if err := p.publish(ctx, first, object{}, false); err != nil {
+	publish := func(previous, result *Snapshot) error {
+		if _, err := db.SQL.Exec("UPDATE jobs SET status='running' WHERE id='worker'"); err != nil {
+			return err
+		}
+		p.plan.BaseRevision = previous.Revision
+		return p.publish(ctx, previous, result, object{})
+	}
+	if err := publish(base, first); err != nil {
 		t.Fatal(err)
 	}
 	// A detached, unchanged subtree with the same identities needs no SQL.
-	unchanged, err := p.writer.prepare(ctx, path, first)
+	unchanged, err := prepareSnapshotWrite(ctx, path, first, first)
 	if err != nil || len(unchanged.rows) != 0 || len(unchanged.removed) != 0 {
 		t.Fatalf("unchanged observation generated writes: %v", err)
 	}
@@ -51,15 +54,15 @@ func TestSnapshotWriterRollbackRetryAndIdentityChanges(t *testing.T) {
 	reduced.Children = reduced.Children[:17]
 	reduced.Children[1] = copyNode(reduced.Children[1])
 	reduced.Children[1].Name = "changed"
-	second.Tree = applyDirectoryReplacement(first.Tree, path, reduced)
+	second.Tree = applyDirectoryReplacement(first.Tree, reduced, map[string]*Node{})
 	if _, err := db.SQL.Exec("CREATE TRIGGER fail_commit BEFORE INSERT ON snapshot_changes BEGIN SELECT RAISE(ABORT,'reject commit'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.publish(ctx, &second, object{}, false); err == nil {
+	if err := publish(first, &second); err == nil {
 		t.Fatal("publication should roll back after batch inserts and deletes")
 	}
-	if p.writer.previous != first || len(p.writer.nodes) != len(snapshotNodes(first.Tree)) {
-		t.Fatal("failed commit advanced the cached index")
+	if job, err := db.job("worker"); err != nil || job["status"] != "running" {
+		t.Fatal("failed commit completed the worker", err)
 	}
 	stored, err := db.readSnapshot("base")
 	if err != nil || httpapi.JSONText(stored.Tree) != httpapi.JSONText(first.Tree) || stored.Revision != 1 {
@@ -68,12 +71,12 @@ func TestSnapshotWriterRollbackRetryAndIdentityChanges(t *testing.T) {
 	if _, err := db.SQL.Exec("DROP TRIGGER fail_commit"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.publish(ctx, &second, object{}, false); err != nil {
+	if err := publish(first, &second); err != nil {
 		t.Fatal("same publisher could not retry after rollback", err)
 	}
 	stored, err = db.readSnapshot("base")
-	if err != nil || httpapi.JSONText(stored.Tree) != httpapi.JSONText(second.Tree) || len(p.writer.nodes) != len(snapshotNodes(second.Tree)) {
-		t.Fatalf("batch deletion or retry corrupted cached/persisted nodes: %v", err)
+	if err != nil || httpapi.JSONText(stored.Tree) != httpapi.JSONText(second.Tree) {
+		t.Fatalf("batch deletion or retry corrupted persisted nodes: %v", err)
 	}
 	// Identity changes cannot be skipped just because all Node pointers and
 	// public byte counters are unchanged.
@@ -81,15 +84,15 @@ func TestSnapshotWriterRollbackRetryAndIdentityChanges(t *testing.T) {
 	third.Revision++
 	third.Accounting = append([]InodeRecord{}, second.Accounting...)
 	third.Accounting[0].Inode++
-	identityChange, err := p.writer.prepare(ctx, path, &third)
+	identityChange, err := prepareSnapshotWrite(ctx, path, &second, &third)
 	if err != nil || len(identityChange.rows) != 1 {
 		t.Fatalf("identity change did not produce exactly one changed row: %v", err)
 	}
-	if err := p.publish(ctx, &third, object{}, false); err != nil {
+	if err := publish(&second, &third); err != nil {
 		t.Fatal(err)
 	}
 	stored, err = db.readSnapshot("base")
 	if err != nil || len(stored.Accounting) != 1 || stored.Accounting[0] != third.Accounting[0] {
-		t.Fatalf("identity cache hid a new inode: %v", err)
+		t.Fatalf("new inode was not saved: %v", err)
 	}
 }

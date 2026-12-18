@@ -30,15 +30,14 @@ func BenchmarkSnapshotPrepare(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			result, err := merger.merge(physical, false)
+			result, err := merger.merge(physical)
 			if err != nil {
 				b.Fatal(err)
 			}
-			writer := newSnapshotWriter(base, true)
 			b.ResetTimer()
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := writer.prepare(context.Background(), path, result); err != nil {
+				if _, err := prepareSnapshotWrite(context.Background(), path, base, result); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -47,7 +46,7 @@ func BenchmarkSnapshotPrepare(b *testing.B) {
 }
 
 // Isolate publication work on a small selected branch of a large record.
-// Baseline indexing is paid once per exploration, outside checkpoint timing.
+// Exclude initial indexing to measure the merge itself.
 func BenchmarkDirectoryMerge(b *testing.B) {
 	for _, count := range []int{10000, 100000} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
@@ -59,7 +58,7 @@ func BenchmarkDirectoryMerge(b *testing.B) {
 			b.ResetTimer()
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := merger.merge(physical, false); err != nil {
+				if _, err := merger.merge(physical); err != nil {
 					b.Fatal(err)
 				}
 			}

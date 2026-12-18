@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"runtime"
-	"time"
 
 	"project-alpha/internal/fsutil"
 )
@@ -49,7 +48,7 @@ func ScanCLI(ctx context.Context, args []string) error {
 	p.BoolVar(&c.NoDocker, "no-docker", false, "仅扫描宿主路径，不扫描 Docker")
 	p.BoolVar(&c.IncludeDockerRoot, "include-docker-root", false, "扫描整个 Docker 数据目录")
 	p.StringVar(&c.ScanBackend, "scan-backend", "auto", "扫描后端：auto、host、docker（只读辅助容器）")
-	p.StringVar(&c.ScanMode, "scan-mode", "normal", "扫描模式：normal（最多 4 个 CPU）、fast（全部可用 CPU）")
+	p.StringVar(&c.ScanMode, "scan-mode", "normal", "扫描模式：normal（单路、限速遍历）、fast（全部可用 CPU）")
 	p.IntVar(&c.MaxDepth, "max-depth", c.MaxDepth, "保留明细的最大深度")
 	p.IntVar(&c.MaxNodes, "max-nodes", c.MaxNodes, "保留节点的数量上限")
 	p.IntVar(&c.DockerTimeout, "docker-timeout", c.DockerTimeout, "Docker 命令超时秒数")
@@ -71,14 +70,8 @@ func ScanCLI(ctx context.Context, args []string) error {
 	c.Exclude = append(c.Exclude, fsutil.Canonical(output))
 	previousParallelism := runtime.GOMAXPROCS(c.scanParallelism())
 	defer runtime.GOMAXPROCS(previousParallelism)
-	lastProgress := time.Time{}
-	snapshot, err := buildSnapshot(ctx, c, func(v object) error {
-		if time.Since(lastProgress) >= 10*time.Second {
-			lastProgress = time.Now()
-			log.Printf("扫描进度：%v，条目 %v，已分配 %v B", v["path"], v["entries"], v["allocated"])
-		}
-		return ctx.Err()
-	})
+	var progress scanProgress
+	snapshot, err := buildSnapshot(ctx, c, progress.reporter(ctx))
 	if err != nil {
 		return err
 	}

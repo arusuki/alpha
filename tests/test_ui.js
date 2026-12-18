@@ -149,7 +149,7 @@ click({storageEntry:String(run(`explorer.entries.findIndex(e=>e.kind==='residual
 assert.equal(run('requested[0]'),run('lazyPath'),'clicking the gray block scans its own directory directly');
 run(`
 var next=JSON.parse(JSON.stringify(snapshot)),leaf=Usage.build(next).nodes.get(lazyPath);
-leaf.omitted_entries=0;leaf.scanning=true;
+leaf.omitted_entries=2;
 leaf.children=[makeEntry(lazyPath+'/MNIST-v2',512,[],{omitted_entries:4})];
 next.revision=1;explorer.query='MNIST';explorer.page=0;load(next,'updated',Usage.build(next),true);
 `);

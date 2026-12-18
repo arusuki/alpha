@@ -32,3 +32,23 @@ func CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	}
 	return nil
 }
+
+func SetContainerOwner(tx *sql.Tx, id, owner string) error {
+	if err := CheckContainerOwner(tx, id, owner); err != nil {
+		return err
+	}
+	_, err := tx.Exec("INSERT INTO owners(container_id,owner) VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner", id, owner)
+	return err
+}
+
+func ContainerOwners(q Queryer) (map[string]string, error) {
+	rows, err := Rows(q, ContainerOwnersSQL)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(map[string]string, len(rows))
+	for _, row := range rows {
+		owners[row["container_id"].(string)] = row["owner"].(string)
+	}
+	return owners, nil
+}

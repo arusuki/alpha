@@ -11,20 +11,17 @@
       "interrupted": ["queued"]
     },
     "writers": {
-      "storage.Manager.startPlanLocked": ["queued"],
-      "storage.Manager.startPlanLocked#fail": ["failed"],
-      "storage.Manager.cancelLocked": ["cancelling"],
-      "storage.RunWorker": ["running", "failed"],
-      "storage.Manager.finishLocked": ["cancelled", "failed"],
-      "storage.directoryPublisher.publish": ["completed"],
-      "storage.NewManager": ["interrupted"]
+      "storage.Store.queueJob": ["queued"],
+      "storage.jobChange.apply": ["running", "failed", "cancelling", "cancelled", "interrupted", "completed"]
     },
     "required": [
-      ["storage.Manager.startPlanLocked", "queued", ["INSERT"]],
-      ["storage.Manager.cancelLocked", "cancelling", ["queued", "running"]],
-      ["storage.RunWorker", "running", ["queued"]],
-      ["storage.RunWorker", "failed", ["running"]],
-      ["storage.NewManager", "interrupted", ["queued", "running", "cancelling"]]
+      ["storage.Store.queueJob", "queued", ["INSERT", "completed", "failed", "cancelled", "interrupted"]],
+      ["storage.jobChange.apply", "cancelling", ["queued", "running"]],
+      ["storage.jobChange.apply", "cancelled", ["cancelling"]],
+      ["storage.jobChange.apply", "running", ["queued"]],
+      ["storage.jobChange.apply", "failed", ["queued", "running"]],
+      ["storage.jobChange.apply", "completed", ["running"]],
+      ["storage.jobChange.apply", "interrupted", ["queued", "running", "cancelling"]]
     ]
   },
   "member_node_resources.state": {

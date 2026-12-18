@@ -393,7 +393,7 @@ func TestHelperMountArguments(t *testing.T) {
 	// Docker options must precede the image, and the value must be explicit so
 	// Docker does not inherit the service's potentially much larger GOMAXPROCS.
 	env := slices.Index(args, "--env")
-	if env < 0 || env+1 >= slices.Index(args, image) || args[env+1] != "GOMAXPROCS="+strconv.Itoa(min(4, runtime.NumCPU())) {
+	if env < 0 || env+1 >= slices.Index(args, image) || args[env+1] != "GOMAXPROCS=1" {
 		t.Fatalf("helper runtime parallelism is not bounded at startup: %v", args)
 	}
 	c := defaultConfig()
@@ -417,7 +417,7 @@ func TestMountedImageViewIsNotCountedAlongsideBackingFile(t *testing.T) {
 	}
 	mustWrite(t, filepath.Join(root, "package.snap"), make([]byte, 8192))
 	mustWrite(t, filepath.Join(view, "expanded"), make([]byte, 32768))
-	s := newScanner(defaultConfig(), []MountInfo{{Path: view, FS: "squashfs"}}, nil)
+	s := newScanner(defaultConfig(), []MountInfo{{Path: view, FS: "squashfs"}})
 	tree, err := s.Scan(context.Background(), []string{root})
 	if err != nil {
 		t.Fatal(err)

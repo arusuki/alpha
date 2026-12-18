@@ -47,21 +47,15 @@ func BenchmarkIncrementalScan(b *testing.B) {
 				if mode == "local" {
 					_, err = buildSnapshot(context.Background(), c, nil)
 				} else {
-					var publish func(*Snapshot) error
-					if mode == "published" {
-						// A real exploration starts a new worker. Reuse its
-						// cache across checkpoints, not across separate scans.
-						publisher, err := db.newDirectoryPublisher("worker", scanPlan{BaseJobID: "base", IncrementalPath: root, BaseRevision: current.Revision}, current)
-						if err != nil {
-							b.Fatal(err)
+					previous := current
+					current, err = expandDirectory(context.Background(), previous, c, root, nil)
+					if err == nil && mode == "published" {
+						plan := scanPlan{BaseJobID: "base", IncrementalPath: root, BaseRevision: previous.Revision}
+						publisher := scanWorker{db, "worker", plan}
+						err = publisher.publish(context.Background(), previous, current, object{})
+						if err == nil {
+							_, err = db.SQL.Exec("UPDATE jobs SET status='running' WHERE id='worker'")
 						}
-						publish = func(next *Snapshot) error {
-							return publisher.publish(context.Background(), next, object{}, false)
-						}
-					}
-					current, err = expandDirectory(context.Background(), current, c, root, nil, publish)
-					if err == nil && publish != nil {
-						err = publish(current)
 					}
 				}
 				if err != nil {

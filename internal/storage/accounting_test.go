@@ -32,7 +32,7 @@ func TestWritableLayersAndWholeDiskDoNotDoubleCount(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "image"), make([]byte, 8192))
 	c := defaultConfig()
 	c.MaxDepth, c.MaxNodes = 0, 1
-	s := newScanner(c, []MountInfo{}, nil)
+	s := newScanner(c, []MountInfo{})
 	tree, err := s.Scan(context.Background(), []string{root, upper, upper})
 	if err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func TestFilesystemReconciliationUsesEachDeviceAndPreservesNegativeGap(t *testin
 	if err := syscall.Lstat(dir, &st); err != nil {
 		t.Fatal(err)
 	}
-	s := newScanner(defaultConfig(), []MountInfo{}, nil)
+	s := newScanner(defaultConfig(), []MountInfo{})
 	s.devices[uint64(st.Dev)] = dir
 	s.deviceAllocated[uint64(st.Dev)] = 1 << 62
 	disks := s.filesystems()
@@ -153,7 +153,7 @@ func TestFilesystemReconciliationUsesEachDeviceAndPreservesNegativeGap(t *testin
 	}
 	mustWrite(t, filepath.Join(dir, "a"), make([]byte, 4096))
 	mustWrite(t, filepath.Join(other, "b"), make([]byte, 16384))
-	s = newScanner(defaultConfig(), []MountInfo{}, nil)
+	s = newScanner(defaultConfig(), []MountInfo{})
 	tree, err := s.Scan(context.Background(), []string{dir, other})
 	if err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -24,6 +25,13 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "workspace-helper" {
+		if err := WorkspaceHelper(context.Background(), os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "worker" || os.Args[1] == "scan-helper") {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
@@ -69,6 +77,9 @@ func newTestPlatform(t *testing.T) *testPlatform {
 	root := t.TempDir()
 	db, err := openDatabase(filepath.Join(root, "platform"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec("INSERT INTO service_identity VALUES(1,'worker','node-1')"); err != nil {
 		t.Fatal(err)
 	}
 	m, err := NewManager(db)
@@ -424,4 +435,47 @@ func TestWorkerCancellationStopsDockerDescendants(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("Docker descendant survived cancellation")
+}
+
+func TestManagerConcurrentAdmissionAndShutdown(t *testing.T) {
+	p := newTestPlatform(t)
+	p.m.mu.Lock()
+	p.m.command = func(string, string) *exec.Cmd { return exec.Command("sleep", "60") }
+	p.m.mu.Unlock()
+	const count = 8
+	results := make(chan error, count)
+	for range count {
+		go func() {
+			_, err := p.m.Start("test", "manual")
+			results <- err
+		}()
+	}
+	accepted := 0
+	for range count {
+		err := <-results
+		var api *httpapi.Error
+		if err == nil {
+			accepted++
+		} else if !errors.As(err, &api) || api.Status != 409 {
+			t.Fatal(err)
+		}
+	}
+	if accepted != 1 {
+		t.Fatalf("started %d workers", accepted)
+	}
+	p.m.Close()
+	jobs, err := p.db.jobs(platform.Now() + 1)
+	if err != nil || len(jobs) != 1 || jobs[0]["status"] != "cancelled" {
+		t.Fatal(jobs, err)
+	}
+	id := jobs[0]["id"].(string)
+	for _, state := range []string{"running", "failed"} {
+		if err := p.db.changeJob(jobChange{id: id, status: state}); !errors.Is(err, context.Canceled) {
+			t.Fatal("late event overwrote cancellation", state, err)
+		}
+	}
+	var api *httpapi.Error
+	if _, err := p.m.Start("test", "manual"); !errors.As(err, &api) || api.Status != 503 {
+		t.Fatal("manager accepted a request after shutdown", err)
+	}
 }

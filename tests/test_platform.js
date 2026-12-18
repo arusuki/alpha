@@ -14,7 +14,7 @@ class TestAbortController {
   constructor(){this.signal={aborted:false,listeners:[],addEventListener(type,fn){this.listeners.push(fn);},removeEventListener(type,fn){this.listeners=this.listeners.filter(f=>f!==fn);}};}
   abort(){this.signal.aborted=true;this.signal.listeners.slice().forEach(fn=>fn());}
 }
-const sandbox={console,EventSource:class {addEventListener(){} close(){}},document,window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},AbortController:TestAbortController,requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{})};
+const sandbox={console,document,window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},AbortController:TestAbortController,requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{})};
 vm.createContext(sandbox);
 for(const path of ['dist/usage.js','dist/snapshot.js','dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 assert.equal(vm.runInContext("apiURL('/api/gpu/overview?hours=6&step=60')",sandbox),

@@ -125,15 +125,7 @@ func (d *Store) latest() (*string, error) {
 }
 
 func (d *Store) owners() (map[string]string, error) {
-	items, err := platform.Rows(d.SQL, platform.ContainerOwnersSQL)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]string{}
-	for _, r := range items {
-		out[r["container_id"].(string)] = r["owner"].(string)
-	}
-	return out, nil
+	return platform.ContainerOwners(d.SQL)
 }
 
 func (d *Store) setOwner(cid, owner, actor string) error {
@@ -141,16 +133,7 @@ func (d *Store) setOwner(cid, owner, actor string) error {
 		return httpapi.NewError(400, "容器标识或所属用户无效")
 	}
 	return d.Transaction(func(tx *sql.Tx) error {
-		if err := platform.CheckContainerOwner(tx, cid, strings.TrimSpace(owner)); err != nil {
-			return err
-		}
-		var err error
-		if strings.TrimSpace(owner) != "" {
-			_, err = tx.Exec("INSERT INTO owners VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner", cid, strings.TrimSpace(owner))
-		} else {
-			_, err = tx.Exec("INSERT INTO owners(container_id,owner) VALUES(?,'') ON CONFLICT(container_id) DO UPDATE SET owner=''", cid)
-		}
-		if err != nil {
+		if err := platform.SetContainerOwner(tx, cid, strings.TrimSpace(owner)); err != nil {
 			if platform.IsConstraint(err) {
 				return httpapi.NewError(409, "归属修改失败：每用户每节点最多一个容器；已领养容器需先回收。"+err.Error())
 			}

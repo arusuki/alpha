@@ -11,11 +11,10 @@ import (
 
 // DirectoryInspection specifies physical paths, retained detail and file analysis.
 type DirectoryInspection struct {
-	StreamDirectory bool
-	Paths           []string
-	RetainPaths     []string
-	Seed            []InodeRecord
-	AnalyzeFiles    bool
+	Paths        []string
+	RetainPaths  []string
+	Seed         []InodeRecord
+	AnalyzeFiles bool
 }
 
 func InspectDirectories(ctx context.Context, c Config, inspection DirectoryInspection, progress func(object) error) (*physicalScan, error) {
@@ -31,7 +30,7 @@ func InspectDirectories(ctx context.Context, c Config, inspection DirectoryInspe
 	if len(inspection.Paths) == 0 {
 		return nil, fmt.Errorf("缺少检查目录")
 	}
-	result, err := collectRequest(ctx, helperRequest{Version: 1, StreamDirectory: inspection.StreamDirectory, Config: c, Paths: inspection.Paths, RetainPaths: inspection.RetainPaths, Seed: inspection.Seed, StrictPaths: true, Mounts: mountTable(), AnalyzeFiles: inspection.AnalyzeFiles}, progress)
+	result, err := collectRequest(ctx, helperRequest{Version: 1, Config: c, Paths: inspection.Paths, RetainPaths: inspection.RetainPaths, Seed: inspection.Seed, StrictPaths: true, Mounts: mountTable(), AnalyzeFiles: inspection.AnalyzeFiles}, progress)
 	if err != nil {
 		return nil, err
 	}

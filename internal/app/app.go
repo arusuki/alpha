@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -51,6 +52,8 @@ func Run(ctx context.Context, args []string) error {
 			return bastion.InitializeCLI(ctx, args[1:], os.Stdout)
 		case "bastion":
 			return bastion.CLI(ctx, args[1:], os.Stdout)
+		case "workspace-helper":
+			return storage.WorkspaceHelper(ctx, args[1:], os.Stdout)
 		case "scan-helper":
 			if internalHelp(args[1:], os.Stdout, "scan-helper", "", "从标准输入接收存储扫描请求，将结果写入标准输出。") {
 				return nil
@@ -195,14 +198,22 @@ func (cfg *serviceConfig) loadCredentials(workerFile, registryFile, passwordFile
 	return nil
 }
 
+func openServiceDatabase(directory, mode string) (*platform.Database, error) {
+	return platform.OpenDatabase(directory, func(tx *sql.Tx) error {
+		switch mode {
+		case "worker":
+			return Initialize(tx)
+		case "registry":
+			return registry.Initialize(tx)
+		case "control":
+			return cluster.Initialize(tx)
+		default:
+			return fmt.Errorf("unknown service mode %q", mode)
+		}
+	})
+}
+
 func (cfg serviceConfig) run(ctx context.Context) error {
-	initialize := cluster.Initialize
-	switch cfg.mode {
-	case "worker":
-		initialize = Initialize
-	case "registry":
-		initialize = registry.Initialize
-	}
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -210,7 +221,7 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 	if _, err = os.Stat(filepath.Join(filepath.Dir(executable), ".alpha-update-pending")); !os.IsNotExist(err) {
 		return fmt.Errorf("interrupted update: inspect .alpha-update-pending and restore consistent binaries/database before starting; existing data preserved")
 	}
-	db, err := platform.OpenDatabase(cfg.directory, initialize)
+	db, err := openServiceDatabase(cfg.directory, cfg.mode)
 	if err != nil {
 		return err
 	}

@@ -1,11 +1,17 @@
 package storage
 
 import (
+	"context"
+	"encoding/json"
+	"log"
+	"maps"
 	"path/filepath"
 	"sort"
 	"syscall"
+	"time"
 
 	"project-alpha/internal/fsutil"
+	"project-alpha/internal/httpapi"
 )
 
 type scanContainer struct {
@@ -167,20 +173,49 @@ func (s *Scanner) probeCapacity(path string) {
 	}
 }
 
+// The final publication includes progress since the last throttled write.
+type scanProgress struct {
+	output *json.Encoder
+	db     *Store
+	id     string
+	last   object
+	saved  time.Time
+}
+
+func (p *scanProgress) reporter(ctx context.Context) func(object) error {
+	return func(v object) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.output != nil {
+			return p.output.Encode(helperEvent{Progress: v})
+		}
+		p.last = v
+		if p.db == nil {
+			if time.Since(p.saved) >= 10*time.Second {
+				log.Printf("扫描进度：%v，条目 %v，已分配 %v B", v["path"], v["entries"], v["allocated"])
+				p.saved = time.Now()
+			}
+			return nil
+		}
+		if time.Since(p.saved) < time.Second {
+			return nil
+		}
+		_, err := p.db.SQL.ExecContext(ctx, "UPDATE jobs SET progress=? WHERE id=? AND status='running'", httpapi.JSONText(v), p.id)
+		p.saved = time.Now()
+		return err
+	}
+}
+
 // Phase-only updates (helper startup, saving) retain the latest byte counts.
 func mergeScanProgress(report func(object) error) func(object) error {
-	if report == nil {
-		return nil
-	}
 	last := object{}
 	return func(update object) error {
-		next := object{}
-		for key, value := range last {
-			next[key] = value
+		if report == nil {
+			return nil
 		}
-		for key, value := range update {
-			next[key] = value
-		}
+		next := maps.Clone(last)
+		maps.Copy(next, update)
 		last = next
 		return report(next)
 	}

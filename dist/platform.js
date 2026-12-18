@@ -39,6 +39,8 @@ const actionNames = {
   'container.permissions.start':'开始修复节点权限',
   'container.permissions.completed':'节点权限修复完成',
   'container.permissions.failed':'节点权限修复失败',
+  'storage.workspace.open':'启动节点运维容器',
+  'storage.workspace.close':'结束节点运维会话',
   'scan.expand':'补充扫描明细',
   'scan.start':'启动扫描',
   'scan.cancel':'取消扫描',
@@ -72,7 +74,7 @@ function pageModules() {
   };
 }
 function resetWorkspace() {
-  stopSnapshotStream();
+  window.StorageWorkspace?.hide();
   if(platform.resultLoad)platform.resultLoad.controller.abort();
   if(platform.changesLoad)platform.changesLoad.controller.abort();
   for(const module of Object.values(pageModules())) module?.reset?.();
@@ -146,13 +148,23 @@ async function syncState() {
   renderTask(state.interval_minutes);renderHistory();controls();window.DashboardUI?.render();
   // Loading large snapshots is an explicit storage action, never a login side effect.
   if(platform.page!=='overview')return;
-  const loadedJob=platform.history.find(j=>j.id===platform.loaded);
-  if(snapshot && platform.loaded && loadedJob && loadedJob.snapshot_revision > snapshot.revision && !platform.resultLoad && !platform.changesLoad && platform.skippedAutoLoad!==platform.loaded) {
+  if(document.hidden || platform.resultLoad || platform.changesLoad)return;
+  if(platform.followLatest && state.latest_id && platform.loaded!==state.latest_id && platform.skippedAutoLoad!==state.latest_id) return loadJob(state.latest_id);
+  if(!snapshot || !platform.loaded || platform.skippedAutoLoad===platform.loaded)return;
+  return refreshStoredDirectory(state);
+}
+async function refreshStoredDirectory(state) {
+  const id=platform.loaded, generation=platform.generation;
+  // Older records are outside the first page included with the worker state.
+  let job=state.jobs.find(j=>j.id===id);
+  if(!job && state.jobs.length===50)job=await api(`/api/jobs/${encodeURIComponent(id)}`);
+  if(generation!==platform.generation || id!==platform.loaded || !snapshot)return;
+  if(job && job.snapshot_revision > snapshot.revision) {
     const updated=await loadSnapshotChanges();
     if(updated) message('目录明细与空间用量已更新。');
     return updated;
   }
-  if(platform.followLatest && state.latest_id && platform.loaded!==state.latest_id && !platform.resultLoad && !platform.changesLoad && platform.skippedAutoLoad!==state.latest_id) return await loadJob(state.latest_id);
+  if(job && job.snapshot_revision===snapshot.revision)syncOpenDirectory();
 }
 function scanScheduleLabel(interval) {
   const s=platform.schedule;
@@ -172,48 +184,88 @@ function renderTask(interval) {
   $('taskMonitor').dataset.status=job.status;
   $('taskStatus').textContent=job.trigger==='incremental'?'扫描目录':triggerNames[job.trigger] || '扫描任务';
   $('taskPhase').textContent=running?(phaseNames[p.phase] || '准备扫描'):(statusNames[job.status] || job.status);
+  renderScanTarget(job,p,running,waiting);
+  renderContainerProgress(p,running || waiting);
+  const preparing = ['discovering','preparing'].includes(p.phase) || waiting || (!p.phase && running);
+  if (preparing) renderPreparation(job,p);
+  else renderScanBytes(job,p);
+  renderScanElapsed(job,p,preparing);
+}
+function renderScanTarget(job,p,running,waiting) {
   const current=Array.isArray(p.current_containers)?p.current_containers:[];
   const names=current.map(c=>c.name || c.id || '未命名容器');
   const targets={discovering:p.path || '正在发现 Docker 容器与挂载',preparing:p.path || '正在准备扫描环境',host:'正在扫描 host · 宿主机文件',container:names.length>1?`正在扫描共享存储 · ${names.slice(0,3).join('、')}${names.length>3?` 等 ${names.length} 个容器`:''}`:`正在扫描容器 · ${names[0] || '容器存储'}`,directory:'正在扫描目录',scanning:'正在遍历目录与统计空间',summarizing:'正在汇总空间用量与容器归属',saving:'扫描结束，正在保存结果',completed:'扫描完成'};
   $('taskTarget').textContent=running?(targets[p.phase] || '正在启动扫描进程'):waiting?'等待扫描进程启动':job.status==='cancelling'?'正在停止扫描':job.status==='completed'?'扫描完成':`扫描已停止 · ${statusNames[job.status] || job.status}`;
   $('taskTarget').title=names.join('、');
+}
+function renderContainerProgress(p,busy) {
   const total=Number.isInteger(p.containers_total)&&p.containers_total>=0?p.containers_total:null;
-  if(total===null)$('taskContainers').textContent=running || waiting?'容器数量待发现':'本次任务未提供容器进度';
+  if(total===null)$('taskContainers').textContent=busy?'容器数量待发现':'本次任务未提供容器进度';
   else if(total===0)$('taskContainers').textContent='本次无容器扫描任务';
   else if(p.phase==='discovering')$('taskContainers').textContent=`已发现 ${p.containers_discovered || 0} / ${total} 个 · ${total} 个容器待扫描`;
   else {
     const done=Math.max(0,Math.min(total,Number(p.containers_done)||0));
     $('taskContainers').textContent=`容器已处理 ${done} / ${total} · 剩余 ${total-done} 个`;
   }
-  const directoryRecord=job.trigger==='incremental' && snapshot && job.config && job.config.base_job_id===snapshot.job_id;
+}
+function renderScanBytes(job,p) {
+  const directoryRecord=job.trigger==='incremental' && snapshot && job.config?.base_job_id===snapshot.job_id;
   const recordDisks=directoryRecord?diskFilesystems(snapshot.filesystems):[];
   const recordCapacity=directoryRecord?recordDisks.reduce((sum,d)=>sum+d.total,0):null;
   const capacityDisks=directoryRecord?recordDisks:diskFilesystems(p.capacity_filesystems || []);
   const scanned=directoryRecord?snapshot.tree.allocated:Number.isFinite(p.allocated)?Math.max(0,p.allocated):Math.max(0,job.allocated || 0);
   const capacity=recordCapacity || (Number.isFinite(p.capacity_total)&&p.capacity_total>0&&p.capacity_known!==false?p.capacity_total:null);
-  const preparing=p.phase==='discovering' || p.phase==='preparing' || waiting || !p.phase && running;
-  const preparationTotal=Number.isFinite(p.preparation_total)&&p.preparation_total>0?p.preparation_total:null;
-  const preparationDone=Math.max(0,Number(p.preparation_done)||0);
-  const percent=preparing?(preparationTotal===null?null:Math.min(preparationTotal,preparationDone)/preparationTotal*100):capacity===null?null:scanned/capacity*100;
-  const ratio=percent===null?'':percent>0&&percent<0.1?'< 0.1%':`${percent.toLocaleString('zh-CN',{maximumFractionDigits:1})}%`;
-  $('taskCountLabel').textContent=preparing?'准备已完成':'累计已扫描';
-  $('taskScanned').textContent=preparing?`${preparationDone.toLocaleString('zh-CN')} 项`:fmt(scanned);
-  $('taskCapacity').textContent=preparing?(preparationTotal===null?' / 正在获取总数':` / 共 ${preparationTotal.toLocaleString('zh-CN')} 项`):capacity===null?' / 文件系统总容量待获取':` / 总容量合计 ${fmt(capacity)}`;
-  $('taskPercent').textContent=preparing?(percent===null?'准备中':`本阶段 ${ratio}`):capacity===null?'容量未知':`占总容量 ${ratio}`;
+
+  const value=capacity===null ? null : scanned/capacity*100;
+  const ratio=scanRatio(value);
+  $('taskCountLabel').textContent='累计已扫描';
+  $('taskScanned').textContent=fmt(scanned);
+  $('taskCapacity').textContent=capacity===null?' / 文件系统总容量待获取':` / 总容量合计 ${fmt(capacity)}`;
+  $('taskPercent').textContent=capacity===null?'容量未知':`占总容量 ${ratio}`;
+  $('taskCapacityNote').textContent=capacity!==null ? filesystemCapacityNote(capacityDisks) :
+    job.status==='running' ? '正在获取扫描范围内的文件系统容量' : '本次任务未提供整盘容量';
+  const detail=capacity===null?'，文件系统总容量未知':`，文件系统总容量 ${fmt(capacity)}，占 ${ratio}`;
+  const used=directoryRecord ? recordDisks.reduce((sum,d)=>sum+d.used,0) : Number(p.capacity_used)||0;
+  renderScanMeter(job,'bytes',value,percent(used,capacity),'已扫描空间占文件系统总容量',`已扫描 ${fmt(scanned)}${detail}`);
+}
+function scanRatio(value) {
+  if (value===null) return '';
+  return value>0 && value<0.1 ? '< 0.1%' : `${value.toLocaleString('zh-CN',{maximumFractionDigits:1})}%`;
+}
+function renderPreparation(job,p) {
+  const total=Number.isFinite(p.preparation_total)&&p.preparation_total>0?p.preparation_total:null;
+  const done=Math.max(0,Number(p.preparation_done)||0);
+  const value=total===null ? null : Math.min(total,done)/total*100;
+  const ratio=scanRatio(value);
+  $('taskCountLabel').textContent='准备已完成';
+  $('taskScanned').textContent=`${done.toLocaleString('zh-CN')} 项`;
+  $('taskCapacity').textContent=total===null?' / 正在获取总数':` / 共 ${total.toLocaleString('zh-CN')} 项`;
+  $('taskPercent').textContent=total===null?'准备中':`本阶段 ${ratio}`;
+  $('taskCapacityNote').textContent='按已完成的准备事项计数，不代表耗时比例';
+  const detail=total===null?'，总数待获取':`，共 ${total} 项，本阶段 ${ratio}`;
+  renderScanMeter(job,p.phase || 'queued',value,0,'当前准备阶段完成进度',`准备已完成 ${done} 项${detail}`);
+}
+function renderScanMeter(job,stage,value,used,label,description) {
   const meter=$('taskMeter'), fill=$('taskFill');
-  meter.classList.toggle('indeterminate',percent===null && (running || waiting));
-  // Keep the fill element mounted across polls so CSS can interpolate updates.
-  // Preparation and byte coverage use different units; reset at that boundary.
-  const meterStage=preparing?(p.phase || 'queued'):'bytes';
-  if(meter.dataset.job!==job.id || meter.dataset.stage!==meterStage){fill.style.transition='none';fill.style.width='0%';void fill.offsetWidth;fill.style.transition='';meter.dataset.job=job.id;meter.dataset.stage=meterStage;}
-  fill.style.width=`${percent===null?0:Math.min(100,percent)}%`;
-  $('taskUsedFill').style.width=`${preparing || capacity===null?0:Math.min(100,Math.max(0,Number(p.capacity_used)||0)/capacity*100)}%`;
-  if(percent===null)meter.removeAttribute('aria-valuenow');
-  else meter.setAttribute('aria-valuenow',String(Math.min(100,percent)));
-  meter.setAttribute('aria-label',preparing?'当前准备阶段完成进度':'已扫描空间占文件系统总容量');
-  meter.setAttribute('aria-valuetext',preparing?`准备已完成 ${preparationDone} 项${preparationTotal===null?'，总数待获取':`，共 ${preparationTotal} 项，本阶段 ${ratio}`}，${$('taskPhase').textContent}`:`已扫描 ${fmt(scanned)}${capacity===null?'，文件系统总容量未知':`，文件系统总容量 ${fmt(capacity)}，占 ${ratio}`}，${$('taskPhase').textContent}`);
-  $('taskCapacityNote').textContent=preparing?'按已完成的准备事项计数，不代表耗时比例':capacity===null?'正在获取扫描范围内的文件系统容量':filesystemCapacityNote(capacityDisks);
-  if(!preparing && capacity===null && !running && !waiting)$('taskCapacityNote').textContent='本次任务未提供整盘容量';
+  meter.classList.toggle('indeterminate',value===null && ['running','queued'].includes(job.status));
+  // Reset only when the units or job change, so polling keeps the transition.
+  if(meter.dataset.job!==job.id || meter.dataset.stage!==stage) {
+    fill.style.transition='none';
+    fill.style.width='0%';
+    void fill.offsetWidth;
+    fill.style.transition='';
+    meter.dataset.job=job.id;
+    meter.dataset.stage=stage;
+  }
+  const width=Math.min(100,value ?? 0);
+  fill.style.width=`${width}%`;
+  $('taskUsedFill').style.width=`${used}%`;
+  if(value===null)meter.removeAttribute('aria-valuenow');
+  else meter.setAttribute('aria-valuenow',String(width));
+  meter.setAttribute('aria-label',label);
+  meter.setAttribute('aria-valuetext',`${description}，${$('taskPhase').textContent}`);
+}
+function renderScanElapsed(job,p,preparing) {
   const elapsed=Math.max(0,Math.round((job.finished_at || Date.now()/1000)-(job.started_at || job.created_at)));
   const duration=elapsed<60?`${elapsed} 秒`:`${Math.floor(elapsed/60)} 分 ${elapsed%60} 秒`;
   $('taskProgress').textContent=preparing?`尚未开始文件遍历 · 已用 ${duration}`:`${(p.entries||0).toLocaleString('zh-CN')} 项已遍历 · ${duration}${p.errors?` · ${p.errors} 处读取异常`:''}`;
@@ -246,33 +298,6 @@ function renderScanSummary(interval) {
   $('taskProgress').textContent=`已统计 ${(snapshot.tree.files || 0).toLocaleString('zh-CN')} 个文件`;
   $('taskPath').textContent=`记录更新于 ${new Date(snapshot.updated_at || snapshot.finished_at).toLocaleString('zh-CN')}`;$('taskPath').title=$('taskPath').textContent;
 }
-function stopSnapshotStream() {
-  if(platform.stream)platform.stream.source.close();
-  platform.stream=null;
-}
-function startSnapshotStream() {
-  if(!snapshot || !platform.user || platform.resultLoad || platform.changesLoad)return;
-  const id=snapshot.job_id;
-  if(platform.stream && platform.stream.id===id)return;
-  stopSnapshotStream();
-  const stream={id,generation:platform.generation,source:new EventSource(apiURL(`/api/jobs/${encodeURIComponent(id)}/events?view=1&revision=${snapshot.revision}`))};
-  platform.stream=stream;
-  stream.source.addEventListener('changes',event=>{
-    if(platform.stream!==stream || platform.generation!==stream.generation || !snapshot || snapshot.job_id!==id || platform.resultLoad || platform.changesLoad)return;
-    try {
-      const changes=JSON.parse(event.data);
-      if(changes.revision<=snapshot.revision)return;
-      stopSnapshotStream();
-      loadSnapshotChanges();
-    } catch(error) {
-      stopSnapshotStream();
-      platform.changesError={id,message:error.message};
-      message('目录明细读取失败：'+error.message);controls();
-    }
-  });
-  // Network interruptions reconnect automatically. State polling also repairs
-  // a missed notification by reloading the current display view.
-}
 function renderResultLoading(p) {
   const stages=SnapshotLoader.stages, index=stages.findIndex(([key])=>key===p.stage);
   const measured=Number.isFinite(p.total)&&p.total>0;
@@ -301,7 +326,6 @@ function cancelResultLoading() {
   message('已取消读取扫描结果。当前查看的结果已保留。');
 }
 function loadJob(id, historical=false, preserveExplorer=false) {
-  stopSnapshotStream();
   if(platform.changesLoad)platform.changesLoad.controller.abort();
   if(platform.resultLoad && platform.resultLoad.id===id)return platform.resultLoad.promise;
   if(platform.resultLoad)platform.resultLoad.controller.abort();
@@ -325,7 +349,7 @@ function loadJob(id, historical=false, preserveExplorer=false) {
       platform.loaded=id;platform.followLatest=!historical;platform.skippedAutoLoad=null;
       platform.changesError=null;
       $('resultContent').hidden=false;$('firstScan').hidden=true;
-      renderHistory();controls();message('');startSnapshotStream();
+      renderHistory();controls();message('');
       return true;
     } catch(error) {
       if(error.name==='AbortError' || !current())return false;
@@ -337,7 +361,7 @@ function loadJob(id, historical=false, preserveExplorer=false) {
       if(platform.resultLoad===pending){
         platform.resultLoad=null;
         if($('resultLoadingDialog').open)$('resultLoadingDialog').close();
-        if(platform.user){controls();startSnapshotStream();}
+        if(platform.user){controls();}
       }
     }
   })();
@@ -360,7 +384,7 @@ function loadSnapshotChanges() {
       if(!current() || viewURL(id)!==requestedURL)return false;
       load(prepared.data,platform.followLatest?'最新扫描结果':'历史扫描结果',prepared.usage,true);
       platform.skippedAutoLoad=null;
-      renderHistory();controls();startSnapshotStream();
+      renderHistory();controls();
       return true;
     } catch(error) {
       if(error.name==='AbortError' || !current())return false;
@@ -369,7 +393,7 @@ function loadSnapshotChanges() {
       message('目录明细读取失败：'+error.message);
       return false;
     } finally {
-      if(platform.changesLoad===pending){platform.changesLoad=null;if(platform.user){controls();startSnapshotStream();}}
+      if(platform.changesLoad===pending){platform.changesLoad=null;if(platform.user){controls();}}
     }
   })();
   if(platform.user)controls();
@@ -403,6 +427,7 @@ function showPage(page,navigate=true) {
   if(!platform.nodeID&&!central)return;
   const changed=platform.page!==page;
   platform.page=page;
+  if(page!=='overview' && explorer)explorer.sync=null;
   $('console').dataset.page=page;
   const storage=['overview','history','scan-settings'].includes(page);
   $('pageEyebrow').textContent=headings[page][0];$('pageTitle').textContent=headings[page][1];
@@ -451,7 +476,6 @@ function openDeleteJob(id) {
   $('deleteJobDialog').showModal();
 }
 function clearLoadedRecord(){
-  stopSnapshotStream();
   if(platform.changesLoad)platform.changesLoad.controller.abort();
   platform.loadSequence++;platform.resultLoad=null;platform.changesLoad=null;
   if($('resultLoadingDialog').open)$('resultLoadingDialog').close();
@@ -595,7 +619,6 @@ $('closeOwner').addEventListener('click',()=>$('ownerDialog').close());
 $('ownerForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
   const result=await api('/api/owners',{method:'PUT',body:JSON.stringify({container_id:ownerId,owner:$('ownerInput').value})});
   if(platform.changesLoad){platform.changesLoad.controller.abort();await platform.changesLoad.promise;}
-  stopSnapshotStream();
   if(directoryViewLoad){directoryViewLoad.controller.abort();directoryViewLoad=null;}
   $('ownerDialog').close();
   const refreshed=await loadSnapshotChanges();
@@ -609,11 +632,13 @@ async function expandLeaf(path) {
     const job=await api(`/api/jobs/${encodeURIComponent(id)}/expand`,{method:'POST',body:JSON.stringify({path,revision,depth:platform.expandDepth})});
     if(generation!==platform.generation)return;
     platform.active=job;platform.jobs=[job,...platform.jobs.filter(j=>j.id!==job.id)];
-    message('正在扫描此目录，已读到的明细会实时更新。');
-    startSnapshotStream();
+    message('正在后台扫描此目录，完成后更新用量。');
     await syncState();
   } catch(error) {
-    if(generation===platform.generation){platform.expandError={job:id,path,message:error.message};message(error.message);}
+    if(generation===platform.generation){
+      if(explorer?.sync?.path===path)explorer.sync=null;
+      platform.expandError={job:id,path,message:error.message};message(error.message);
+    }
   } finally {
     if(generation===platform.generation){platform.expandStarting=null;if(platform.user)controls();}
   }

@@ -75,6 +75,9 @@ func TestRootlessDiskDiscoveryAccountingAndOwnership(t *testing.T) {
 		case "ps":
 			return id + "\t" + daemon, nil
 		case "container":
+			if len(args) != 3 || args[1] != "inspect" || args[2] != id {
+				t.Fatalf("normal mode requested extra Docker work: %v", args)
+			}
 			return httpapi.JSONText([]object{{"Id": id, "Name": "/" + daemon, "State": object{"Status": "exited"}, "Config": object{"Labels": object{"project-alpha.owner": "forged-member"}}, "GraphDriver": object{"Data": object{"UpperDir": root + "/upper"}}, "SizeRw": 999999999, "Mounts": []object{{"Type": "bind", "Source": shared, "Destination": "/shared"}}}}), nil
 		case "volume":
 			return "", nil

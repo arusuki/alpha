@@ -15,9 +15,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-func waitChangesWorker(t *testing.T, p *testPlatform, id string) {
+func waitChangesWorker(t *testing.T, p *testPlatform, id string) object {
 	t.Helper()
-	if result := waitJob(t, p.db, id); result["status"] != "completed" {
+	result := waitJob(t, p.db, id)
+	if result["status"] != "completed" {
 		t.Fatal(result)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -30,11 +31,12 @@ func waitChangesWorker(t *testing.T, p *testPlatform, id string) {
 			t.Fatal(err)
 		}
 		if idle {
-			return
+			return result
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("worker did not exit")
+	return nil
 }
 
 // Applying only the wire response to a previously loaded snapshot must produce
@@ -203,4 +205,8 @@ func TestSnapshotChangesPublicMetadataAndRevisionValidation(t *testing.T) {
 	}
 	p.Expect(404, "GET", "/api/jobs/"+platform.RandomHex(16)+"/changes?revision=0", nil, nil)
 	p.Expect(200, "GET", endpoint+"?revision=1", nil, nil)
+	if _, err := p.db.SQL.Exec("UPDATE snapshot_nodes SET value='null' WHERE job_id=? AND path=?", id, target); err != nil {
+		t.Fatal(err)
+	}
+	p.Expect(503, "GET", endpoint+"?revision=0", nil, nil)
 }

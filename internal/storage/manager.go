@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +30,7 @@ type Manager struct {
 	stop      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
-	closed    bool
+	requests  chan *scanRequest
 	command   func(string, string) *exec.Cmd
 }
 
@@ -40,7 +39,7 @@ func NewManager(db *Store) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{db: db, lockfile: lock, stop: make(chan struct{}), stopped: make(chan struct{})}
+	m := &Manager{db: db, lockfile: lock, requests: make(chan *scanRequest), stop: make(chan struct{}), stopped: make(chan struct{})}
 	leases, _ := filepath.Glob(filepath.Join(db.Directory, "results", "*", "scan-helper.json"))
 	for _, lease := range leases {
 		if err := cleanupHelperLease(lease); err != nil {
@@ -55,7 +54,7 @@ func NewManager(db *Store) (*Manager, error) {
 	m.command = func(directory, id string) *exec.Cmd {
 		return exec.Command(executable, "worker", directory, id, strconv.Itoa(os.Getpid()))
 	}
-	if _, err = db.SQL.Exec("UPDATE jobs SET status='interrupted',finished_at=?,error='服务重启，之前的扫描未完成' WHERE status IN ('queued','running','cancelling')", platform.Now()); err != nil {
+	if err = db.changeJob(jobChange{status: "interrupted"}); err != nil {
 		lock.Close()
 		return nil, err
 	}
@@ -63,18 +62,58 @@ func NewManager(db *Store) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) Start(actor, trigger string) (object, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.startLocked(actor, trigger)
+// The manager loop owns worker lifecycle changes. HTTP callers wait for
+// admission or cancellation, never for the scan itself.
+type scanRequest struct {
+	action, actor, trigger, id, path string
+	revision                         int64
+	depth                            int
+	done                             chan struct{}
+	result                           object
+	err                              error
 }
 
-func (m *Manager) startLocked(actor, trigger string) (object, error) {
-	config, err := m.db.config()
-	if err != nil {
+func (m *Manager) submit(req scanRequest) (object, error) {
+	req.done = make(chan struct{})
+	select {
+	case <-m.stop:
+		return nil, httpapi.NewError(503, "服务正在关闭")
+	case m.requests <- &req:
+		<-req.done
+		return req.result, req.err
+	}
+}
+
+func (m *Manager) Start(actor, trigger string) (object, error) {
+	return m.submit(scanRequest{action: "start", actor: actor, trigger: trigger})
+}
+
+func (m *Manager) Cancel(id, actor string) (object, error) {
+	return m.submit(scanRequest{action: "cancel", actor: actor, id: id})
+}
+
+func (m *Manager) handle(req *scanRequest) (object, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.reapLocked(); err != nil {
 		return nil, err
 	}
-	return m.startPlanLocked(actor, trigger, scanPlan{Config: config.Value})
+	switch req.action {
+	case "start":
+		settings, err := m.db.config()
+		if err != nil {
+			return nil, err
+		}
+		return m.startPlanLocked(req.actor, req.trigger, scanPlan{Config: settings.Value})
+	case "expand":
+		return m.expandLocked(req)
+	case "cancel":
+		return m.cancelLocked(req.id, req.actor)
+	case "delete":
+		return m.deleteLocked(req.id, req.actor)
+	default:
+		return nil, fmt.Errorf("未知扫描操作 %q", req.action)
+	}
 }
 
 type scanPlan struct {
@@ -84,56 +123,11 @@ type scanPlan struct {
 	IncrementalPath string `json:"incremental_path,omitempty"`
 }
 
-func (m *Manager) startPlan(actor, trigger string, plan scanPlan) (object, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.startPlanLocked(actor, trigger, plan)
-}
-
 func (m *Manager) startPlanLocked(actor, trigger string, plan scanPlan) (object, error) {
-	if m.closed {
-		return nil, httpapi.NewError(503, "服务正在关闭")
-	}
-	if err := m.reapLocked(); err != nil {
-		return nil, err
-	}
 	if m.process != nil {
 		return nil, httpapi.NewError(409, "已有扫描正在执行，请等待完成或取消当前任务")
 	}
-	// Apply the saved scan mode when queuing, while retaining the plan's scan scope.
-	settings, err := m.db.config()
-	if err != nil {
-		return nil, err
-	}
-	plan.ScanMode = settings.Value.ScanMode
-	id := platform.RandomHex(16)
-	err = m.db.Transaction(func(tx *sql.Tx) error {
-		if plan.BaseJobID != "" {
-			var worker string
-			err := tx.QueryRow("SELECT id FROM jobs WHERE trigger='incremental' AND json_extract(config,'$.base_job_id')=? ORDER BY created_at DESC LIMIT 1", plan.BaseJobID).Scan(&worker)
-			if err != nil && err != sql.ErrNoRows {
-				return err
-			}
-			if err == nil {
-				id = worker
-				_, err = tx.Exec("UPDATE jobs SET status='queued',created_by=?,created_at=?,started_at=NULL,finished_at=NULL,error=NULL,progress='{}',allocated=NULL,files=NULL,warnings=NULL,config=? WHERE id=?", actor, platform.Now(), httpapi.JSONText(plan), id)
-				return err
-			}
-		}
-		_, err := tx.Exec("INSERT INTO jobs(id,status,trigger,created_by,created_at,config) VALUES(?,?,?,?,?,?)", id, "queued", trigger, actor, platform.Now(), httpapi.JSONText(plan))
-		if err != nil {
-			if platform.IsConstraint(err) {
-				return httpapi.NewError(409, "已有扫描正在执行，请等待完成或取消当前任务")
-			}
-			return err
-		}
-		if trigger == "scheduled" {
-			if _, err = tx.Exec("UPDATE settings SET schedule_last_run=? WHERE id=1", platform.Now()); err != nil {
-				return err
-			}
-		}
-		return platform.Audit(tx, actor, "scan.start", id+" / "+trigger)
-	})
+	id, err := m.db.queueJob(actor, trigger, plan)
 	if err != nil {
 		return nil, err
 	}
@@ -143,8 +137,7 @@ func (m *Manager) startPlanLocked(actor, trigger string, plan scanPlan) (object,
 			m.logfile.Close()
 			m.logfile = nil
 		}
-		_, updateErr := m.db.SQL.Exec("UPDATE jobs SET status='failed',finished_at=?,error=? WHERE id=?", platform.Now(), cause.Error(), id)
-		if updateErr != nil {
+		if updateErr := m.db.changeJob(jobChange{id: id, status: "failed", failure: cause.Error()}); updateErr != nil {
 			return nil, updateErr
 		}
 		return nil, httpapi.NewError(500, "无法启动扫描进程")
@@ -197,23 +190,17 @@ func (m *Manager) finishLocked(waitErr error) error {
 	if err := cleanupHelperLease(filepath.Join(m.db.Directory, "results", m.jobID, "scan-helper.json")); err != nil {
 		log.Printf("cleanup scan helper: %v", err)
 	}
-	job, err := m.db.job(m.jobID)
+	var status string
+	err := m.db.SQL.QueryRow("SELECT status FROM jobs WHERE id=?", m.jobID).Scan(&status)
+	switch status {
+	case "cancelling":
+		err = m.db.changeJob(jobChange{id: m.jobID, status: "cancelled"})
+	case "queued", "running":
+		err = m.db.changeJob(jobChange{id: m.jobID, status: "failed", failure: fmt.Sprintf("扫描进程异常退出（%v）", waitErr)})
+	}
 	if err != nil {
 		m.done <- waitErr
 		return err
-	}
-	status := job["status"].(string)
-	if activeStatus(status) {
-		status = "failed"
-		message := fmt.Sprintf("扫描进程异常退出（%v）", waitErr)
-		if job["status"] == "cancelling" {
-			status = "cancelled"
-			message = "任务已取消"
-		}
-		if _, err = m.db.SQL.Exec("UPDATE jobs SET status=?,finished_at=?,error=? WHERE id=?", status, platform.Now(), message, m.jobID); err != nil {
-			m.done <- waitErr
-			return err
-		}
 	}
 	if m.logfile != nil {
 		m.logfile.Close()
@@ -235,33 +222,11 @@ func (m *Manager) finishLocked(waitErr error) error {
 	return nil
 }
 func activeStatus(s string) bool { return s == "queued" || s == "running" || s == "cancelling" }
-func (m *Manager) Cancel(id, actor string) (object, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cancelLocked(id, actor)
-}
-
 func (m *Manager) cancelLocked(id, actor string) (object, error) {
-	if err := m.reapLocked(); err != nil {
-		return nil, err
-	}
 	if m.process == nil || m.jobID != id {
 		return nil, httpapi.NewError(409, "任务已结束，无法取消")
 	}
-	err := m.db.Transaction(func(tx *sql.Tx) error {
-		r, err := tx.Exec("UPDATE jobs SET status='cancelling' WHERE id=? AND status IN ('queued','running')", id)
-		if err != nil {
-			return err
-		}
-		n, err := r.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return httpapi.NewError(409, "任务已结束或正在取消")
-		}
-		return platform.Audit(tx, actor, "scan.cancel", id)
-	})
+	err := m.db.changeJob(jobChange{id: id, actor: actor, status: "cancelling"})
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +254,7 @@ func (m *Manager) tick() error {
 	if err := m.reapLocked(); err != nil {
 		return err
 	}
-	if m.closed || m.process != nil {
+	if m.process != nil {
 		return nil
 	}
 	s, err := m.db.config()
@@ -304,7 +269,7 @@ func (m *Manager) tick() error {
 		return err
 	}
 	if due {
-		_, err = m.startLocked("scheduler", "scheduled")
+		_, err = m.startPlanLocked("scheduler", "scheduled", scanPlan{Config: s.Value})
 		return err
 	}
 	return nil
@@ -318,6 +283,9 @@ func (m *Manager) loop() {
 		select {
 		case <-m.stop:
 			return
+		case req := <-m.requests:
+			req.result, req.err = m.handle(req)
+			close(req.done)
 		case <-ticker.C:
 			if err := m.tick(); err != nil {
 				log.Printf("Scan manager: %v", err)
@@ -332,7 +300,6 @@ func (m *Manager) Close() {
 		<-m.stopped
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		m.closed = true
 		if m.process != nil {
 			if _, err := m.cancelLocked(m.jobID, "service-shutdown"); err != nil {
 				log.Printf("stop scan: %v", err)
@@ -370,12 +337,11 @@ func RunWorker(ctx context.Context, directory, id string, parent int) error {
 			}
 		}
 	}()
-	base, err := platform.OpenDatabase(directory, Initialize)
+	db, err := openWorkerStore(directory)
 	if err != nil {
 		return err
 	}
-	defer base.SQL.Close()
-	db := NewStore(base)
+	defer db.SQL.Close()
 	var raw string
 	if err = db.SQL.QueryRow("SELECT config FROM jobs WHERE id=?", id).Scan(&raw); err != nil {
 		return err
@@ -384,76 +350,82 @@ func RunWorker(ctx context.Context, directory, id string, parent int) error {
 	if err = json.Unmarshal([]byte(raw), &plan); err != nil {
 		return err
 	}
-	c := plan.Config
-	c.Exclude = append(c.Exclude, db.Directory)
-	r, err := db.SQL.Exec("UPDATE jobs SET status='running',started_at=? WHERE id=? AND status='queued'", platform.Now(), id)
-	if err != nil {
+	if err = db.changeJob(jobChange{id: id, status: "running"}); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
 		return err
 	}
-	n, err := r.RowsAffected()
-	if err != nil || n == 0 {
-		return err
-	}
-	lastProgress := object{}
-	progress := func(v object) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		_, err := db.SQL.Exec("UPDATE jobs SET progress=? WHERE id=? AND status='running'", httpapi.JSONText(v), id)
-		lastProgress = v
-		return err
-	}
-	var result *Snapshot
-	publisher := &directoryPublisher{db: db, id: id, plan: plan}
-	if plan.BaseJobID != "" {
-		var base *Snapshot
-		base, err = db.readSnapshot(plan.BaseJobID)
-		if err == nil && base.Revision != plan.BaseRevision {
-			err = fmt.Errorf("扫描记录已更新，增量任务未执行")
-		}
-		if err == nil {
-			publisher, err = db.newDirectoryPublisher(id, plan, base)
-		}
-		if err == nil {
-			result, err = expandDirectory(ctx, base, c, plan.IncrementalPath, progress, func(next *Snapshot) error {
-				return publisher.publish(ctx, next, lastProgress, false)
-			})
-		}
-	} else {
-		var socket string
-		socket, err = platform.RootlessControlSocket(db.SQL)
-		if err == nil {
-			result, err = buildSnapshot(context.WithValue(ctx, rootlessSocketKey{}, socket), c, progress)
-		}
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err == nil && plan.BaseJobID == "" {
-		err = atomicWrite(filepath.Join(db.Directory, "results", id, "snapshot.json"), result)
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	if err == nil {
-		lastProgress["phase"], lastProgress["path"] = "completed", "扫描完成"
-		if plan.BaseJobID == "" {
-			lastProgress["entries"], lastProgress["allocated"], lastProgress["errors"] = result.Scan["visited_entries"], result.Tree.Allocated, result.Tree.Errors
-		} else {
-			lastProgress["record_allocated"] = result.Tree.Allocated
-		}
-		lastProgress["current_containers"] = []scanContainer{}
-		err = publisher.publish(ctx, result, lastProgress, true)
-	}
+	worker := scanWorker{db: db, id: id, plan: plan}
+	err = worker.scan(ctx)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		message := err.Error()
 		if len(message) > 4000 {
 			message = message[:4000]
 		}
 		log.Printf("扫描失败 [%s] %s", id, message)
-		if _, updateErr := db.SQL.Exec("UPDATE jobs SET status='failed',finished_at=?,error=? WHERE id=? AND status='running'", platform.Now(), message, id); updateErr != nil {
+		if updateErr := db.changeJob(jobChange{id: id, status: "failed", failure: message}); updateErr != nil && !errors.Is(updateErr, context.Canceled) {
 			return fmt.Errorf("%v; record failure: %w", err, updateErr)
 		}
 	}
 	return err
+}
+
+func openWorkerStore(directory string) (*Store, error) {
+	base, err := platform.OpenExistingDatabase(directory, false)
+	if err != nil {
+		return nil, err
+	}
+	version, role, err := base.DatabaseIdentity()
+	if err == nil && (version != platform.DatabaseVersion || role != "worker") {
+		err = fmt.Errorf("扫描进程需要当前版本的 worker 数据库，已有数据未修改")
+	}
+	if err != nil {
+		base.SQL.Close()
+		return nil, err
+	}
+	return NewStore(base), nil
+}
+
+func (w scanWorker) scan(ctx context.Context) error {
+	c := w.plan.Config
+	c.Exclude = append(c.Exclude, w.db.Directory)
+	events := scanProgress{db: w.db, id: w.id, last: object{}}
+	progress := events.reporter(ctx)
+	var previous, result *Snapshot
+	var err error
+	if w.plan.BaseJobID != "" {
+		previous, err = w.db.readSnapshot(w.plan.BaseJobID)
+		if err != nil {
+			return err
+		}
+		if previous.Revision != w.plan.BaseRevision {
+			return fmt.Errorf("扫描记录已更新，增量任务未执行")
+		}
+		result, err = expandDirectory(ctx, previous, c, w.plan.IncrementalPath, progress)
+	} else {
+		socket, socketErr := platform.RootlessControlSocket(w.db.SQL)
+		if socketErr != nil {
+			return socketErr
+		}
+		result, err = buildSnapshot(context.WithValue(ctx, rootlessSocketKey{}, socket), c, progress)
+	}
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	last := events.last
+	last["phase"], last["path"] = "completed", "扫描完成"
+	last["current_containers"] = []scanContainer{}
+	if previous == nil {
+		if err := atomicWrite(filepath.Join(w.db.Directory, "results", w.id, "snapshot.json"), result); err != nil {
+			return err
+		}
+		last["entries"], last["allocated"], last["errors"] = result.Scan["visited_entries"], result.Tree.Allocated, result.Tree.Errors
+	} else {
+		last["record_allocated"] = result.Tree.Allocated
+	}
+	return w.publish(ctx, previous, result, last)
 }

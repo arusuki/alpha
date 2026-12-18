@@ -1,8 +1,6 @@
 package storage
 
-import (
-	"maps"
-)
+import "maps"
 
 func copyNode(n *Node) *Node {
 	copy := *n
@@ -26,18 +24,19 @@ func validDeviceTotal(n *Node) bool {
 }
 
 // Copy the selected branch's ancestors and propagate its measured difference.
-func applyDirectoryReplacement(n *Node, path string, replacement *Node) *Node {
-	if n.Path == path {
+func applyDirectoryReplacement(n, replacement *Node, ancestors map[string]*Node) *Node {
+	if n.Path == replacement.Path {
 		return replacement
 	}
 	for i, child := range n.Children {
-		if !within(path, child.Path) {
+		if !within(replacement.Path, child.Path) {
 			continue
 		}
 		copy := copyNode(n)
-		after := applyDirectoryReplacement(child, path, replacement)
+		after := applyDirectoryReplacement(child, replacement, ancestors)
 		copy.Children[i] = after
 		adjustDirectoryTotals(copy, child, after)
+		ancestors[n.Path] = copy
 		return copy
 	}
 	return n

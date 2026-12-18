@@ -24,7 +24,7 @@ func dockerEngines(metadata object) []object {
 }
 
 func discoverStorage(ctx context.Context, c Config, command dockerCommand, progress func(object) error) (object, []Container, []Resource, []Warning, error) {
-	metadata, containers, resources, warnings, err := discoverWithProgress(ctx, c.OwnerLabel, c.DockerTimeout, command, progress)
+	metadata, containers, resources, warnings, err := discoverEngine(ctx, c, command, progress, "")
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -38,7 +38,7 @@ func discoverStorage(ctx context.Context, c Config, command dockerCommand, progr
 		return nil, nil, nil, nil, fmt.Errorf("读取 rootless Docker 管理套接字: %w", err)
 	}
 	endpoint := "unix://" + socket
-	rootless, children, childResources, childWarnings, err := discoverEngine(ctx, c.OwnerLabel, c.DockerTimeout, command, progress, endpoint)
+	rootless, children, childResources, childWarnings, err := discoverEngine(ctx, c, command, progress, endpoint)
 	if err != nil {
 		return nil, nil, nil, nil, fmt.Errorf("发现 rootless Docker 磁盘资源: %w", err)
 	}

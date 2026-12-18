@@ -28,19 +28,22 @@ def main():
     contracts = json.loads((HERE/'state_contracts.json').read_text())
     if not all(re.fullmatch(r'\w+\.\w+', field) for field in contracts):
         raise ValueError('状态字段名无效')
-    anchor = 'return &Database{db, directory}, nil'
-    source = DB.read_text()
-    if source.count(anchor) != 1:
-        raise ValueError('OpenDatabase 结构已变化，请更新测试观测点')
     with tempfile.TemporaryDirectory() as tmp:
         overlay = Path(tmp)/'overlay.json'
         trace = Path(tmp)/'events.jsonl'
-        patched = Path(tmp)/'database.go'
-        patched.write_text(source.replace(anchor, 'if err := observeStates(db); err != nil { return fail(err) }\n'+anchor))
-        overlay.write_text(json.dumps({'Replace': {
-            str(DB): str(patched),
-            str(DB.with_name('archcheck_observe.go')): str(HERE/'observe.go.txt'),
-        }}))
+        files = {str(DB.with_name('archcheck_observe.go')): str(HERE/'observe.go.txt')}
+        for source, anchor in (
+            (DB, 'return &Database{db, directory}, nil'),
+            (DB.with_name('upgrade.go'), 'return &Database{SQL: db, Directory: directory}, nil'),
+        ):
+            raw = source.read_text()
+            if raw.count(anchor) != 1:
+                raise ValueError(f'{source.name} 结构已变化，请更新测试观测点')
+            patched = Path(tmp)/source.name
+            hook = 'if err := observeStates(db); err != nil { db.Close(); return nil, err }\n'
+            patched.write_text(raw.replace(anchor, hook+anchor))
+            files[str(source)] = str(patched)
+        overlay.write_text(json.dumps({'Replace': files}))
         env = dict(os.environ, ALPHA_STATE_TRACE=str(trace), ALPHA_STATE_FIELDS=','.join(contracts))
         run = subprocess.run(['go', 'test', '-count=1', '-overlay', overlay,
                               './internal/bastion', './internal/cluster',

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 )
 
@@ -16,88 +17,102 @@ type WritableLayer struct {
 	PermissionDenied bool   `json:"permission_denied"`
 }
 
-func writableLayers(containers []Container, tree *Node) (object, []Warning) {
-	if len(containers) == 0 {
-		return object{"total": 0, "complete": 0, "partial": 0, "unknown": 0, "permission_denied": 0}, []Warning{}
+// Directory refreshes overlay one branch on the previous snapshot's index.
+type layerIndex struct {
+	nodes, ancestors map[string]*Node
+	base             *directoryMerge
+	references       []*Node
+	deferred         map[string]bool
+}
+
+func (idx *layerIndex) node(path string) *Node {
+	if idx.base == nil || within(path, idx.base.path) {
+		return idx.nodes[path]
 	}
-	nodes := map[string]*Node{}
-	references := []*Node{}
-	pending := []*Node{tree}
-	for len(pending) > 0 {
-		n := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		nodes[n.Path] = n
-		if n.Kind == "reference" {
-			references = append(references, n)
-		}
-		pending = append(pending, n.Children...)
+	if n := idx.ancestors[path]; n != nil {
+		return n
 	}
-	deferred := map[string]bool{}
-	for path, n := range nodes {
-		if n.Scanning || n.SizeUnknown {
-			for p := path; ; p = filepath.Dir(p) {
-				deferred[p] = true
-				if p == filepath.Dir(p) {
-					break
-				}
+	return idx.base.baseNodes[path]
+}
+
+func (idx *layerIndex) measure(path *string) *WritableLayer {
+	w := &WritableLayer{Status: "unavailable", Reason: "存储驱动未提供可写层 UpperDir，无法统计实际分配空间"}
+	if path == nil {
+		return w
+	}
+	n := idx.node(*path)
+	if n == nil {
+		w.Reason = "可写层未被遍历；请检查扫描范围、排除目录和父目录读取权限"
+		for p := filepath.Dir(*path); ; p = filepath.Dir(p) {
+			ancestor := idx.node(p)
+			if ancestor != nil && (ancestor.Reason != "" || ancestor.Kind == "excluded") {
+				n = ancestor
+				break
+			}
+			if p == filepath.Dir(p) {
+				return w
 			}
 		}
 	}
-	return writableLayersFromIndex(containers, func(path string) *Node { return nodes[path] }, references, func(path string) bool { return deferred[path] })
+	w.PermissionDenied = n.PermissionDenied > 0
+	switch {
+	case n.Kind == "excluded":
+		w.Status, w.Reason = "excluded", "可写层或其父目录被排除，未统计实际分配空间"
+	case n.Kind == "unreadable" || (n.Reason != "" && (n.Path != *path || (n.Files == 0 && len(n.Children) == 0))):
+		w.Status, w.Reason = "unreadable", fmt.Sprintf("无法完整读取 %s：%s", n.Path, n.Reason)
+	default:
+		allocated, apparent := n.Allocated, n.Apparent
+		w.Allocated, w.Apparent = &allocated, &apparent
+		w.Status, w.Reason = "complete", ""
+		if idx.deferred[n.Path] {
+			w.Status, w.Reason = "partial", "按层分析中；未读取的深层内容沿用历史统计，缺少明细的目录待继续分析"
+		} else if n.Errors > 0 || n.Excluded > 0 || n.OmittedReferences > 0 || idx.externalReference(n.Path) {
+			w.Status, w.Reason = "partial", "仅列出已计入扫描的去重空间；存在读取异常、排除项或共享引用，不能视为完整的可写层用量"
+		}
+	}
+	if w.PermissionDenied {
+		w.Reason = "可写层存在权限不足；请使用 Docker 只读辅助扫描，或具备相应目录读取权限的宿主机扫描服务后重新扫描"
+	}
+	return w
 }
 
-func writableLayersFromIndex(containers []Container, nodeAt func(string) *Node, references []*Node, deferred func(string) bool) (object, []Warning) {
+func (idx *layerIndex) externalReference(path string) bool {
+	for _, ref := range idx.references {
+		if within(ref.Path, path) && !within(ref.Reference, path) {
+			return true
+		}
+	}
+	return false
+}
+
+func writableLayers(containers []Container, tree *Node) (object, []Warning) {
+	idx := layerIndex{}
+	if len(containers) > 0 {
+		idx.nodes = snapshotNodes(tree)
+	}
+	return idx.summarize(containers)
+}
+
+func (idx *layerIndex) summarize(containers []Container) (object, []Warning) {
+	idx.deferred = map[string]bool{}
+	if idx.base != nil {
+		maps.Copy(idx.deferred, idx.base.outsideDeferred)
+		idx.references = append(idx.references, idx.base.outsideReferences...)
+	}
+	for _, n := range idx.nodes {
+		if n.Scanning || n.SizeUnknown {
+			markDeferred(idx.deferred, n.Path)
+		}
+		if n.Kind == "reference" {
+			idx.references = append(idx.references, n)
+		}
+	}
 	complete, partial, unknown, denied := 0, 0, 0, 0
 	warnings := []Warning{}
 	for i := range containers {
 		c := &containers[i]
-		w := &WritableLayer{Status: "unavailable", Reason: "存储驱动未提供可写层 UpperDir，无法统计实际分配空间"}
+		w := idx.measure(c.UpperPath)
 		c.WritableLayer = w
-		if c.UpperPath != nil {
-			externalReference := false
-			for _, ref := range references {
-				if within(ref.Path, *c.UpperPath) && !within(ref.Reference, *c.UpperPath) {
-					externalReference = true
-					break
-				}
-			}
-			n := nodeAt(*c.UpperPath)
-			if n == nil {
-				w.Reason = "可写层未被遍历；请检查扫描范围、排除目录和父目录读取权限"
-				for p := filepath.Dir(*c.UpperPath); ; p = filepath.Dir(p) {
-					if ancestor := nodeAt(p); ancestor != nil && (ancestor.Reason != "" || ancestor.Kind == "excluded") {
-						n = ancestor
-						break
-					}
-					if p == filepath.Dir(p) {
-						break
-					}
-				}
-			}
-			if n != nil {
-				w.PermissionDenied = n.PermissionDenied > 0
-				switch {
-				case n.Kind == "excluded":
-					w.Status, w.Reason = "excluded", "可写层或其父目录被排除，未统计实际分配空间"
-				case n.Kind == "unreadable" || (n.Reason != "" && (n.Path != *c.UpperPath || (n.Files == 0 && len(n.Children) == 0))):
-					w.Status, w.Reason = "unreadable", fmt.Sprintf("无法完整读取 %s：%s", n.Path, n.Reason)
-				default:
-					w.Status, w.Reason = "complete", ""
-					allocated, apparent := n.Allocated, n.Apparent
-					w.Allocated, w.Apparent = &allocated, &apparent
-					if n.Errors > 0 || n.Excluded > 0 || n.OmittedReferences > 0 || externalReference || deferred(n.Path) {
-						w.Status = "partial"
-						w.Reason = "仅列出已计入扫描的去重空间；存在读取异常、排除项或共享引用，不能视为完整的可写层用量"
-						if deferred(n.Path) {
-							w.Reason = "按层分析中；未读取的深层内容沿用历史统计，缺少明细的目录待继续分析"
-						}
-					}
-				}
-				if w.PermissionDenied {
-					w.Reason = "可写层存在权限不足；请使用 Docker 只读辅助扫描，或具备相应目录读取权限的宿主机扫描服务后重新扫描"
-				}
-			}
-		}
 		switch w.Status {
 		case "complete":
 			complete++

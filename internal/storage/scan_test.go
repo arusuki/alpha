@@ -24,7 +24,7 @@ func mustWrite(t *testing.T, path string, data []byte) {
 
 func scanForTest(t *testing.T, c Config, paths []string) *Node {
 	t.Helper()
-	n, err := newScanner(c, []MountInfo{}, nil).Scan(context.Background(), paths)
+	n, err := newScanner(c, []MountInfo{}).Scan(context.Background(), paths)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestExcludesMountsAndMissingPaths(t *testing.T) {
 	}
 	c := defaultConfig()
 	c.Exclude = []string{filepath.Join(root, "skip")}
-	s := newScanner(c, []MountInfo{{Path: filepath.Join(root, "merged"), FS: "overlay"}}, nil)
+	s := newScanner(c, []MountInfo{{Path: filepath.Join(root, "merged"), FS: "overlay"}})
 	tree, err := s.Scan(context.Background(), []string{root, root + "-missing"})
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +190,10 @@ func dockerFixture(t *testing.T, upper bool) dockerCommand {
 		}
 		return "", fmt.Errorf("unexpected Docker args %v", args)
 	}
+}
+
+func discoverWithProgress(ctx context.Context, label string, timeout int, command dockerCommand, progress func(object) error) (object, []Container, []Resource, []Warning, error) {
+	return discoverEngine(ctx, Config{OwnerLabel: label, DockerTimeout: timeout, ScanMode: "fast"}, command, progress, "")
 }
 
 func TestDockerDiscovery(t *testing.T) {

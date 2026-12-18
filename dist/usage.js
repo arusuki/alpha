@@ -24,7 +24,7 @@ const Usage = (() => {
     return node;
   }
   function build(data, report = () => {}) {
-    const nodes = new Map(), resources = new Map(), containers = new Map(), owners = new Map();
+    const nodes = new Map(), containers = new Map(), owners = new Map();
     report({stage:'index',done:0,total:null,unit:'节点',detail:'建立目录与容器索引'});
     for (const c of data.containers) {
       const owner = ownerOf(c);
@@ -40,6 +40,18 @@ const Usage = (() => {
       if (nodes.size % 1024 === 0) report({stage:'index',done:nodes.size,total:null,unit:'节点',detail:'建立目录与容器索引',current:node.path});
     }
     report({stage:'index',done:nodes.size,total:nodes.size,unit:'节点',detail:'目录与容器索引已建立'});
+    const {claims,resources} = resourceClaims(data,nodes,containers,report);
+    // Reverse DFS once for both completeness and bottom-up byte accounting.
+    const ordered = [...nodes.values()].reverse();
+    const incomplete = incompleteNodes(ordered,nodes,report);
+    const model = restore({nodes,containers,owners,incomplete});
+    model.attributionLimited = data.scan.lazy_accounting_limited || data.scan.omitted_references > 0;
+    checkCoverage(model,resources);
+    report({stage:'relations',done:nodes.size,total:nodes.size,unit:'节点',detail:'挂载、引用与完整性核对完成'});
+    return Object.assign(model,aggregate(model,ordered,claims,report));
+  }
+  function resourceClaims(data,nodes,containers,report) {
+    const resources = new Map();
     report({stage:'relations',done:0,total:nodes.size,unit:'节点',detail:'解析容器挂载与共享关系'});
     function addResource(path, ids) {
       if (!path) return;
@@ -81,17 +93,18 @@ const Usage = (() => {
         for (const child of node.children) pending.push(child);
       }
     }
+    return {claims,resources};
+  }
+  function incompleteNodes(ordered,nodes,report) {
     const incomplete = new Set();
     let checked = 0;
-    // Reverse DFS order ensures children are visited before parents.
-    for (const node of [...nodes.values()].reverse()) {
-      if (node.scanning || node.size_unknown || node.errors || node.excluded_entries || ['excluded','unreadable'].includes(node.kind) || (node.kind === 'reference' && !resolve(node.path)) || node.children.some(child => incomplete.has(child.path))) incomplete.add(node.path);
+    for (const node of ordered) {
+      if (node.scanning || node.size_unknown || node.errors || node.excluded_entries || ['excluded','unreadable'].includes(node.kind) || (node.kind === 'reference' && !resolveNode(nodes,node.path)) || node.children.some(child => incomplete.has(child.path))) incomplete.add(node.path);
       if (++checked % 1024 === 0) report({stage:'relations',done:checked,total:nodes.size,unit:'节点',detail:'核对读取异常与统计完整性',current:node.path});
     }
-    function inspect(path) {
-      const node = resolve(path);
-      return {node, known:!!node && !['excluded','unreadable'].includes(node.kind), partial:!node || incomplete.has(node.path)};
-    }
+    return incomplete;
+  }
+  function checkCoverage({containers,inspect,attributionLimited},resources) {
     for (const [path, ids] of resources) {
       const status = inspect(path);
       for (const id of ids) {
@@ -104,16 +117,15 @@ const Usage = (() => {
       if (!row.container.upper_path || row.container.mounts.some(m => ['bind','volume'].includes(m.type) && !m.source)) row.partial = true;
       const layer = row.container.writable_layer;
       row.writable = {...layer, known:layer.allocated != null};
-      if (row.writable.status !== 'complete') row.partial = true;
+      if (attributionLimited || row.writable.status !== 'complete') row.partial = true;
     }
-    const attributionLimited = data.scan.lazy_accounting_limited || data.scan.omitted_references > 0;
-    if (attributionLimited) for (const row of containers.values()) row.partial = true;
-    report({stage:'relations',done:nodes.size,total:nodes.size,unit:'节点',detail:'挂载、引用与完整性核对完成'});
+  }
+  function aggregate({containers,owners,nodes},ordered,claims,report) {
     let exclusive = 0, shared = 0, crossOwner = 0, unrelated = 0;
     const host = new Map();
     let aggregated = 0;
     report({stage:'aggregate',done:0,total:nodes.size,unit:'节点',detail:'计算容器独占、共享与用户用量'});
-    for (const node of [...nodes.values()].reverse()) {
+    for (const node of ordered) {
       const ids = claims.get(node.path);
       // Residual includes directory metadata and all omitted descendants.
       const bytes = Math.max(0, node.allocated - node.children.reduce((sum, child) => sum + child.allocated, 0));
@@ -149,7 +161,7 @@ const Usage = (() => {
       owner.known = owner.known || row.known;
     }
     report({stage:'aggregate',done:nodes.size,total:nodes.size,unit:'节点',detail:`已汇总 ${containers.size} 个容器、${owners.size} 个用户`});
-    return {nodes, containers, owners, exclusive, shared, crossOwner, unrelated, attributionLimited, incomplete, host, inspect};
+    return {exclusive,shared,crossOwner,unrelated,host};
   }
   // Sources are reference ranges, not additive slices of container usage.
   function sources(data, model, container) {

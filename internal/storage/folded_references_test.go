@@ -31,7 +31,7 @@ func TestFoldedReferencesRetainTargetsAndMarkUsagePartial(t *testing.T) {
 			}
 			c := defaultConfig()
 			c.MaxDepth = depth
-			scanner := newScanner(c, []MountInfo{}, nil)
+			scanner := newScanner(c, []MountInfo{})
 			tree, err := scanner.Scan(context.Background(), []string{target, aliases, host})
 			if err != nil {
 				t.Fatal(err)
@@ -53,7 +53,7 @@ func TestFoldedReferencesRetainTargetsAndMarkUsagePartial(t *testing.T) {
 			// The annotation is persisted with the source node, not global state.
 			before := httpapi.JSONText(snapshot)
 			c.NoDocker, c.ScanBackend, c.MaxDepth = true, "host", 1
-			next, err := expandDirectory(context.Background(), snapshot, c, target, nil, nil)
+			next, err := expandDirectory(context.Background(), snapshot, c, target, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,14 +90,6 @@ func TestFoldedReferencesToSeededOutsideTargets(t *testing.T) {
 	}
 }
 
-func TestPartialObservationRetainsFoldedAliases(t *testing.T) {
-	source := &Node{Path: "/folded", Kind: "directory", OmittedReferences: 1, OmittedReferenceTargets: []string{"/alias"}}
-	partial := mergeDirectoryObservation(source, &Node{Path: source.Path, Kind: "directory", Scanning: true})
-	if !reflect.DeepEqual(partial.OmittedReferenceTargets, source.OmittedReferenceTargets) {
-		t.Fatal("partial observation forgot unvisited aliases")
-	}
-}
-
 func TestFoldedReferenceEvidenceValidation(t *testing.T) {
 	for _, targets := range [][]string{nil, {"relative"}, {"/a", "/a"}, {"/b", "/a"}} {
 		n := &Node{Path: "/source", Kind: "directory", OmittedReferences: 1, OmittedReferenceTargets: targets}
@@ -126,7 +118,7 @@ func TestFoldedReferenceEvidencePersistsWhenTotalsDoNotChange(t *testing.T) {
 	next.Revision = 1
 	changed := copyNode(n)
 	changed.OmittedReferenceTargets = []string{"/target"}
-	next.Tree = applyDirectoryReplacement(base.Tree, n.Path, changed)
+	next.Tree = applyDirectoryReplacement(base.Tree, changed, map[string]*Node{})
 	if err := db.Transaction(func(tx *sql.Tx) error { return storeSnapshot(tx, "base", next.Tree.Path, &next, base) }); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +137,7 @@ func TestShallowHostRefreshRetainsContainerResourceBoundaries(t *testing.T) {
 	base.Containers = []Container{{ID: "container", UpperPath: &deep}}
 	base.Resources = []Resource{{Path: deep, Containers: []string{"container"}, Kinds: []string{"writable"}}}
 	c.MaxDepth, c.ScanBackend = 1, "host"
-	next, err := expandDirectory(context.Background(), base, c, target, nil, nil)
+	next, err := expandDirectory(context.Background(), base, c, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

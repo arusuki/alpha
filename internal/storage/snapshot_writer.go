@@ -5,180 +5,124 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"runtime"
 	"strings"
-	"sync"
 )
 
-type snapshotNodeState struct {
-	node     *Node
-	parent   string
-	position int
-	identity InodeRecord
-}
-
-// This cache belongs to one directory worker and advances only after commit.
-// It never caches filesystem measurements across independent scans.
-type snapshotWriter struct {
-	initialized bool
-	previous    *Snapshot
-	nodes       map[string]snapshotNodeState
-	identities  map[string]InodeRecord
-}
-
-func inodeIndex(records []InodeRecord) map[string]InodeRecord {
-	result := make(map[string]InodeRecord, len(records))
-	for _, r := range records {
-		result[r.Path] = r
-	}
-	return result
-}
-
-func newSnapshotWriter(previous *Snapshot, initialized bool) *snapshotWriter {
-	w := &snapshotWriter{initialized: initialized, previous: previous, nodes: map[string]snapshotNodeState{}}
-	if previous == nil {
-		w.identities = map[string]InodeRecord{}
-		return w
-	}
-	w.identities = inodeIndex(previous.Accounting)
-	if !initialized {
-		return w
-	}
-	capacity := int(min(max(numberInt64(previous.Scan["retained_nodes"])+1, int64(len(previous.Accounting))), int64(maxSnapshotNodes)))
-	w.nodes = make(map[string]snapshotNodeState, capacity)
-	var visit func(*Node, string, int)
-	visit = func(n *Node, parent string, position int) {
-		w.nodes[n.Path] = snapshotNodeState{n, parent, position, w.identities[n.Path]}
-		for i, child := range n.Children {
-			visit(child, n.Path, i)
-		}
-	}
-	visit(previous.Tree, "", 0)
-	return w
-}
-
 type snapshotWriteRow struct {
-	state    snapshotNodeState
-	value    string
-	identity any
+	path, parent string
+	position     int
+	value        string
+	identity     any
 }
 
 type snapshotWrite struct {
-	result     *Snapshot
-	metadata   string
-	rows       []snapshotWriteRow
-	nodes      map[string]snapshotNodeState
-	removed    []string
-	identities map[string]InodeRecord
+	result   *Snapshot
+	metadata string
+	rows     []snapshotWriteRow
+	removed  []string
 }
 
-// Diff and JSON work happens before BEGIN IMMEDIATE, so readers, progress and
-// cancellation do not wait for CPU work under SQLite's writer lock.
-func (w *snapshotWriter) prepare(ctx context.Context, path string, result *Snapshot) (*snapshotWrite, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+func (write *snapshotWrite) remove(n *Node) {
+	write.removed = append(write.removed, n.Path)
+	for _, child := range n.Children {
+		write.remove(child)
 	}
-	identitiesUnchanged := w.previous != nil && len(result.Accounting) == len(w.previous.Accounting) &&
-		(len(result.Accounting) == 0 || &result.Accounting[0] == &w.previous.Accounting[0])
-	identities := w.identities
-	if !identitiesUnchanged {
-		identities = inodeIndex(result.Accounting)
+}
+
+func (write *snapshotWrite) add(n *Node, parent string, position int, identity InodeRecord) error {
+	value := *n
+	value.Children = nil
+	raw, err := json.Marshal(&value)
+	if err != nil {
+		return err
 	}
-	write := &snapshotWrite{result: result, nodes: map[string]snapshotNodeState{}, identities: identities}
-	skipped := map[string]bool{}
-	var visit func(*Node, string, int, bool) error
-	visit = func(n *Node, parent string, position int, branch bool) error {
-		branch = branch || n.Path == path
-		if !branch && n.Path != result.Tree.Path && !within(path, n.Path) {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
+	row := snapshotWriteRow{path: n.Path, parent: parent, position: position, value: string(raw)}
+	if identity.Path != "" {
+		raw, err := json.Marshal(identity)
+		if err != nil {
 			return err
 		}
-		state := snapshotNodeState{n, parent, position, identities[n.Path]}
-		old := w.nodes[n.Path]
-		sameLocation := old.parent == parent && old.position == position
-		if w.initialized && branch && identitiesUnchanged && old.node == n && sameLocation {
-			skipped[n.Path] = true
-			return nil
-		}
-		write.nodes[n.Path] = state
-		if !w.initialized || !sameLocation || old.identity != state.identity || !sameStoredNode(old.node, n) {
-			write.rows = append(write.rows, snapshotWriteRow{state: state})
-		}
-		for i, child := range n.Children {
-			if err := visit(child, n.Path, i, branch); err != nil {
-				return err
-			}
-		}
-		return nil
+		row.identity = string(raw)
 	}
-	if w.initialized && w.nodes[path].node == nil {
-		return nil, fmt.Errorf("目录记录不存在：%s", path)
-	}
-	if err := visit(result.Tree, "", 0, !w.initialized); err != nil {
-		return nil, err
-	}
-	if w.initialized {
-		var removed func(*Node)
-		removed = func(n *Node) {
-			if skipped[n.Path] {
-				return
-			}
-			if _, ok := write.nodes[n.Path]; !ok {
-				write.removed = append(write.removed, n.Path)
-			}
-			for _, child := range n.Children {
-				removed(child)
-			}
+	write.rows = append(write.rows, row)
+	return nil
+}
+
+func branchIdentities(records []InodeRecord, path string) map[string]InodeRecord {
+	index := map[string]InodeRecord{}
+	for _, r := range records {
+		if path == "@root" || within(r.Path, path) || within(path, r.Path) {
+			index[r.Path] = r
 		}
-		removed(w.nodes[path].node)
 	}
+	return index
+}
+
+// Compute and encode the delta before acquiring the SQLite writer lock.
+func prepareSnapshotWrite(ctx context.Context, path string, previous, result *Snapshot) (*snapshotWrite, error) {
+	var before *Node
+	var prior map[string]InodeRecord
+	if previous == nil {
+		path = result.Tree.Path
+	} else {
+		before = previous.Tree
+		if findSnapshotNode(before, path) == nil {
+			return nil, fmt.Errorf("目录记录不存在：%s", path)
+		}
+		prior = branchIdentities(previous.Accounting, path)
+	}
+	identities := branchIdentities(result.Accounting, path)
 	metadata := *result
 	metadata.Tree, metadata.Accounting = nil, nil
 	raw, err := json.Marshal(&metadata)
 	if err != nil {
 		return nil, err
 	}
-	write.metadata = string(raw)
-	// Encode independent rows in bounded parallel chunks, never parallel SQL
-	// writers. Small checkpoints stay on this goroutine to avoid startup cost.
-	workers := 1
-	if len(write.rows) >= 512 {
-		workers = min(4, runtime.GOMAXPROCS(0))
-	}
-	var wg sync.WaitGroup
-	errors := make([]error, workers)
-	encode := func(worker int) {
-		for i := worker; i < len(write.rows); i += workers {
-			if err := ctx.Err(); err != nil {
-				errors[worker] = err
-				return
-			}
-			row := &write.rows[i]
-			value := *row.state.node
-			value.Children = nil
-			raw, err := json.Marshal(&value)
-			if err != nil {
-				errors[worker] = err
-				return
-			}
-			row.value = string(raw)
-			if row.state.identity.Path != "" {
-				raw, _ := json.Marshal(row.state.identity)
-				row.identity = string(raw)
+	write := &snapshotWrite{result: result, metadata: string(raw)}
+	// The only child list that can change is inside the selected subtree.
+	// Ancestors retain their children in place and only need updated totals.
+	var diff func(*Node, *Node, string, int, bool, bool) error
+	diff = func(old, n *Node, parent string, position int, moved, inside bool) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if moved || prior[n.Path] != identities[n.Path] || !sameStoredNode(old, n) {
+			if err := write.add(n, parent, position, identities[n.Path]); err != nil {
+				return err
 			}
 		}
-	}
-	for worker := 1; worker < workers; worker++ {
-		wg.Go(func() { encode(worker) })
-	}
-	encode(0)
-	wg.Wait()
-	for _, err := range errors {
-		if err != nil {
-			return nil, err
+		inside = inside || n.Path == path
+		var positions map[string]int
+		if old != nil && inside && len(old.Children) > 0 {
+			positions = make(map[string]int, len(old.Children))
+			for i, child := range old.Children {
+				positions[child.Path] = i
+			}
 		}
+		for i, child := range n.Children {
+			if !inside && !within(path, child.Path) {
+				continue
+			}
+			var prev *Node
+			j, found := positions[child.Path]
+			if !inside {
+				j, found = i, true
+			}
+			if found {
+				prev = old.Children[j]
+				delete(positions, child.Path)
+			}
+			if err := diff(prev, child, n.Path, i, i != j, inside); err != nil {
+				return err
+			}
+		}
+		for _, i := range positions {
+			write.remove(old.Children[i])
+		}
+		return nil
+	}
+	if err := diff(before, result.Tree, "", 0, false, false); err != nil {
+		return nil, err
 	}
 	return write, ctx.Err()
 }
@@ -208,7 +152,7 @@ func (write *snapshotWrite) store(ctx context.Context, tx *sql.Tx, id string) er
 		rows := write.rows[start:min(start+snapshotWriteBatch, len(write.rows))]
 		args := make([]any, 0, 6*len(rows))
 		for _, row := range rows {
-			args = append(args, id, row.state.node.Path, row.state.parent, row.state.position, row.value, row.identity)
+			args = append(args, id, row.path, row.parent, row.position, row.value, row.identity)
 		}
 		var err error
 		if len(rows) == snapshotWriteBatch {
@@ -233,14 +177,4 @@ func (write *snapshotWrite) store(ctx context.Context, tx *sql.Tx, id string) er
 		}
 	}
 	return nil
-}
-
-func (w *snapshotWriter) committed(write *snapshotWrite) {
-	for _, path := range write.removed {
-		delete(w.nodes, path)
-	}
-	for path, state := range write.nodes {
-		w.nodes[path] = state
-	}
-	w.previous, w.identities, w.initialized = write.result, write.identities, true
 }

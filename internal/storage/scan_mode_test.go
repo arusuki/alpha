@@ -62,8 +62,8 @@ func TestScanModeCPUBudgets(t *testing.T) {
 			if mode == "fast" && n != max(1, available) {
 				t.Fatal("fast left available CPUs unused")
 			}
-			if mode != "fast" && n > 4 {
-				t.Fatal("normal exceeded four CPUs")
+			if mode == "normal" && n != 1 {
+				t.Fatal("normal must use a single Go execution slot")
 			}
 			if helperPIDLimit(n) < 128 || helperPIDLimit(n) < 2*n+32 {
 				t.Fatal("insufficient runtime thread headroom")
@@ -76,6 +76,7 @@ func TestScanModesPersistAndReachWorker(t *testing.T) {
 	p := newTestPlatform(t)
 	p.Login(true, "administrator", "A-test-password-123")
 	historical := p.configure()
+	var baseline string
 	parentParallelism := runtime.GOMAXPROCS(0)
 	t.Setenv("GOMAXPROCS", "1")
 	for i, mode := range []string{"fast", "normal"} {
@@ -87,14 +88,21 @@ func TestScanModesPersistAndReachWorker(t *testing.T) {
 			t.Fatal("mode not persisted")
 		}
 		// Queued jobs use the saved scan mode while retaining their scan scope.
-		job, err := p.m.startPlan("administrator", "manual", scanPlan{Config: historical})
+		var job object
+		var err error
+		if baseline == "" {
+			job, err = p.m.Start("administrator", "manual")
+		} else {
+			job, err = p.m.StartIncremental("administrator", baseline, p.storage, 0, 1)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		record := waitJob(t, p.db, job["id"].(string))
-		if record["status"] != "completed" {
-			t.Fatalf("scan failed: %v", record)
+		id := job["id"].(string)
+		if baseline == "" {
+			baseline = id
 		}
+		record := waitChangesWorker(t, p, id)
 		progress := record["progress"].(map[string]any)
 		if progress["scan_mode"] != mode || progress["gomaxprocs"] != float64(c.scanParallelism()) {
 			t.Fatalf("worker runtime ignored mode %s: %v", mode, progress)
@@ -104,23 +112,6 @@ func TestScanModesPersistAndReachWorker(t *testing.T) {
 		}
 		if runtime.GOMAXPROCS(0) != parentParallelism {
 			t.Fatal("scan changed web service parallelism")
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			p.m.mu.Lock()
-			err := p.m.reapLocked()
-			idle := p.m.process == nil
-			p.m.mu.Unlock()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if idle {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("worker did not exit")
-			}
-			time.Sleep(20 * time.Millisecond)
 		}
 	}
 }
@@ -238,5 +229,26 @@ func TestScanCLIModes(t *testing.T) {
 	}
 	if err := ScanCLI(context.Background(), []string{"--scan-mode", "turbo"}); err == nil {
 		t.Fatal("CLI accepted invalid mode")
+	}
+}
+
+func TestScanBatchPacingAndCancellation(t *testing.T) {
+	tick := make(chan time.Time, 1)
+	tick <- time.Now()
+	s := &Scanner{Visited: scanBatchEntries - 1}
+	if err := s.finishBatch(t.Context(), "/data", tick); err != nil || len(tick) != 1 {
+		t.Fatalf("partial batch waited: %v", err)
+	}
+	s.Visited++
+	if err := s.finishBatch(t.Context(), "/data", tick); err != nil || len(tick) != 0 {
+		t.Fatalf("batch did not wait for its tick: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.finishBatch(ctx, "/data", tick); err != context.Canceled {
+		t.Fatalf("pacing ignored cancellation: %v", err)
+	}
+	if err := s.finishBatch(t.Context(), "/data", nil); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -73,13 +73,7 @@ func memberDiskView(snapshot *Snapshot, owner, container, path string, offset in
 	if row == nil || ownerName(row.Container) != owner {
 		return nil, httpapi.NewError(403, "只能展开自己的容器用量")
 	}
-	roots := []string{}
-	entrances := snapshot.filesystemEntrances()
-	for _, resource := range snapshot.Resources {
-		if slices.Contains(resource.Containers, container) && !resource.accessOnly(entrances) && filepath.IsAbs(resource.Path) && resource.Path != "/" {
-			roots = appendUnique(roots, resource.Path)
-		}
-	}
+	roots := memberDiskRoots(snapshot, container)
 	allowed := func(path string) bool {
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return false
@@ -175,4 +169,15 @@ func memberDiskView(snapshot *Snapshot, owner, container, path string, offset in
 	}
 	result["entries"], result["offset"] = entries, offset
 	return result, nil
+}
+
+func memberDiskRoots(snapshot *Snapshot, container string) []string {
+	roots := []string{}
+	entrances := snapshot.filesystemEntrances()
+	for _, resource := range snapshot.Resources {
+		if slices.Contains(resource.Containers, container) && !resource.accessOnly(entrances) && filepath.IsAbs(resource.Path) && resource.Path != "/" {
+			roots = appendUnique(roots, resource.Path)
+		}
+	}
+	return roots
 }

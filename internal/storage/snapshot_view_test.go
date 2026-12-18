@@ -186,7 +186,7 @@ func TestSnapshotViewDatabaseRevisionNotification(t *testing.T) {
 	ctx, cancel := context.WithCancel(r.Context())
 	cancel()
 	response := httptest.NewRecorder()
-	_, _, err = p.api.streamSnapshot(response, r.WithContext(ctx), id)
+	err = p.api.streamSnapshot(response, r.WithContext(ctx), id)
 	if err != nil {
 		t.Fatal(err)
 	}

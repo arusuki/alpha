@@ -28,18 +28,17 @@ const (
 type (
 	helperLeaseKey struct{}
 	helperRequest  struct {
-		StreamDirectory bool            `json:"stream_directory,omitempty"`
-		Seed            []InodeRecord   `json:"seed,omitempty"`
-		RetainPaths     []string        `json:"retain_paths,omitempty"`
-		StrictPaths     bool            `json:"strict_paths,omitempty"`
-		Containers      []scanContainer `json:"containers,omitempty"`
-		Resources       []Resource      `json:"resources,omitempty"`
-		AnalyzeFiles    bool            `json:"analyze_files,omitempty"`
-		Version         int             `json:"version"`
-		Config          Config          `json:"config"`
-		Paths           []string        `json:"paths"`
-		WritablePaths   []string        `json:"writable_paths"`
-		Mounts          []MountInfo     `json:"mounts"`
+		Seed          []InodeRecord   `json:"seed,omitempty"`
+		RetainPaths   []string        `json:"retain_paths,omitempty"`
+		StrictPaths   bool            `json:"strict_paths,omitempty"`
+		Containers    []scanContainer `json:"containers,omitempty"`
+		Resources     []Resource      `json:"resources,omitempty"`
+		AnalyzeFiles  bool            `json:"analyze_files,omitempty"`
+		Version       int             `json:"version"`
+		Config        Config          `json:"config"`
+		Paths         []string        `json:"paths"`
+		WritablePaths []string        `json:"writable_paths"`
+		Mounts        []MountInfo     `json:"mounts"`
 	}
 )
 
@@ -59,9 +58,8 @@ type physicalScan struct {
 	Backend           string            `json:"backend"`
 }
 type helperEvent struct {
-	Progress        object        `json:"progress,omitempty"`
-	DirectoryUpdate *Node         `json:"directory_update,omitempty"`
-	Result          *physicalScan `json:"result,omitempty"`
+	Progress object        `json:"progress,omitempty"`
+	Result   *physicalScan `json:"result,omitempty"`
 }
 
 // Empty controls are heartbeats. Only the receiver of the complete result may
@@ -78,8 +76,8 @@ func scanPhysical(ctx context.Context, request helperRequest, progress func(obje
 			}
 		}
 	}
-	s := newScanner(request.Config, request.Mounts, progress)
-	s.StreamDirectory = request.StreamDirectory
+	s := newScanner(request.Config, request.Mounts)
+	s.Progress = progress
 	// Ordinary scans only retain their budgeted display tree. Identity records
 	// are collected on demand, and only for retained inspection nodes.
 	if request.StrictPaths {
@@ -219,18 +217,8 @@ func ServeScanHelper(ctx context.Context, input io.Reader, output io.Writer) err
 	received := make(chan struct{})
 	go watchHelperInput(ctx, decoder, cancel, helperHeartbeatTimeout, received)
 	encoder := json.NewEncoder(output)
-	progress := func(v object) error {
-		event := helperEvent{Progress: v}
-		if value, ok := v["directory_update"]; ok {
-			var valid bool
-			event.DirectoryUpdate, valid = value.(*Node)
-			if !valid || event.DirectoryUpdate == nil {
-				return fmt.Errorf("invalid directory update")
-			}
-			delete(v, "directory_update")
-		}
-		return encoder.Encode(event)
-	}
+	events := scanProgress{output: encoder}
+	progress := mergeScanProgress(events.reporter(ctx))
 	// The helper itself adds an overlay mount after host-side discovery. Read
 	// mountinfo again inside the chroot so its merged view is excluded too.
 	request.Mounts = append(request.Mounts, mountTable()...)
@@ -372,15 +360,18 @@ func resolveHelperImage(ctx context.Context, imageName string, inspectTimeout in
 	return validateHelperImage(raw)
 }
 
+func scanImage() string {
+	if image := os.Getenv("PROJECT_ALPHA_SCAN_HELPER_IMAGE"); image != "" {
+		return image
+	}
+	return defaultHelperImage
+}
+
 // scanViaDocker runs the read-only helper container and returns the scan it
 // produced. Failures are returned as they are: the caller does not fall back to a
 // host scan, because a non-root service user cannot fully read the same paths.
 func scanViaDocker(ctx context.Context, request helperRequest, progress func(object) error) (result *physicalScan, err error) {
-	imageName := os.Getenv("PROJECT_ALPHA_SCAN_HELPER_IMAGE")
-	if imageName == "" {
-		imageName = defaultHelperImage
-	}
-	imageID, err := resolveHelperImage(ctx, imageName, request.Config.DockerTimeout, progress)
+	imageID, err := resolveHelperImage(ctx, scanImage(), request.Config.DockerTimeout, progress)
 	if err != nil {
 		return nil, err
 	}
@@ -485,16 +476,6 @@ func scanViaDocker(ctx context.Context, request helperRequest, progress func(obj
 		if decodeErr = decoder.Decode(&event); decodeErr != nil {
 			break
 		}
-		// Decode directory trees directly into Nodes. Passing them through
-		// map[string]any would allocate every field and then require another
-		// JSON encode/decode before each incremental publication.
-		if event.DirectoryUpdate != nil {
-			if event.Progress == nil {
-				decodeErr = fmt.Errorf("helper directory update has no progress")
-				break
-			}
-			event.Progress["directory_update"] = event.DirectoryUpdate
-		}
 		if event.Progress != nil {
 			startup.Stop()
 			if progress != nil {
@@ -526,13 +507,13 @@ func scanViaDocker(ctx context.Context, request helperRequest, progress func(obj
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if decodeErr != nil && decodeErr != io.EOF {
+	if decodeErr != io.EOF {
 		return nil, fmt.Errorf("helper stream: %w", decodeErr)
 	}
 	if waitErr != nil {
 		return nil, fmt.Errorf("只读辅助扫描失败：%w: %s", waitErr, stderr.String())
 	}
-	if result == nil || result.Tree == nil || result.Backend != "docker" {
+	if result == nil {
 		return nil, fmt.Errorf("helper did not return a complete scan")
 	}
 	return result, nil

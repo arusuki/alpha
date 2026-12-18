@@ -37,13 +37,6 @@ class Handler(NodeHandler):
             return self.respond(dict(jobs=[job] if has_records else [], directory_jobs=[], latest_id=record if has_records else None, active=None, interval_minutes=30))
         if path.endswith('/view'):
             return self.respond(snapshot_view(sample, parse_qs(urlparse(self.path).query).get('path', [''])[0]))
-        if path.endswith('/changes'):
-            return self.respond(dict(job_id=record, base_revision=7, revision=7,
-                metadata={k: v for k, v in sample.items() if k != 'tree'}, replacements=[], ancestors=[]))
-        if path.endswith('/events'):
-            self.send_response(204)
-            self.end_headers()
-            return
         if path == '/api/containers':
             return self.respond(dict(managed=[]))
         if path == '/api/containers/settings':

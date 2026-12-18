@@ -26,6 +26,6 @@
 
 ## 运行期交叉验证
 
-Linux 上的 `make check-state` 只在测试二进制中为 `platform.OpenDatabase` 挂接 SQLite 临时触发器。它检查业务插入和实际改变状态的更新，排除测试直接写入的样本。测试失败、零观测或非法转换都会返回非零。
+Linux 上的 `make check-state` 只在测试二进制中为 `platform.OpenDatabase` 和 `platform.OpenExistingDatabase` 挂接 SQLite 临时触发器。它检查业务插入和实际改变状态的更新，排除测试直接写入的样本。测试失败、零观测或非法转换都会返回非零。
 
 `bin/check/observed.json` 记录前态、目标、调用位置、次数和合法性。触发器也可能记录后来回滚的事务。结果只覆盖测试走过的路径，不能豁免静态错误。

@@ -213,14 +213,13 @@ assert.deepEqual(Usage.directoryEntries(result,fixture.tree,true).map(e=>e.name)
 assert.equal(result.host.get('@root').allocated,16);
 console.log('Host accounting checks passed: nested container exclusions, hard-link claims, per-directory conservation, folded and unknown entries, host-only scans and distinct root paths.');
 
-// One-level lazy reads retain a historical pool while exposing real, unmeasured
-// child directories. The pool has an actionable identity without inventing
-// proportional child sizes or losing their already observed metadata bytes.
+// A completed refresh can retain unknown sizes and folded entries. Their
+// combined residual must account for the bytes not assigned to visible tiles.
 fixture=data([node('/lazy',100,[
   node('/lazy/first',4,[],{size_unknown:true}),
   node('/lazy/second',4,[],{size_unknown:true}),
   node('/lazy/known',20,[],{omitted_entries:1})
-],{scanning:true})],[container('a','alice','/lazy')]);
+],{omitted_entries:2})],[container('a','alice','/lazy')]);
 result=Usage.build(fixture);
 entries=Usage.directoryEntries(result,result.nodes.get('/lazy'));
 const historical=entries.find(e=>e.kind==='residual');
@@ -236,4 +235,4 @@ assert.equal(entries[0].bytes,null);
 assert.equal(entries[0].known,false);
 assert.equal(result.inspect('/lazy/first').known,true,'an unknown directory remains readable and navigable');
 conserved(fixture,result);
-console.log('Lazy usage checks passed: historical pools retain navigation metadata, unknown child sizes remain unknown, and map areas conserve bytes.');
+console.log('Folded usage checks passed: unknown sizes remain navigable and map areas conserve bytes.');

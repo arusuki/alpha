@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"project-alpha/internal/httpapi"
-	"project-alpha/internal/platform"
 )
 
 func (s *Service) Changes(id string, baseRevision int64) (object, error) {
@@ -29,7 +28,7 @@ func (s *Service) Changes(id string, baseRevision int64) (object, error) {
 	return object{"job_id": id, "base_revision": 0, "revision": 0, "replacements": []any{}, "ancestors": []any{}, "metadata": snapshot}, nil
 }
 
-func snapshotChangePaths(q platform.Queryer, id string, baseRevision int64) (map[string]bool, error) {
+func snapshotChangePaths(q *sql.Tx, id string, baseRevision int64) (map[string]bool, error) {
 	rows, err := q.Query("SELECT path FROM snapshot_changes WHERE job_id=? AND revision>?", id, baseRevision)
 	if err != nil {
 		return nil, err
@@ -90,37 +89,11 @@ func (s *Service) storedSnapshotChanges(id string, baseRevision int64) (object, 
 	replacements, ancestors := []any{}, []any{}
 	seenAncestors := map[string]bool{}
 	for path := range paths {
-		entries, err := platform.Rows(tx, snapshotBranchCTE+` SELECT n.path,n.parent,n.value FROM snapshot_nodes n JOIN branch b ON n.path=b.path
- WHERE n.job_id=? ORDER BY n.parent,n.position`, id, path, id, id)
+		node, parent, err := snapshotBranch(tx, id, path)
 		if err != nil {
 			return nil, err
 		}
-		if len(entries) == 0 {
-			return nil, httpapi.NewError(409, "目录变更与保存的结果不一致")
-		}
-		nodes := map[string]object{}
-		for _, entry := range entries {
-			var node object
-			if err := json.Unmarshal([]byte(entry["value"].(string)), &node); err != nil {
-				return nil, err
-			}
-			node["children"] = []any{}
-			nodes[entry["path"].(string)] = node
-		}
-		var parent string
-		for _, entry := range entries {
-			p := entry["path"].(string)
-			if p == path {
-				parent = entry["parent"].(string)
-				continue
-			}
-			n := nodes[entry["parent"].(string)]
-			if n == nil {
-				return nil, httpapi.NewError(503, "目录记录缺少父节点")
-			}
-			n["children"] = append(n["children"].([]any), nodes[p])
-		}
-		replacements = append(replacements, nodes[path])
+		replacements = append(replacements, node)
 		for parent != "" && !seenAncestors[parent] {
 			seenAncestors[parent] = true
 			var value, next string
@@ -152,4 +125,50 @@ func (s *Service) storedSnapshotChanges(id string, baseRevision int64) (object, 
 		return nil, err
 	}
 	return object{"job_id": id, "base_revision": baseRevision, "revision": revision, "replacements": replacements, "ancestors": ancestors, "metadata": metadata}, nil
+}
+
+func snapshotBranch(tx *sql.Tx, id, path string) (object, string, error) {
+	rows, err := tx.Query(snapshotBranchCTE+` SELECT n.path,n.parent,n.value FROM snapshot_nodes n JOIN branch b ON n.path=b.path
+ WHERE n.job_id=? ORDER BY n.parent,n.position`, id, path, id, id)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	var parent string
+	nodes := map[string]object{}
+	children := map[string][]any{}
+	for rows.Next() {
+		var name, ancestor string
+		var raw []byte
+		if err := rows.Scan(&name, &ancestor, &raw); err != nil {
+			return nil, "", err
+		}
+		var node object
+		if err := json.Unmarshal(raw, &node); err != nil {
+			return nil, "", err
+		}
+		if node == nil || node["path"] != name {
+			return nil, "", httpapi.NewError(503, "目录记录路径不一致")
+		}
+		nodes[name] = node
+		node["children"] = []any{}
+		if name == path {
+			parent = ancestor
+		} else {
+			children[ancestor] = append(children[ancestor], node)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	if nodes[path] == nil {
+		return nil, "", httpapi.NewError(409, "目录变更与保存的结果不一致")
+	}
+	for name, entries := range children {
+		if nodes[name] == nil {
+			return nil, "", httpapi.NewError(503, "目录记录缺少父节点")
+		}
+		nodes[name]["children"] = entries
+	}
+	return nodes[path], parent, nil
 }

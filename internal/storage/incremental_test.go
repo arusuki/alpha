@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
@@ -17,7 +16,7 @@ import (
 
 func expandForTest(ctx context.Context, base *Snapshot, c Config, path string, progress func(object) error) (*Snapshot, error) {
 	c.MaxDepth = incrementalDepth
-	return expandDirectory(ctx, base, c, path, progress, nil)
+	return expandDirectory(ctx, base, c, path, progress)
 }
 
 func incrementalFixture(t *testing.T) (*Snapshot, Config, string, string) {
@@ -139,7 +138,7 @@ func TestIncrementalDepthRetainsDetailInOneTraversal(t *testing.T) {
 	for _, depth := range []int{1, 3, 8, 32} {
 		t.Run(strconv.Itoa(depth), func(t *testing.T) {
 			c.MaxDepth = depth
-			result, err := expandDirectory(context.Background(), base, c, target, nil, nil)
+			result, err := expandDirectory(context.Background(), base, c, target, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -163,6 +162,33 @@ func TestIncrementalDepthRetainsDetailInOneTraversal(t *testing.T) {
 				t.Fatal("one traversal did not include deep file analysis")
 			}
 		})
+	}
+}
+
+func TestShallowRefreshPreservesExpandedDetail(t *testing.T) {
+	base, c, target, _ := incrementalFixture(t)
+	c.MaxDepth = 8
+	ctx := context.Background()
+	base, err := expandDirectory(ctx, base, c, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(target, "a", "b", "c", "d", "e", "file.bin")
+	for _, size := range []int{32768, 0} {
+		mustWrite(t, file, make([]byte, size))
+		expected, err := buildSnapshot(ctx, c, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, err = expandForTest(ctx, base, c, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertSnapshotAccounting(t, base)
+		n := findSnapshotNode(base.Tree, file)
+		if n == nil || n.Apparent != int64(size) || base.Tree.Allocated != expected.Tree.Allocated || base.Tree.Files != expected.Tree.Files {
+			t.Fatalf("shallow refresh lost detail or changed totals for size %d", size)
+		}
 	}
 }
 
@@ -259,23 +285,7 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	p.Expect(200, "PUT", "/api/settings", object{"revision": 2, "value": c}, nil)
 	job := p.Expect(202, "POST", "/api/jobs", nil, nil)
 	id := job["id"].(string)
-	if result := waitJob(t, p.db, id); result["status"] != "completed" {
-		t.Fatal(result)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		p.m.mu.Lock()
-		p.m.reapLocked()
-		idle := p.m.process == nil
-		p.m.mu.Unlock()
-		if idle {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("worker did not exit")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitChangesWorker(t, p, id)
 	raw, err := os.ReadFile(filepath.Join(p.db.Directory, "results", id, "snapshot.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +313,7 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 		t.Fatal(result)
 	}
 	updated := p.Expect(200, "GET", "/api/jobs/"+id+"/snapshot", nil, nil)
-	if updated["job_id"] != id || numberInt64(updated["revision"]) < 2 {
+	if updated["job_id"] != id || numberInt64(updated["revision"]) != 1 {
 		t.Fatal("original record identity or revision changed incorrectly")
 	}
 	originalFile, err := os.ReadFile(filepath.Join(p.db.Directory, "results", id, "snapshot.json"))
@@ -348,7 +358,7 @@ func TestIncrementalCancelledPublicationLeavesHeadUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := scanPlan{BaseJobID: id, IncrementalPath: target}
-	if err = p.db.publishDirectory(context.Background(), eid, plan, result, object{}, true, nil); !errors.Is(err, context.Canceled) {
+	if err = (scanWorker{p.db, eid, plan}).publish(context.Background(), base, result, object{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancel publish: %v", err)
 	}
 	current, err := p.db.readSnapshot(id)
@@ -361,7 +371,7 @@ func TestIncrementalCancelledPublicationLeavesHeadUntouched(t *testing.T) {
 	// A stale optimistic version rolls back both job completion and the head.
 	p.db.SQL.Exec("UPDATE jobs SET status='running' WHERE id=?", eid)
 	plan.BaseRevision = 4
-	if err = p.db.publishDirectory(context.Background(), eid, plan, result, object{}, true, nil); err == nil {
+	if err = (scanWorker{p.db, eid, plan}).publish(context.Background(), base, result, object{}); err == nil {
 		t.Fatal("stale update published")
 	}
 	j, _ := p.db.job(eid)
@@ -389,8 +399,12 @@ func TestIncrementalAncestorDeviceDeltas(t *testing.T) {
 	aggregate(root, parent)
 	replacement := &Node{Path: leaf.Path, Kind: "directory", Allocated: 110, Apparent: 220, Files: 7, DeviceAllocated: map[string]int64{"1": 10, "2": 100}, Children: []*Node{}}
 	previous := root
-	root = applyDirectoryReplacement(root, leaf.Path, replacement)
+	ancestors := map[string]*Node{}
+	root = applyDirectoryReplacement(root, replacement, ancestors)
 	parent = root.Children[0]
+	if len(ancestors) != 2 || ancestors[root.Path] != root || ancestors[parent.Path] != parent {
+		t.Fatal("ancestor index must contain only updated parents")
+	}
 	if previous.Allocated != 300 || previous.Children[0].Children[0] != leaf {
 		t.Fatal("modified the baseline")
 	}
@@ -424,17 +438,13 @@ func TestInspectDirectoriesReusesDockerHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty := httpapi.JSONText(helperEvent{Result: &physicalScan{Tree: &Node{Path: "@root", Kind: "root", Children: []*Node{}}, Backend: "docker", CanonicalPaths: map[string]string{}}})
-	frame := httpapi.JSONText(helperEvent{Progress: object{"phase": "directory", "entries": 2}, DirectoryUpdate: expected.Tree.Children[0]}) + "\n" + httpapi.JSONText(helperEvent{Result: expected})
+	frame := httpapi.JSONText(helperEvent{Progress: object{"phase": "directory", "entries": 2}}) + "\n" + httpapi.JSONText(helperEvent{Result: expected})
 	safeFrame := strings.ReplaceAll(frame, "'", "'\"'\"'")
 	mustWrite(t, scriptPath, []byte(strings.Replace(string(script), empty, safeFrame, 1)))
-	input := DirectoryInspection{StreamDirectory: true, Paths: []string{dir}, RetainPaths: []string{filepath.Join(dir, "data.bin")}, Seed: []InodeRecord{{Device: 1, Inode: 2, Path: "/outside"}}}
+	input := DirectoryInspection{Paths: []string{dir}, RetainPaths: []string{filepath.Join(dir, "data.bin")}, Seed: []InodeRecord{{Device: 1, Inode: 2, Path: "/outside"}}}
 	updates := 0
 	actual, err := InspectDirectories(context.Background(), c, input, func(v object) error {
-		if value := v["directory_update"]; value != nil {
-			node, ok := value.(*Node)
-			if !ok || httpapi.JSONText(node) != httpapi.JSONText(expected.Tree.Children[0]) {
-				t.Fatal("helper did not decode a typed directory observation")
-			}
+		if v["phase"] == "directory" && numberInt64(v["entries"]) == 2 {
 			updates++
 		}
 		return nil
@@ -558,7 +568,7 @@ func TestDirectoryExpansionMeasuresFoldedDescendants(t *testing.T) {
 	}
 	for depth := 1; depth <= 3; depth++ {
 		c.MaxDepth = depth
-		next, err := expandDirectory(context.Background(), base, c, target, nil, nil)
+		next, err := expandDirectory(context.Background(), base, c, target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
