@@ -5,7 +5,9 @@ import re
 import callbacks
 import database
 import imports
+import network
 import quality
+import relations
 import states as lifecycle
 
 
@@ -66,14 +68,9 @@ def analyze(records, files, rules):
                     edge(name, target, 'spawn', loc)
                     continue
                 e = edge(name, target, 'call', loc)
-                if target in rules['remote_calls']:
-                    idx = rules['remote_calls'][target]
-                    args = call['Args'] or []
-                    verb, path = ('PROXY', '*') if idx is None else (
-                        args[i] if i < len(args) else '?' for i in idx)
-                    e = edge(name, f'{verb} {path}', 'http', loc)
                 for lock in call['Locks'] or []:
                     lock_sites[name, lock['Text'], f"{file}:{lock['Line']}"].append(e)
+    network.analyze(functions, edge, lock_sites)
     sites = callbacks.analyze(records, functions, rules, edge, emit)
     for e in edges:
         if e['kind'] == 'candidate' and not e.get('asynchronous'):
@@ -86,6 +83,7 @@ def analyze(records, files, rules):
                 lock_sites[key].extend(e for e in calls[name]
                                        if e.get('slot') == site['slot'] and e['loc'] == site['loc'])
     tables, states = database.analyze(records, files, functions, rules, edge, emit)
+    relations.data_access(edges, emit)
     machines = lifecycle.analyze(states, functions, rules, edge, emit, tables)
     # A state field writer must have a single entry class.
     background = {e['to'] for e in edges if e['kind'] == 'spawn'}
@@ -108,7 +106,7 @@ def analyze(records, files, rules):
             paths = [by_role['http'], by_role['background']]
             emit('ENTRY', writer+' / '+field, 2, [e['loc'] for path in paths for e in path],
                  'HTTP 处理函数和后台协程均可达此写入点', paths=paths)
-    budgets = quality.analyze(records, files, rules, edge, emit)
+    budgets = quality.analyze(records, files, rules, edge, emit, [e for e in edges if e['kind']=='http'])
     routes = defaultdict(list)
     for e in edges:
         if e['kind'] == 'route':
@@ -118,11 +116,16 @@ def analyze(records, files, rules):
         if len(symbols) >= rules['route_mentions']:
             emit('ROUTE', url, len(symbols), [e['loc'] for e in uses],
                  f'{len(symbols)} 个函数引用同一 API 字面量', symbols=symbols)
+    groups = relations.receiver_fields(functions, receivers, edge)
     for recv, methods in receivers.items():
+        fields = groups[recv]
+        methods = sorted(set(methods).union(*fields.values()))
         paths = sorted({functions[n]['file'] for n in methods})
         if len(methods) >= rules['hub_methods'] and len(paths) >= rules['hub_files']:
             emit('HUB', recv, len(methods), [functions[n]['loc'] for n in methods],
-                 f'{len(methods)} 个方法分布在 {len(paths)} 个文件', symbols=methods)
+                 f'{len(methods)} 个方法及直接访问字段的函数分布在 {len(paths)} 个文件。'
+                 '优先检查 '+', '.join(sorted(fields, key=lambda k:(-len(fields[k]), k))[:4]),
+                 symbols=methods, field_users={k:sorted(v) for k,v in fields.items()})
     for (name, lock, loc), locked in lock_sites.items():
         witnesses = []
         for e in locked:

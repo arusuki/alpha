@@ -154,7 +154,7 @@ func (d *Store) setOwner(cid, owner, actor string) error {
 		return httpapi.NewError(400, "容器标识或所属用户无效")
 	}
 	return d.Transaction(func(tx *sql.Tx) error {
-		if err := platform.SetContainerOwner(tx, cid, strings.TrimSpace(owner)); err != nil {
+		if err := d.SetContainerOwner(tx, cid, strings.TrimSpace(owner)); err != nil {
 			if platform.IsConstraint(err) {
 				return httpapi.NewError(409, "归属修改失败：每用户每节点最多一个容器；已领养容器需先回收。"+err.Error())
 			}

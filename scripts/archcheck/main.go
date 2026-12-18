@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -22,13 +21,18 @@ import (
 const module = "project-alpha/"
 
 type source struct {
-	files       *token.FileSet
-	units       map[string][]*ast.File
-	packages    map[string]*types.Package
-	info        types.Info
-	flow        callbackFlow
-	sqlValues   map[types.Object][]ast.Expr
-	embeddedSQL map[types.Object]bool
+	transactions      map[*types.Func]*types.Var
+	transactionParams map[*types.Var]bool
+	requests          map[types.Object]*ast.CallExpr
+	proxies           map[types.Object]bool
+	files             *token.FileSet
+	units             map[string][]*ast.File
+	packages          map[string]*types.Package
+	info              types.Info
+	flow              callbackFlow
+	spawns            map[*ast.FuncLit]bool
+	sqlValues         map[types.Object][]ast.Expr
+	embeddedSQL       map[types.Object]bool
 }
 
 func (s *source) Import(path string) (*types.Package, error) {
@@ -64,6 +68,7 @@ type record struct {
 	Functions  []*function
 	Types      []shape
 	Strings    []lexeme
+	Patterns   []routePattern
 }
 
 type shape struct {
@@ -73,10 +78,15 @@ type shape struct {
 }
 
 type function struct {
+	params                              []*types.Var
+	Network                             []requestEffect
 	Name, Receiver                      string
 	HTTP                                bool
 	Line, End, Decisions, Unresolved    int
 	Calls                               []call
+	Actions, Fields                     []lexeme
+	Matchers                            []string
+	Objects                             []shape
 	Bindings, Routes, Assertions, Zeros []lexeme
 	SQL                                 []sqlFact
 	StateValues                         []stateValue
@@ -84,11 +94,12 @@ type function struct {
 }
 
 type call struct {
-	Target string
-	Spawn  bool
-	Line   int
-	Args   []string
-	Locks  []lexeme
+	ArgParams []int
+	Target    string
+	Spawn     bool
+	Line      int
+	Args      []string
+	Locks     []lexeme
 }
 
 func symbol(fn *types.Func) (string, string) {
@@ -176,7 +187,20 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 			return true
 		}
 		line := s.line(n)
+		// Bind requests in source order so a later reuse of the same variable
+		// cannot overwrite an earlier send.
+		switch value := n.(type) {
+		case *ast.AssignStmt:
+			if len(value.Rhs) > 0 && len(value.Lhs) > 0 {
+				s.indexHTTP(value.Lhs[0], value.Rhs[0])
+			}
+		case *ast.ValueSpec:
+			if len(value.Values) > 0 && len(value.Names) > 0 {
+				s.indexHTTP(value.Names[0], value.Values[0])
+			}
+		}
 		s.assignments(f.Name, n)
+		s.relations(f, n)
 		switch x := n.(type) {
 		case *ast.FuncLit:
 			key := s.callbackKey(x, stack[len(stack)-1])
@@ -188,7 +212,11 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 				}
 				s.flow.literals[x] = label
 				child := &function{Name: label, Line: line, End: s.lineEnd(x)}
-				f.Bindings = append(f.Bindings, lexeme{child.Name, line})
+				if s.spawns[x] {
+					f.Calls = append(f.Calls, call{Target: label, Spawn: true, Line: line})
+				} else {
+					f.Bindings = append(f.Bindings, lexeme{child.Name, line})
+				}
 				out.Functions = append(out.Functions, child)
 				s.inspect(child, x.Body, out)
 				return false
@@ -198,7 +226,14 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 			if strings.HasPrefix(value, "/api/") {
 				f.Routes = append(f.Routes, lexeme{value, line})
 			}
-		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CaseClause, *ast.CommClause:
+		case *ast.CaseClause:
+			f.Decisions++
+			for _, v := range x.List {
+				if value := s.sqlConstant(v); strings.HasPrefix(value, "/") {
+					f.Actions = append(f.Actions, lexeme{value, s.line(v)})
+				}
+			}
+		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CommClause:
 			f.Decisions++
 		case *ast.BinaryExpr:
 			if x.Op == token.LAND || x.Op == token.LOR {
@@ -246,6 +281,7 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 					c.Locks = append(c.Locks, g.lock)
 				}
 			}
+			s.httpEffect(f, x, c)
 			if s.dynamicCall(f, x, c) {
 				break
 			}
@@ -257,11 +293,14 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 				break
 			}
 			for _, arg := range x.Args {
-				value := expr(arg)
-				if v := s.info.Types[arg].Value; v != nil && v.Kind() == constant.String {
-					value = constant.StringVal(v)
+				c.Args = append(c.Args, s.httpValue(arg))
+				index := -1
+				for i, param := range f.params {
+					if s.object(arg) == param {
+						index = i
+					}
 				}
-				c.Args = append(c.Args, value)
+				c.ArgParams = append(c.ArgParams, index)
 			}
 			f.Calls = append(f.Calls, c)
 		}
@@ -280,6 +319,32 @@ func (s *source) extract(path string, file *ast.File) record {
 			out.Imports = append(out.Imports, lexeme{strings.TrimPrefix(p, module), s.line(imp)})
 		}
 	}
+	// Index before SQL, state and call extraction so the three agree about the owner.
+	s.spawns = map[*ast.FuncLit]bool{}
+	s.requests = map[types.Object]*ast.CallExpr{}
+	s.proxies = map[types.Object]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if stmt, ok := n.(*ast.GoStmt); ok {
+			if lit, ok := ast.Unparen(stmt.Call.Fun).(*ast.FuncLit); ok {
+				s.spawns[lit] = true
+			}
+		}
+		switch v := n.(type) {
+		case *ast.ValueSpec:
+			if len(v.Names) == len(v.Values) {
+				for i, x := range v.Values {
+					s.pattern(&out, v.Names[i], x)
+				}
+			}
+		case *ast.AssignStmt:
+			if len(v.Lhs) == len(v.Rhs) {
+				for i, x := range v.Rhs {
+					s.pattern(&out, v.Lhs[i], x)
+				}
+			}
+		}
+		return true
+	})
 	names := map[ast.Expr]string{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch t := n.(type) {
@@ -301,8 +366,12 @@ func (s *source) extract(path string, file *ast.File) record {
 				break
 			}
 			fn := &function{Name: name, Receiver: recv, Line: s.line(t), End: s.lineEnd(t)}
+			params := obj.Signature().Params()
+			for i := 0; i < params.Len(); i++ {
+				fn.params = append(fn.params, params.At(i))
+			}
 			for _, param := range t.Type.Params.List {
-				if types.ExprString(param.Type) == "*http.Request" {
+				if ptr, ok := param.Type.(*ast.StarExpr); ok && s.packageRef(ptr.X, "net/http") == "Request" {
 					fn.HTTP = true
 				}
 			}
@@ -361,6 +430,7 @@ func run(paths []string) error {
 			return err
 		}
 	}
+	s.indexTransactions(files)
 	s.flow = newFlow()
 	for _, file := range files {
 		for _, decl := range file.Decls {

@@ -9,6 +9,16 @@ import tempfile
 import zipfile
 
 ROOTS = ('cmd', 'internal', 'dist')
+POLICIES = ('rules.json', 'imports.json', 'state_contracts.json')
+# A modified high-risk path must make progress even when its counts are unchanged.
+REPAIR = {'LOCK_IO', 'READ_WRITE', 'RESPONSE_WRITE', 'STATE_INVALID', 'STATE_WRITER',
+          'STATE_UNKNOWN', 'JS_SHARED', 'API_CONTRACT', 'CLIENT_MODEL'}
+
+
+def policy_changes(tree):
+    paths = [Path('scripts/archcheck')/name for name in POLICIES]
+    return [str(p) for p in paths if p.exists() and
+            (not (tree/p).exists() or p.read_bytes() != (tree/p).read_bytes())]
 
 
 def sources():
@@ -33,7 +43,7 @@ def modified_lines(tree, paths):
 
 
 def touched_location(finding, ranges, budgets):
-    """Local context only. A regression outside the patch still fails."""
+    """Intersect evidence sites and named functions with edits."""
     def match(location, end=None):
         if ':' not in location:  # IMPORT_UNKNOWN reports whole files.
             return location if ranges.get(location) else None
@@ -59,14 +69,18 @@ def snapshot(ref):
     cmd = ['git', 'write-tree'] if ref is None else [
         'git', 'rev-parse', '--verify', '--end-of-options', ref+'^{commit}']
     tree = subprocess.check_output(cmd, text=True).strip()
-    roots = subprocess.check_output(['git', 'ls-tree', '--name-only', tree, '--', *ROOTS],
+    paths = [*ROOTS, *('scripts/archcheck/'+p for p in POLICIES)]
+    if ref is None:
+        paths.extend(['go.mod','go.sum','tests'])
+    roots = subprocess.check_output(['git', 'ls-tree', '--name-only', tree, '--', *paths],
                                     text=True).splitlines()
-    if not roots:
+    if not set(ROOTS).intersection(roots):
         raise ValueError('Git 快照中未找到项目源码')
     archive = subprocess.check_output(['git', 'archive', '--format=zip', tree, '--', *roots])
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(io.BytesIO(archive)) as z:
         for item in z.infolist():
-            if item.filename.endswith(('.go', '.js', '.sql')):
+            # Staged tests need the exact templates, styles, embedded assets and fixtures.
+            if ref is None or item.filename.endswith(('.go', '.js', '.sql', '.json')):
                 z.extract(item, tmp)
         yield Path(tmp)
 

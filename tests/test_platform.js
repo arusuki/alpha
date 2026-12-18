@@ -17,7 +17,7 @@ class TestAbortController {
 const sandbox={console,document,window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},AbortController:TestAbortController,requestAnimationFrame:fn=>setImmediate(fn),setTimeout:(_,delay)=>delay,clearTimeout(){},fetch:()=>new Promise(()=>{})};
 sandbox.Usage=require('./fixture_usage');
 vm.createContext(sandbox);
-for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
+for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/navigation.js','dist/scan-settings.js','dist/scan-history.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 assert.equal(vm.runInContext("apiURL('/api/gpu/overview?hours=6&step=60')",sandbox),
   '/api/cluster/nodes/'+'e'.repeat(32)+'/api/gpu/overview?hours=6&step=60',
   'GPU requests must use the selected node proxy and preserve time parameters');
@@ -45,6 +45,44 @@ api=async function(path,options={}){
 SnapshotLoader.read=async function(path){const data=await api(path.split('?')[0]);return {data,usage:Usage.build(data)};};`,sandbox);
 const run=code=>vm.runInContext(code,sandbox);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+async function testHistoryRefresh() {
+  run(`
+    var originalHistoryAPI=api, pages=Array.from({length:100},(_,i)=>({
+      ...job,id:(i+1).toString(16).padStart(32,'0'),created_at:100-i
+    })), resumeMore;
+    api=async path=>{
+      if(path==='/api/jobs')return {jobs:pages.slice(0,50)};
+      if(path==='/api/jobs?before=51')return new Promise(resolve=>{
+        resumeMore=()=>resolve({jobs:pages.slice(50)});
+      });
+      if(path.startsWith('/api/state'))return {...responses['/api/state'],recent:pages.slice(0,3)};
+      throw Error(path);
+    };
+  `);
+  await run('loadHistory()');
+  const more=element('moreHistory').listeners.click();
+  run('pages[0]={...pages[0],snapshot_revision:1}');
+  await run('syncState()');
+  run('resumeMore()');
+  await more;
+  await flush();
+  assert.equal(run('platform.history.length'),100,'poll discarded in-flight page');
+  run('pages[0]={...pages[0],snapshot_revision:2}');
+  await run('syncState()');
+  assert.equal(run('platform.history[0].snapshot_revision'),2);
+  assert.equal(run('platform.history.length'),100,'poll discarded loaded page');
+  await run('loadHistory()');
+  assert.equal(run('platform.history.length'),50,'explicit reset');
+  const stale=element('moreHistory').listeners.click();
+  await run('loadHistory()');
+  run('resumeMore()');
+  await stale;
+  await flush();
+  assert.equal(run('platform.history.length'),50,'late page appended after reset');
+  run('api=originalHistoryAPI');
+  await run('loadHistory()');
+  await run('syncState()');
+}
 (async()=>{
   run('showAuth(false)');
   assert(element('authHint').textContent.includes('平台账号'));
@@ -78,6 +116,7 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   assert(!run('calls.some(c=>c.path==="/api/jobs")'),'history must load only on demand');
   run('showPage("history")');await flush();
   assert(element('jobsBody').innerHTML.includes('已完成'));
+  await testHistoryRefresh();
   run('showPage("scan-settings")');await flush();assert.equal(element('cfgRoots').value,'/srv');
   assert.equal(element('cfgScanBackend').value,'auto','saved scan backend must be displayed');
   assert.equal(element('cfgScanMode').value,'normal','saved scan mode must be displayed');

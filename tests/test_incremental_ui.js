@@ -9,7 +9,7 @@ function element(id){
 const sandbox={console,AbortController:class {constructor(){this.signal={aborted:false};}abort(){this.signal.aborted=true;}},requestAnimationFrame:fn=>setImmediate(fn),setTimeout:()=>1,clearTimeout(){},fetch:()=>new Promise(()=>{}),window:{location:{pathname:'/nodes/'+ 'e'.repeat(32)+'/'},addEventListener(){},SettingsUI:{reset(){},open(){}}},document:{getElementById:element,querySelectorAll:()=>[],addEventListener(type,fn){if(!listeners[type])listeners[type]=[];listeners[type].push(fn);}}};
 sandbox.Usage=require('./fixture_usage');
 vm.createContext(sandbox);
-for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
+for(const path of ['dist/disk-capacity.js','dist/app.js','dist/snapshot-loader.js','dist/navigation.js','dist/scan-settings.js','dist/scan-history.js','dist/platform.js'])vm.runInContext(fs.readFileSync(path,'utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox);
 const click=dataset=>listeners.click.forEach(fn=>fn({target:{closest:()=>({dataset})}}));
 sandbox.sampleText=fs.readFileSync('tests/fixtures/snapshot.json','utf8');

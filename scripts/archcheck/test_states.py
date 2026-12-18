@@ -47,8 +47,7 @@ class StateTests(unittest.TestCase):
 
     def setUp(self):
         self.spec = dict(initial=['queued'], transitions=dict(
-            queued=['running'], running=['failed', 'done'], failed=[], done=[]),
-            writers={'demo.advance': ['running', 'done', 'failed']})
+            queued=['running'], running=['failed', 'done'], failed=[], done=[]))
 
     def test_contract_definitions(self):
         for field, spec in CONTRACTS.items():
@@ -57,7 +56,7 @@ class StateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             states.validate('tasks.status', self.spec)
 
-    def test_initial_transition_terminal_and_unknown_writer(self):
+    def test_initial_transition_terminal_and_renamed_writer(self):
         rules = self.evaluate("""
 func advance(){
     db.Exec("INSERT INTO tasks VALUES ('running')")
@@ -67,31 +66,32 @@ func advance(){
 func other(){db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")}
 """, self.spec)
         self.assertEqual(rules.count('STATE_INVALID'), 3)
-        self.assertIn('STATE_WRITER', rules)
+        self.assertNotIn('STATE_WRITER', rules)
         self.assertIn(('state:tasks.status=running', 'state:tasks.status=failed', 'transition'), self.edges)
 
-    def test_callback_does_not_inherit_writer_permissions(self):
+    def test_callback_and_caller_duplicate_transition(self):
         rules = self.evaluate("""
 func advance() {
     callback := func() {
         db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")
     }
     callback()
+    db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")
 }
 """, self.spec)
         self.assertIn('STATE_WRITER', rules)
-        self.assertEqual(self.events[0]['writer'], 'demo.advance#callback')
+        self.assertEqual({e['writer'] for e in self.events}, {'demo.advance','demo.advance#callback'})
 
     def test_guard_loss_and_removed_writes(self):
-        self.spec['required'] = [['demo.advance', 'running', ['queued']]]
+        self.spec['required'] = {'running':['queued']}
         self.assertIn('STATE_MISSING', self.evaluate('func advance(){}', self.spec))
         self.assertIn('STATE_MISSING', self.evaluate("""
 func advance(){db.Exec("UPDATE tasks SET status='running'")}
 """, self.spec))
         self.assertFalse(self.evaluate("""
-func advance(){db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")}
+func renamedWriter(){db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")}
 """, self.spec))
-        self.assertIn('STATE_WRITER', self.evaluate('func f(){}', self.spec,
+        self.assertIn('STATE_UNKNOWN', self.evaluate('func f(){}', self.spec,
                                                     'CREATE TABLE other(status TEXT);'))
 
     def test_dynamic_values_at_bind_site(self):
@@ -126,7 +126,6 @@ func advance(p Completion) {
         self.assertEqual(self.events[0]['check'], 'unproven')
 
     def test_protected_state_unproven_without_sql_guard(self):
-        self.spec['preserve'] = {'demo.advance': ['done']}
         self.evaluate("""
 func advance(){
     db.Exec("UPDATE tasks SET status='running'")
@@ -134,7 +133,7 @@ func advance(){
     db.Exec("UPDATE tasks SET status='running' WHERE status='queued'")
 }
 """, self.spec)
-        self.assertEqual(sum('保护条件' in detail for _, detail in self.findings), 1)
+        self.assertEqual([e['check'] for e in self.events], ['unproven','unproven','checked'])
 
     def test_unknown_source_is_invalid_even_when_result_is_dynamic(self):
         rules = self.evaluate("""

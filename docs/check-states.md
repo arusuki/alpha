@@ -1,6 +1,6 @@
 # 状态转换检查
 
-`make check` 按[状态契约](../scripts/archcheck/state_contracts.json)逐列核对 SQLite 写入。
+`make check` 逐列分析 SQLite 状态写入。对已声明的字段，再按[生命周期规范](../scripts/archcheck/state_contracts.json)验证合法性和必需转换。
 
 ## 读报告
 
@@ -8,8 +8,8 @@
 
 | 规则 | 检查项 |
 | --- | --- |
-| `STATE_WRITER` | 字段缺少契约，或 `writers` 未授权该函数 |
-| `STATE_INVALID` | 初始值、前态、目标、转换、写入权限或保护条件越界 |
+| `STATE_WRITER` | 相同字段的同一前态和目标由多个函数写入，包括独立回调 |
+| `STATE_INVALID` | 初始值、前态、目标或转换不符合声明 |
 | `STATE_UNKNOWN` | 前态、参数或表达式不明，或字段没有可证明的写入且未规定路径 |
 | `STATE_MISSING` | 至少一条 `required` 转换缺少证据 |
 
@@ -20,12 +20,12 @@
 ## 添加状态字段
 
 1. 核对 [state_fields](../scripts/archcheck/rules.json)。默认识别 `status`、`state`、`phase`、`pending` 及以下划线加这些词结尾的列。同步完成[数据库升级](updater.md)。
-2. 用 `表名.列名` 登记 `initial` 和 `transitions`。所有值都写成字符串，终态也要列出空后继。未定义和不可达的状态会被拒绝。
-3. 在 `writers` 中按完整函数名授权。独立回调单列，事务闭包沿用所属函数。用 `required` 的 `[函数, 目标, 前态列表]` 要求每个前态都有直接证据。
-4. 在 `preserve` 中列出各函数不得覆盖的状态。补正常、拒绝、取消或恢复测试，运行 `make check-test`。
+2. 无需登记写入函数。对所有识别的状态字段检查 SQL 前态条件、可解析赋值、写入分散与相同转换的重复写入者。报告中 `modeled=false` 表示只验证结构，未验证业务合法性。
+3. 只有必须禁止或确保某些转换时，才为字段声明 `initial` 和 `transitions`。所有值使用字符串，终态列出空后继。用 `required` 的“目标 → 前态列表”要求每条边均有直接证据。写入者移动后仍需保持这些边。
+4. 用回归测试验证操作、取消、失败恢复和并发场景。禁止把实现函数名写进许可。
 
 ## 运行期交叉验证
 
-Linux 上的 `make check-state` 只在测试二进制中为 `platform.OpenDatabase` 和 `platform.OpenExistingDatabase` 挂接 SQLite 临时触发器。它检查业务插入和实际改变状态的更新，排除测试直接写入的样本。测试失败、零观测或非法转换都会返回非零。
+Linux 上的 `make check-state` 运行 internal 下的包测试，只在测试二进制中为 `platform.OpenDatabase` 和 `platform.OpenExistingDatabase` 挂接 SQLite 临时触发器。它检查业务插入和实际改变状态的更新，排除测试直接写入的样本。测试失败、零观测或非法转换都会返回非零。
 
 `bin/check/observed.json` 记录前态、目标、调用位置、次数和合法性。触发器也可能记录后来回滚的事务。结果只覆盖测试走过的路径，不能豁免静态错误。

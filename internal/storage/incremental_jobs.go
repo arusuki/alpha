@@ -35,7 +35,7 @@ func (d *Store) readSnapshot(id string) (*Snapshot, error) {
 	if json.Unmarshal(raw, &result) != nil || result.Tree == nil {
 		return nil, httpapi.NewError(503, "该扫描结果文件无法读取")
 	}
-	if err := ValidateSnapshotVersion(result.SchemaVersion); err != nil {
+	if err := platform.ValidateSnapshotVersion(result.SchemaVersion); err != nil {
 		return nil, httpapi.NewError(503, err.Error())
 	}
 	if err := validateSnapshotDocker(result.Docker); err != nil {
@@ -78,7 +78,7 @@ func (d *Store) validateIncrementalRequest(id, path string, revision int64) erro
 	if err != nil {
 		return err
 	}
-	if err := ValidateSnapshotVersion(version); err != nil {
+	if err := platform.ValidateSnapshotVersion(version); err != nil {
 		return err
 	}
 	if current != revision {

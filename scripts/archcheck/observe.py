@@ -46,8 +46,7 @@ def main():
         overlay.write_text(json.dumps({'Replace': files}))
         env = dict(os.environ, ALPHA_STATE_TRACE=str(trace), ALPHA_STATE_FIELDS=','.join(contracts))
         run = subprocess.run(['go', 'test', '-count=1', '-overlay', overlay,
-                              './internal/bastion', './internal/cluster',
-                              './internal/members', './internal/storage'], env=env)
+                              './internal/...'], env=env)
         if not trace.exists():
             sys.exit('未生成运行期证据，请检查 Go 测试输出')
         evidence = evaluate(trace.read_text().splitlines(), contracts)

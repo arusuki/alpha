@@ -157,16 +157,18 @@ func use(){ _,unlock,_:=acquire(); defer unlock() }
         self.assertEqual(functions['demo.acquire#return1']['Calls'][0]['Target'], 'demo.release')
 
     def test_transactions_keep_distinct_effects(self):
-        sites = self.scan("""package platform
-type Database struct{}
-func (d Database) Transaction(fn func()){ fn() }
+        sites = self.scan("""package journal
+import q "database/sql"
+type Session struct{}
+func (d Session) Within(work func(*q.Tx)){ work(nil) }
 """, """package app
-import "project-alpha/internal/platform"
-func changeA(){}
-func changeB(){}
-func saveA(d platform.Database){ d.Transaction(changeA) }
-func saveB(d platform.Database){ d.Transaction(changeB) }
-func saveC(d platform.Database){ d.Transaction(func(){ inlineWork() }) }
+import "project-alpha/internal/journal"
+import "database/sql"
+func changeA(*sql.Tx){}
+func changeB(*sql.Tx){}
+func saveA(d journal.Session){ d.Within(changeA) }
+func saveB(d journal.Session){ d.Within(changeB) }
+func saveC(d journal.Session){ d.Within(func(tx *sql.Tx){ inlineWork() }) }
 func inlineWork(){}
 """)
         self.assertEqual(len(sites), 2)
@@ -177,13 +179,13 @@ func inlineWork(){}
     def test_query_and_lock_rules_follow_calls_not_registration(self):
         self.scan("""package demo
 import "sync"
+import "net/http"
 type Handler struct {Hook func(); mu sync.Mutex}
 func getHandler() Handler{return Handler{Hook:func(){ send("PUT","/api/task") }}}
-func send(method, path string){}
+func send(method, path string){req,_:=http.NewRequest(method,path,nil);http.DefaultClient.Do(req)}
 func (h Handler) probe(){h.mu.Lock(); defer h.mu.Unlock(); h.Hook()}
 """)
         rules = json.loads(Path(__file__).with_name('rules.json').read_text())
-        rules['remote_calls'] = {'demo.send': [0, 1]}
         report = graph.analyze(self.records, [], rules)
         hits = {(x['rule'], x['subject']): x for x in report['findings']}
         self.assertNotIn(('READ_WRITE', 'demo.getHandler'), hits)

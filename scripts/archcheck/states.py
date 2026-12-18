@@ -7,7 +7,9 @@ def validate(field, spec):
     transitions = spec['transitions']
     known = set(transitions)
     initial = set(spec['initial'])
-    targets = {v for group in [*transitions.values(), *spec['writers'].values()] for v in group}
+    if set(spec) - {'initial', 'transitions', 'required'}:
+        raise ValueError(f'{field} 状态契约只能声明初态、许可转换和必需转换')
+    targets = {v for group in transitions.values() for v in group}
     if not initial or not (targets | initial) <= known:
         raise ValueError(f'{field} 状态定义不完整，检查初始值、写入目标和所有状态的后继列表')
     reachable = initial.copy()
@@ -18,13 +20,9 @@ def validate(field, spec):
         reachable.update(more)
     if known - reachable:
         raise ValueError(f'{field} 存在不可达状态 {sorted(known - reachable)}')
-    for writer, protected in spec.get('preserve', {}).items():
-        if writer not in spec['writers'] or set(protected) - known:
-            raise ValueError(f'{field} 未知受保护状态或写入者 {writer}')
-    for writer, dest, guards in spec.get('required', []):
-        if not guards or dest not in spec['writers'][writer] or any(
-                dest not in (initial if src == 'INSERT' else transitions[src]) for src in guards):
-            raise ValueError(f'{field} 要求的转换与许可冲突 {writer} {guards} → {dest}')
+    for dest, guards in spec.get('required', {}).items():
+        if not guards or any(dest not in (initial if src == 'INSERT' else transitions[src]) for src in guards):
+            raise ValueError(f'{field} 要求的转换与许可冲突 {guards} → {dest}')
 
 
 def value_of(raw):
@@ -83,47 +81,35 @@ def resolve(event, column, fn, producers, guard):
 def check_event(field, event, functions, producers, spec, covered, edge, emit):
     writer, loc = event['writer'], event['loc']
     subject = f'{field} / {writer}'
-    allowed = spec['writers'].get(writer)
     guard = {value_of(v.strip()) for v in event['guard'].split(',')}
     pairs, partial = resolve(event, field.rsplit('.', 1)[1], functions.get(writer, {}), producers, guard)
     event['targets'] = sorted({dest for _, dest in pairs})
     unknown = partial or not pairs or any(src is None for src, _ in pairs)
-    transitions = spec['transitions']
-    # Even when the destination is dynamic, a stale WHERE or CASE value
-    # would let a recovery or cancellation silently miss its intended row.
+    transitions = spec.get('transitions')
     sources = (guard | {event.get('case_test')}) - {None, 'INSERT'}
-    issues = {f'未声明前置状态 {src!r}' for src in sources - transitions.keys()}
+    issues = set()
+    if transitions is not None:
+        issues.update(f'未声明前置状态 {src!r}' for src in sources - transitions.keys())
     for src, dest in sorted(set(pairs), key=lambda item: (str(item[0]), item[1])):
-        if dest not in transitions:
+        if transitions is not None and dest not in transitions:
             issues.add(f'未声明目标 {dest!r}')
-        elif allowed is not None and dest not in allowed:
-            issues.add(f'此写入者不允许写入 {dest!r}')
         if src is None:
             continue
-        if src != dest and src in spec.get('preserve', {}).get(writer, ()):
-            issues.add(f'写入者必须保留 {src}')
-        if src != 'INSERT' and src not in transitions:
-            continue
-        if dest not in (spec['initial'] if src == 'INSERT' else transitions[src]):
-            issues.add(f'未允许转换 {src} → {dest}')
-        else:
-            if not unknown:
-                covered.add((writer, src, dest))
+        if transitions is not None:
+            if src != 'INSERT' and src not in transitions:
+                continue
+            if dest not in (spec['initial'] if src == 'INSERT' else transitions[src]):
+                issues.add(f'未允许转换 {src} → {dest}')
+                continue
+        if not unknown:
+            covered[src, dest][writer].append(loc)
         edge(f'state:{field}={src}', f'state:{field}={dest}', 'transition', loc)
-    if allowed is None:
-        emit('STATE_WRITER', subject, 1, [loc], '写入者未在字段契约中声明')
     if issues:
         reason = '，'.join(sorted(issues))
         emit('STATE_INVALID', subject+' / '+reason, 1, [loc], reason)
         event['check'] = 'invalid'
-    elif allowed is None:
-        event['check'] = 'undeclared'
     elif unknown:
-        protected = set(spec.get('preserve', {}).get(writer, [])) - set(event.get('preserves', []))
-        if protected and event['guard'] == '*':
-            reason = '缺少对以下状态的保护条件 ' + ', '.join(sorted(protected))
-        else:
-            reason = '绑定值或表达式未完全解析' if partial else '前置状态缺少可证明的 SQL 限制'
+        reason = '绑定值或表达式未完全解析' if partial else '前置状态缺少可证明的 SQL 限制'
         emit('STATE_UNKNOWN', subject+' / '+reason, 1, [loc], reason)
         event['check'] = 'unproven'
     else:
@@ -150,28 +136,26 @@ def analyze(states, functions, rules, edge, emit, tables=()):
     for field in sorted(states.keys() | schema.keys()):
         events = states.get(field, [])
         locs = [e['loc'] for e in events] or [schema[field]]
-        spec = contracts.get(field)
-        if spec is None:
-            emit('STATE_WRITER', field, max(1, len(events)), locs, '状态字段未建模')
-            for e in events:
-                e['check'] = 'undeclared'
-            summaries[field] = dict(writes=len(events), undeclared=len(events))
-            continue
-        covered = set()
+        spec = contracts.get(field, {})
+        covered = defaultdict(lambda: defaultdict(list))
         for e in events:
             check_event(field, e, functions, producers, spec, covered, edge, emit)
+        for (src, dest), writers in sorted(covered.items()):
+            if len(writers) > 1:
+                emit('STATE_WRITER', f'{field} / {src} → {dest}', len(writers),
+                     [loc for sites in writers.values() for loc in sites],
+                     '同一状态转换存在多个写入者。检查事务与前态条件，合并相同操作。'+', '.join(sorted(writers)))
         missing = 0
-        for writer, dest, guards in spec.get('required', []):
-            absent = sorted(src for src in guards if (writer, src, dest) not in covered)
+        for dest, guards in spec.get('required', {}).items():
+            absent = sorted(src for src in guards if (src, dest) not in covered)
             if not absent:
                 continue
             missing += len(absent)
-            sites = [e['loc'] for e in events if e['writer'] == writer] or locs[:1]
-            emit('STATE_MISSING', f'{field} / {writer} → {dest}', len(absent), sites,
+            emit('STATE_MISSING', f'{field} / → {dest}', len(absent), locs[:1],
                  f'缺少规定的写入或 SQL 守卫 {", ".join(absent)} → {dest}')
         counts = Counter(e['check'] for e in events)
         if not events and not missing:
             emit('STATE_UNKNOWN', field, 1, locs[:1], '状态字段没有可证明的写入点')
             counts['unproven'] += 1
-        summaries[field] = dict(writes=len(events), missing=missing, **counts)
+        summaries[field] = dict(writes=len(events), missing=missing, modeled=bool(spec), **counts)
     return summaries

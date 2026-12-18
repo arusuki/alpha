@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"project-alpha/internal/fsutil"
+	"project-alpha/internal/platform"
 )
 
 type Node struct {
@@ -574,7 +575,7 @@ func (s *Scanner) filesystems() []object {
 	return result
 }
 
-const snapshotVersion = 6
+const snapshotVersion = platform.SnapshotVersion
 
 type Snapshot struct {
 	Accounting    []InodeRecord `json:"incremental_accounting,omitempty"`

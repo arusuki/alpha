@@ -56,6 +56,9 @@ func newFlow() callbackFlow {
 }
 
 func (s *source) callbackKey(lit *ast.FuncLit, parent ast.Node) string {
+	if s.spawns[lit] {
+		return "go"
+	}
 	switch p := parent.(type) {
 	case *ast.ReturnStmt:
 		for i, result := range p.Results {
@@ -79,12 +82,13 @@ func (s *source) callbackKey(lit *ast.FuncLit, parent ast.Node) string {
 		}
 	case *ast.CallExpr:
 		// Keep transaction bodies at their call site. Merging all tx callbacks
-		// under Database.Transaction would connect unrelated SQL operations.
+		// under a common wrapper would connect unrelated SQL operations.
 		target := s.target(p.Fun)
 		if v, ok := s.object(p.Fun).(*types.Var); ok && callbackType(v.Type()) {
 			target = expr(p.Fun)
 		}
-		if target == "" || target == "platform.Database.Transaction" {
+		fn, _ := s.object(p.Fun).(*types.Func)
+		if target == "" || s.transactions[fn] != nil {
 			return ""
 		}
 		for i, value := range p.Args {
@@ -199,7 +203,7 @@ func (s *source) assignments(owner string, n ast.Node) {
 // never implies execution. Named arguments and locals retain their own scope.
 func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
 	obj := s.object(x.Fun)
-	if fn, ok := obj.(*types.Func); ok && len(x.Args) == 1 && fn.Signature().Params().Len() == 1 && s.target(x.Fun) == "platform.Database.Transaction" {
+	if fn, ok := obj.(*types.Func); ok && len(x.Args) == 1 && s.transactions[fn] != nil {
 		arg := x.Args[0]
 		if _, literal := arg.(*ast.FuncLit); !literal {
 			// Bind each named transaction to that call only. SQL in inline
@@ -207,7 +211,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
 			param := fn.Signature().Params().At(0)
 			slot := types.NewVar(arg.Pos(), fn.Pkg(), param.Name(), param.Type())
 			s.bind(f.Name, slot, arg)
-			d := &dynamic{Slot: f.Name + ".Transaction", Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+			d := &dynamic{Slot: f.Name + "." + fn.Name(), Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
 			f.Dynamic = append(f.Dynamic, d)
 			s.flow.sites = append(s.flow.sites, invocation{caller: f, slot: slot, call: d})
 		}
@@ -236,7 +240,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
 		}
 		return false
 	}
-	if f.Name == "platform.Database.Transaction" && slot.Name() == "fn" {
+	if s.transactionParams[slot] {
 		// The SQL callback is already included once at each transaction site.
 		return true
 	}

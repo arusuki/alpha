@@ -2,9 +2,9 @@
 const platform = {
   nodeID:(window.location?.pathname||'').match(/^\/nodes\/([a-f0-9]{32})\/$/)?.[1]||'',
   user:null,csrf:'',setup:false,page:'dashboard',active:null,directoryJob:null,recent:[],
-  history:[],historyExhausted:false,latest:null,loaded:null,followLatest:true,config:null,poll:null,generation:0,
+  latest:null,loaded:null,followLatest:true,poll:null,generation:0,
   loadSequence:0,starting:false,resultLoad:null,changesLoad:null,changesError:null,skippedAutoLoad:null,
-  expandStarting:null,expandError:null,expandDepth:3,deletedIDs:new Set(),deleteTarget:null,deleting:false
+  expandStarting:null,expandError:null,expandDepth:3,deletedIDs:new Set()
 };
 const statusNames = {queued:'等待启动',running:'扫描中',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败',interrupted:'服务中断'};
 const phaseNames = {discovering:'发现容器与数据卷',preparing:'准备扫描环境',host:'扫描 host',container:'扫描容器',directory:'扫描目录',scanning:'扫描存储',summarizing:'汇总结果',saving:'保存结果',completed:'已完成'};
@@ -71,14 +71,6 @@ async function api(path,options={}) {
   }
   return data;
 }
-function pageModules() {
-  return {
-    settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
-    interconnect:window.InterconnectUI, processes:window.ProcessUI, gpus:window.GPUUI,
-    containers:window.ContainersUI, services:window.ServicesUI, members:window.MembersUI,
-    bastion:window.BastionUI, cluster:window.ClusterUI
-  };
-}
 function resetWorkspace() {
   window.StorageWorkspace?.hide();
   if(platform.resultLoad)platform.resultLoad.controller.abort();
@@ -107,10 +99,12 @@ async function enter(session,restorePage=false) {
   clearTimeout(platform.poll);
   platform.generation++;
   Object.assign(platform,{
-    deletedIDs:new Set(),deleteTarget:null,deleting:false,user:session.user,csrf:session.csrf,poll:null,
-    config:null,history:[],recent:[],directoryJob:null,active:null,latest:null,interval:0,
-    schedule:null,historyExhausted:false,loaded:null,followLatest:true
+    deletedIDs:new Set(),user:session.user,csrf:session.csrf,poll:null,
+    recent:[],directoryJob:null,active:null,latest:null,
+    loaded:null,followLatest:true
   });
+  resetHistory();
+  resetScanSettings();
   window.AuthUI?.hide();
   $('authPanel').hidden=true;$('console').hidden=false;$('sessionControls').hidden=false;
   $('sessionUser').textContent=`${session.user.username} · ${session.user.role==='admin'?'管理员':'只读'}`;
@@ -171,28 +165,28 @@ async function syncState() {
   platform.recent=state.recent.filter(j=>!platform.deletedIDs.has(j.id));
   platform.latest=platform.deletedIDs.has(state.latest?.id)?null:state.latest;
   platform.active=state.active;
-  platform.interval=state.interval_minutes;
-  platform.schedule=state;
+  updateScanSchedule(state);
   if(activeChanged)schedulePoll();
   if(record && record===platform.loaded)updateRecordState(record,state);
   renderTask(state.interval_minutes);
   controls();
   window.DashboardUI?.render();
-  if(platform.page==='history' && historyChanged())await loadHistory();
+  if(platform.page==='history')await refreshHistory();
   if(platform.page==='overview')return syncOverview(record,state.record_revision);
 }
-function historyChanged() {
-  const first=platform.recent[0], shown=platform.history[0];
-  if(!shown && !platform.historyExhausted)return false;
-  return first?.id!==shown?.id || first?.status!==shown?.status || first?.snapshot_revision!==shown?.snapshot_revision;
+function discardRecords(ids) {
+  ids.forEach(id=>platform.deletedIDs.add(id));
+  platform.recent=platform.recent.filter(job=>!ids.has(job.id));
+  if(ids.has(platform.latest?.id))platform.latest=null;
+  if(platform.resultLoad && ids.has(platform.resultLoad.id))platform.resultLoad.controller.abort();
+  if(ids.has(platform.loaded))clearLoadedRecord();
+  removeHistory(ids);
+  renderHistory();
 }
 function updateRecordState(record,state) {
   platform.directoryJob=state.active?.base_job_id===record?state.active:state.directory_job;
   if(state.record_revision!==null)return;
-  platform.deletedIDs.add(record);
-  platform.history=platform.history.filter(j=>j.id!==record);
-  clearLoadedRecord();
-  renderHistory();
+  discardRecords(new Set([record]));
   message('当前扫描记录已被清理。');
 }
 async function syncOverview(record,revision) {
@@ -206,12 +200,6 @@ async function syncOverview(record,revision) {
     return updated;
   }
   if(revision===snapshot.revision)syncOpenDirectory();
-}
-function scanScheduleLabel(interval) {
-  const s=platform.schedule;
-  if(s?.schedule_mode==='calendar')return `时间计划 · ${s.schedule_times.join('、')} · ${s.schedule_timezone}`;
-  if(s?.schedule_mode==='off')return '手动扫描';
-  return interval?`定时扫描 · ${interval} 分钟`:'手动扫描';
 }
 function renderTask(interval) {
   if (!platform.active && snapshot) { renderScanSummary(interval); return; }
@@ -443,93 +431,6 @@ function loadSnapshotChanges() {
 }
 $('cancelResultLoading').addEventListener('click',cancelResultLoading);
 $('resultLoadingDialog').addEventListener('cancel',e=>{e.preventDefault();cancelResultLoading();});
-const headings={
-    interconnect:['CLUSTER / NETWORK','容器互联','管理容器的专用 IPv4 地址和访问规则。'],
-    services:['NODE / SERVICES','节点服务','启停服务，设置采集参数和容器挂载。'],
-    mihomo:['CLUSTER / PROXY','代理管理','配置订阅、模板和各节点的代理出口。'],
-    gpus:['GPU / MONITORING','GPU 管理','查看 GPU 状态、进程归属和最近 72 小时的使用记录。'],
-    'update-settings':['SYSTEM / UPDATES','更新设置','选择更新目标，查看版本和安装结果。'],
-    bastion:['CLUSTER / SHARE NODES','分享节点管理','查看成员的分享邀请和公钥状态。'],
-    cluster:['CLUSTER OVERVIEW','集群总控','选择节点查看资源和运行状态。'],
-    allocations:['CLUSTER / USER CONTAINERS','使用者容器','按使用者查看各节点的容器归属与数量。'],
-    members:['CLUSTER / MEMBERS','集群使用者','管理注册表、邀请码和节点权限。'],
-    containers:['CONTAINER MANAGEMENT','容器管理','创建、启停容器，查看 SSH 连接信息。'],
-    dashboard:['WORKSPACE OVERVIEW','总面板','查看当前节点的资源和运行状态。'],
-    overview:['STORAGE / SPACE USAGE','空间用量','查看分区、目录和容器的磁盘占用。'],
-    history:['STORAGE / SCAN HISTORY','扫描记录','查看过去的磁盘用量。'],
-    'scan-settings':['STORAGE / CONFIGURATION','扫描配置','设置扫描目录、时间和记录保留数量。'],
-    processes:['PROCESS MANAGEMENT','进程管理','查看进程树和所属容器。'],
-    settings:['WORKSPACE / SETTINGS','设置','管理工作台账号和权限。']
-  };
-function showPage(page,navigate=true) {
-  if(!platform.user || !Object.hasOwn(headings,page))return;
-  if(['services','scan-settings','update-settings','mihomo','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
-  const central=['cluster','allocations','bastion','interconnect','members','update-settings','mihomo','settings'].includes(page);
-  if(platform.nodeID&&central){window.location.href='/#'+page;return;}
-  if(!platform.nodeID&&!central)return;
-  const changed=platform.page!==page;
-  platform.page=page;
-  if(page!=='overview' && explorer)explorer.sync=null;
-  $('console').dataset.page=page;
-  const storage=['overview','history','scan-settings'].includes(page);
-  $('pageEyebrow').textContent=headings[page][0];$('pageTitle').textContent=headings[page][1];
-  $('pageDescription').textContent=headings[page][2];$('moduleCrumb').textContent=storage?'存储':headings[page][1];
-  document.title=`project alpha · ${headings[page][1]}`;
-  document.querySelectorAll('.platform-page').forEach(el=>el.hidden=el.id!==`page-${page}`);
-  document.querySelectorAll('.platform-nav [data-page]').forEach(el=>{const active=el.dataset.page===(storage?'overview':page);el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});
-  document.querySelectorAll('#storageNav [data-page]').forEach(el=>el.setAttribute('aria-current',el.dataset.page===page?'page':'false'));
-
-  $('storageNav').hidden=!storage;$('storageMonitor').hidden=!['overview','history'].includes(page);
-  $('scanActions').hidden=!['overview','history'].includes(page);$('hostInfo').hidden=!storage;$('dashboardRefresh').hidden=page!=='dashboard';
-  if(navigate && changed){window.history?.pushState(null,'',`#${page}`);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
-  if(changed && ['overview','dashboard','history'].includes(page) && platform.poll)syncState().catch(e=>{if(platform.user)message(e.message);});
-  if(page==='history' && changed)loadHistory().catch(e=>message(e.message));
-  if(page==='scan-settings' && !platform.config) loadSettings().catch(e=>message(e.message));
-  activatePage(page);
-}
-function activatePage(page) {
-  const modules=pageModules();
-  for(const [name,module] of Object.entries(modules)) {
-    if(name===page)module?.open?.();
-    else if(module?.leave)module.leave();
-    else if(name==='gpus'||name==='processes')module?.close?.();
-  }
-  if(page==='dashboard')window.DashboardUI?.render();
-  if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
-}
-window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));
-let historyRequest=0;
-async function loadHistory(more=false) {
-  const generation=platform.generation, request=++historyRequest;
-  const last=more && platform.history.at(-1);
-  const {jobs}=await api(last?`/api/jobs?before=${last.created_at}`:'/api/jobs');
-  if(generation!==platform.generation || request!==historyRequest)return;
-  const rows=last?platform.history.slice():[];
-  const known=new Set(rows.map(j=>j.id));
-  platform.history=rows.concat(jobs.filter(j=>!known.has(j.id) && !platform.deletedIDs.has(j.id)));
-  platform.historyExhausted=jobs.length<50;
-  renderHistory();
-}
-function renderHistory() {
-  $('jobsBody').innerHTML=platform.history.map(j=>`<tr class="${j.id===platform.loaded?'history-selected':''}">
-      <td>${esc(dateTime(j.created_at))}<span class="sub">${esc(j.created_by)} · ${esc(triggerNames[j.trigger]||j.trigger)} · ${esc(j.id.slice(0,8))}${j.snapshot_revision ? ` · 明细版本 ${j.snapshot_revision}` : ''}</span></td>
-      <td>
-      <span class="pill status-${esc(j.status)}">${esc(statusNames[j.status]||j.status)}</span>${j.warnings?`<span class="sub">${j.warnings} 条扫描提示</span>`:''}</td>
-      <td class="amount">${fmt(j.allocated)}</td>
-      <td>${j.status==='completed'?`<button data-open-job="${esc(j.id)}">查看结果</button> `:''}<button data-job-detail="${esc(j.id)}">详情</button>${platform.user && platform.user.role==='admin'?` <button class="danger" data-delete-job="${esc(j.id)}" ${['queued','running','cancelling'].includes(j.status)?'disabled title="扫描结束后可删除"':''}>删除</button>`:''}</td></tr>`).join('') ||
-    '<tr><td colspan="4" class="empty">还没有扫描记录。任务开始后会自动保存在这里。</td></tr>';
-  $('moreHistory').hidden=platform.historyExhausted || platform.history.length<50;
-}
-function openDeleteJob(id) {
-  if(!platform.user || platform.user.role!=='admin' || platform.deleting)return;
-  const job=platform.history.find(j=>j.id===id);
-  if(!job || ['queued','running','cancelling'].includes(job.status))return;
-  platform.deleteTarget=id;
-  $('deleteJobSummary').textContent=`${dateTime(job.created_at)} · ${statusNames[job.status] || job.status} · ${id.slice(0,8)}`;
-  $('deleteJobHint').textContent='将永久删除该记录、关联的目录扫描任务及结果文件，无法恢复。';
-  $('deleteJobError').textContent='';$('confirmDeleteJob').disabled=false;
-  $('deleteJobDialog').showModal();
-}
 function clearLoadedRecord(){
   if(platform.changesLoad)platform.changesLoad.controller.abort();
   platform.loadSequence++;platform.resultLoad=null;platform.changesLoad=null;
@@ -539,55 +440,6 @@ function clearLoadedRecord(){
   snapshot=null;usage=null;selected=null;query='';ownerFilter=null;stateFilter='all';tablePage=0;
   $('resultContent').hidden=true;$('firstScan').hidden=false;
   $('sourceBadge').textContent='尚未扫描';$('hostInfo').textContent='尚未完成扫描';
-}
-async function deleteJob() {
-  if(!platform.user || platform.user.role!=='admin' || !platform.deleteTarget || platform.deleting)return;
-  const id=platform.deleteTarget,generation=platform.generation;
-  platform.deleting=true;$('confirmDeleteJob').disabled=true;$('deleteJobError').textContent='';
-  try {
-    const result=await api(`/api/jobs/${encodeURIComponent(id)}`,{method:'DELETE'});
-    if(generation!==platform.generation)return;
-    const deleted=new Set(result.deleted_ids);
-    deleted.forEach(id=>platform.deletedIDs.add(id));
-    if(platform.resultLoad && deleted.has(platform.resultLoad.id))platform.resultLoad.controller.abort();
-    if(deleted.has(platform.loaded)) {
-      clearLoadedRecord();
-    }
-    platform.history=platform.history.filter(j=>!deleted.has(j.id));
-    platform.recent=platform.recent.filter(j=>!deleted.has(j.id));
-    if(deleted.has(platform.latest?.id))platform.latest=null;
-    $('jobDetails').hidden=true;$('jobDetails').innerHTML='';
-    $('deleteJobDialog').close();platform.deleteTarget=null;renderHistory();controls();
-    const note=result.cleanup_pending?'记录已删除，但部分结果文件清理失败，请检查服务日志。':`已删除 ${deleted.size} 条扫描记录。`;
-    try{await syncState();if(platform.page==='history')await loadHistory();message(note);}catch(error){message(note+' 刷新失败：'+error.message);}
-  } catch(error) {
-    if(generation===platform.generation)$('deleteJobError').textContent=error.message;
-  } finally {
-    if(generation===platform.generation){platform.deleting=false;$('confirmDeleteJob').disabled=false;}
-  }
-}
-$('confirmDeleteJob').addEventListener('click',deleteJob);
-$('closeDeleteJob').addEventListener('click',()=>{if(!platform.deleting){$('deleteJobDialog').close();platform.deleteTarget=null;}});
-$('deleteJobDialog').addEventListener('cancel',e=>{if(platform.deleting)e.preventDefault();else platform.deleteTarget=null;});
-async function jobDetails(id) {
-  const generation=platform.generation;
-  const j=await api(`/api/jobs/${encodeURIComponent(id)}`);
-  if(generation!==platform.generation || platform.deletedIDs.has(id))return;
-  $('jobDetails').hidden=false;$('jobDetails').innerHTML=`<h2>任务 ${esc(j.id.slice(0,8))} · ${esc(statusNames[j.status])}</h2><p>开始：${esc(dateTime(j.started_at))} / 结束：${esc(dateTime(j.finished_at))}</p>${j.error?`<p class="error-text">${esc(j.error)}</p>`:''}<h3>任务创建时的配置</h3><pre>${esc(JSON.stringify(j.config,null,2))}</pre><h3>最后进度</h3><pre>${esc(JSON.stringify(j.progress,null,2))}</pre>`;
-}
-async function loadSettings() {
-  const generation=platform.generation;
-  const result=await api('/api/settings');if(generation!==platform.generation)return;platform.config=result;
-  const c=result.value;
-  $('cfgRoots').value=c.root.join('\n');$('cfgExcludes').value=c.exclude.join('\n');$('cfgDocker').checked=!c.no_docker;
-  $('cfgScanBackend').value=c.scan_backend;$('cfgDockerRoot').checked=c.include_docker_root;$('cfgDepth').value=c.max_depth;$('cfgNodes').value=c.max_nodes;
-  $('cfgScanMode').value=c.scan_mode;
-  $('cfgTimeout').value=c.docker_timeout;$('cfgOwnerLabel').value=c.owner_label;$('cfgInterval').value=c.interval_minutes;
-  $('cfgScheduleMode').value=c.schedule_mode;$('cfgRetainRecords').value=c.retain_records;
-  $('cfgScheduleTimes').value=c.schedule_times.join('\n');$('cfgScheduleTimezone').value=c.schedule_timezone;
-  for(let day=0;day<7;day++)$('cfgWeekday'+day).checked=c.schedule_weekdays.includes(day);
-  scanScheduleControls();
-  $('settingsStatus').textContent=`已保存配置 · 版本 ${result.revision}`;
 }
 async function loadAccounts() {
   const generation=platform.generation;
@@ -624,41 +476,6 @@ $('startScan').addEventListener('click',()=>act(async()=>{
 $('cancelScan').addEventListener('click',()=>act(async()=>{if(!platform.active)return;await api(`/api/jobs/${platform.active.id}/cancel`,{method:'POST',body:'{}'});message('扫描已取消，之前完成的结果仍可查看。');await syncState();},$('cancelScan')));
 $('refresh').addEventListener('click',()=>act(async()=>{const loaded=platform.loaded,revision=snapshot && snapshot.revision;platform.skippedAutoLoad=null;if(await syncState()===false)return;if(loaded && loaded===platform.loaded && (snapshot && snapshot.revision)===revision){if(!await loadSnapshotChanges())return;}message('已刷新扫描记录与容器归属。');},$('refresh')));
 $('latestResult').addEventListener('click',()=>act(async()=>{if(platform.latest && await loadJob(platform.latest.id))showPage('overview');}));
-$('reloadHistory').addEventListener('click',()=>act(()=>loadHistory(),$('reloadHistory')));
-$('moreHistory').addEventListener('click',()=>act(()=>loadHistory(true),$('moreHistory')));
-function scanScheduleControls(){
-  const mode=$('cfgScheduleMode').value;
-  $('cfgIntervalFields').hidden=mode!=='interval';$('cfgInterval').disabled=mode!=='interval';
-  $('cfgCalendarFields').hidden=mode!=='calendar';$('cfgScheduleTimezone').disabled=mode!=='calendar';
-}
-$('cfgScheduleMode').addEventListener('change',scanScheduleControls);
-$('reloadSettings').addEventListener('click',()=>act(()=>loadSettings(),$('reloadSettings')));
-$('settingsForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
-  if(!platform.config)throw Error('请先载入扫描配置');
-  const lines=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
-  const value={
-    scan_backend:$('cfgScanBackend').value,
-    scan_mode:$('cfgScanMode').value,
-    root:lines('cfgRoots'),
-    exclude:lines('cfgExcludes'),
-    no_docker:!$('cfgDocker').checked,
-    include_docker_root:$('cfgDockerRoot').checked,
-    max_depth:Number($('cfgDepth').value),
-    max_nodes:Number($('cfgNodes').value),
-    docker_timeout:Number($('cfgTimeout').value),
-    owner_label:$('cfgOwnerLabel').value.trim(),
-    interval_minutes:Number($('cfgInterval').value),
-    schedule_mode:$('cfgScheduleMode').value,
-    schedule_times:lines('cfgScheduleTimes'),
-    schedule_weekdays:[0,1,2,3,4,5,6].filter(day=>$('cfgWeekday'+day).checked),
-    schedule_timezone:$('cfgScheduleTimezone').value.trim(),
-    retain_records:Number($('cfgRetainRecords').value)
-  };
-  const generation=platform.generation;
-  const result=await api('/api/settings',{method:'PUT',body:JSON.stringify({value,revision:platform.config.revision})});
-  if(generation!==platform.generation)return;platform.config=result;
-  $('settingsStatus').textContent=`保存成功 · 版本 ${platform.config.revision}`;message('扫描配置已保存，将应用于下一次任务。');await syncState();
-},$('saveSettings'));});
 $('createUserForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value,password:$('newPassword').value,role:$('newRole').value})});
   $('createUserForm').reset();await loadAccounts();message('账号已创建。');
@@ -686,7 +503,7 @@ async function expandLeaf(path) {
     await syncState();
   } catch(error) {
     if(generation===platform.generation){
-      if(explorer?.sync?.path===path)explorer.sync=null;
+      stopDirectorySync(path);
       platform.expandError={job:id,path,message:error.message};message(error.message);
     }
   } finally {

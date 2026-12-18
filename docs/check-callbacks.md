@@ -16,6 +16,6 @@
 
 ## 调用图
 
-`bind` 和 `register` 只记录装配位置。可达性检查遍历 `callback` 及全部已知的同步 `candidate`。`go` 启动单独处理。`platform.Database.Transaction` 的匿名事务体归入外围函数，具名回调按调用点连接。
+`bind` 和 `register` 只记录装配位置。可达性检查遍历 `callback` 及全部已知的同步 `candidate`。`go` 启动单独处理。只有一个回调形参、回调接收 `*database/sql.Tx` 且仅直接同步调用它时，匿名事务体归入外围函数，具名回调按调用点连接。判断不依赖包、接收者、函数或形参的名称。
 
 `functions[].unresolved` 还包含标准库等未映射的选择器调用，与回调违规分开计数。新增绑定方式时补[回调测试](../scripts/archcheck/test_callbacks.py)。

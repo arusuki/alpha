@@ -29,7 +29,7 @@ class ProgressTest(unittest.TestCase):
         self.source = self.root/'internal/storage/scan.go'
         self.source.parent.mkdir(parents=True)
         rules = json.loads((HERE/'rules.json').read_text())
-        rules.update(remote_calls={}, max_complexity=1)
+        rules['max_complexity'] = 1
         (self.root/'rules.json').write_text(json.dumps(rules))
 
     def git(self, *args):
@@ -93,3 +93,33 @@ class ProgressTest(unittest.TestCase):
         self.source.with_name('extra.go').write_text('package storage\nfunc extra(){ if a {} }')
         self.assertTrue(self.check(0, '--changed', '--staged')['passed'])
         self.assertFalse(self.check(1, '--changed')['passed'])
+
+    def test_modified_read_write_must_improve_even_if_measurement_is_flat(self):
+        ddl = self.source.with_suffix('.sql')
+        ddl.write_text('CREATE TABLE tasks(id INTEGER);')
+        self.baseline('func getTask(){ query("UPDATE tasks SET id=1") }')
+        self.write('func getTask(){ query("UPDATE tasks SET id=2") }')
+        result = self.check(1, '--changed')
+        self.assertEqual(result['changes'], [])
+        self.assertTrue(result['findings'][0]['must_repair'])
+        self.git('add', 'internal')
+        self.write('func getTask(){ query("SELECT id FROM tasks") }')
+        self.check(0, '--changed')
+        self.check(1, '--changed', '--staged')
+
+    def test_unregistered_cross_file_write_staged_only(self):
+        (self.root/'dist').mkdir()
+        owner = self.root/'dist/cart.js'
+        owner.write_text("const cart={}; function reset(){cart.lines=[]}")
+        self.git('add', 'dist')
+        self.baseline('func clean(){}')
+        other = owner.with_name('checkout.js')
+        other.write_text("function pay(){cart.lines.push(item)}")
+        self.git('add', 'dist')
+        other.write_text("function pay(){reset()}")
+        working = self.check(0, '--changed')
+        self.assertFalse(working['findings'])
+        staged = self.check(1, '--staged', '--changed')
+        self.assertEqual([f['rule'] for f in staged['findings']], ['JS_SHARED'])
+        self.assertIn('js:cart.lines', staged['affected'])
+        self.assertEqual(len(staged['resources']['js:cart.lines']['assign']), 2)

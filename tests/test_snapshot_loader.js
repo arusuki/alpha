@@ -27,8 +27,12 @@ const read=options=>{context.options=options;return vm.runInContext("SnapshotLoa
  source=JSON.stringify(viewFixture(data,target));
  assert((await read()).usage.inspect(target).node.loaded);
  // The browser must trust server totals, without recomputing a partial tree.
- const supplied=viewFixture(data);supplied.usage.exclusive=987654321;source=JSON.stringify(supplied);
- assert.equal((await read()).usage.exclusive,987654321);
+ const supplied=viewFixture(data);
+ const totals={exclusive:987654321,shared:451,crossOwner:43,unrelated:123};
+ Object.assign(supplied.usage,totals);
+ source=JSON.stringify(supplied);
+ const restored=await read();
+ for(const [field,value] of Object.entries(totals))assert.equal(restored.usage[field],value,field);
  controller.abort();await assert.rejects(read({signal:controller.signal}),e=>e.name==='AbortError');
  status=403;source=JSON.stringify({error:'forbidden'});await assert.rejects(read(),e=>e.status===403&&e.message==='forbidden');status=200;
  source='{bad';await assert.rejects(read(),SyntaxError);

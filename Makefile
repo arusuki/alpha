@@ -39,10 +39,10 @@ bin/arch-tools/.ready: scripts/archcheck/tools.json scripts/archcheck/install.py
 	touch "$@"
 
 check check-changed: bin/archcheck bin/arch-tools/.ready
-	python3 scripts/archcheck/check.py $(if $(filter check-changed,$@),--changed) $(if $(BASELINE),--baseline "$(BASELINE)") $(if $(BASE_REF),--base-ref "$(BASE_REF)") $(if $(CHECK_OUT),--out "$(CHECK_OUT)")
+	python3 scripts/archcheck/check.py --behavior $(if $(filter check-changed,$@),--changed) $(if $(BASELINE),--baseline "$(BASELINE)") $(if $(BASE_REF),--base-ref "$(BASE_REF)") $(if $(CHECK_OUT),--out "$(CHECK_OUT)")
 
 check-staged: bin/archcheck bin/arch-tools/.ready
-	python3 scripts/archcheck/check.py --staged --changed --out bin/check-staged
+	python3 scripts/archcheck/check.py --behavior --staged --changed --out bin/check-staged
 
 check-test: bin/archcheck bin/arch-tools/.ready
 	python3 -m unittest discover -s scripts/archcheck -p 'test_*.py'

@@ -7,17 +7,26 @@ from pathlib import Path
 import subprocess
 import sys
 
+import behavior
 import clones
 import graph
 import gate
+import organization
 
 HERE = Path(__file__).resolve().parent
 # Fixed at the first scan of dcda33a. Never rebase the scale on HEAD.
 ZERO_POINT = 400
 LABELS = {
+    'DB_BOUNDARY': '跨包直读业务表',
+    'JS_SHARED': '多个模块写同一状态',
+    'JS_API_HUB': '单模块聚集多个 API 资源',
+    'CLIENT_MODEL': '跨语言重复计算候选',
+    'JS_HUB': '同一状态对象包含多个独立写入组',
+    'UI_REGISTRY': '页面注册契约不完整',
+    'API_CONTRACT': '路由、实现与消费者不一致',
     'STATE_INVALID': '状态值或转换违反契约',
     'STATE_MISSING': '规定的转换或条件缺失',
-    'STATE_WRITER': '未声明的字段或状态写入者',
+    'STATE_WRITER': '同一状态转换有多个写入者',
     'IMPORT_API': '超出跨包接口约定',
     'IMPORT_DIRECTION': '包依赖方向越界',
     'IMPORT_REACH': '独立命令引入其他角色',
@@ -49,36 +58,58 @@ LABELS = {
 }
 
 
+# Offer a concrete repair and an observable acceptance criterion for each risk.
+REPAIRS = {
+    'JS_API_HUB': '按资源定位调用方，先收拢同一资源的请求和状态更新，再检查页面是否只做编排。',
+    'DB_BOUNDARY': '先查资源索引里的读写入口，复用已有投影或注入查询接口，避免引入反向依赖。',
+    'JS_SHARED': '确定唯一的状态写入模块。页面切换、重置和后台更新也要经过同一入口。',
+    'LOCK_IO': '锁内取快照，锁外请求，重新上锁校验版本。补慢节点和并发修改测试。',
+    'READ_WRITE': '分离查询和写入，由命令入口显式触发副作用。测试只读请求不写库、不下发更新。',
+    'RESPONSE_WRITE': '把写操作移出响应回调，验证重放响应不会重复提交。',
+    'ENTRY': '确认谁负责状态转换。让 HTTP 与后台入口提交同一命令，验证并发、取消和重试。',
+    'STATE_UNKNOWN': '用条件 UPDATE 明确前态，检查受影响行数，补失败回滚和竞争测试。',
+    'STATE': '收拢到状态转换入口，保留事务边界与前态条件。',
+    'SHARED': '指定表的写入模块，其他调用方使用同一事务接口。',
+    'HUB': '按拥有的状态、锁与生命周期提取独立组件，避免把方法改写成传入同一对象的函数。',
+    'FANOUT': '将同一职责的调用交给其所属模块，删除平行实现。',
+    'COMPLEXITY': '先删除失用分支，再按职责提取有独立输入输出的操作。',
+    'IMPORT_DIRECTION': '将共同依赖下沉或注入小接口，验证命令依赖图。',
+    'IMPORT_REACH': '沿最短路径切断跨角色依赖，复查独立命令的传递依赖。',
+    'CALLBACK_UNKNOWN': '明确回调绑定与空值处理，补齐组装入口。',
+    'CALLBACK_AMBIGUOUS': '检查是否混用了不同职责的回调，确认真实调用目标。',
+}
+
+
 def project_score(count):
     return max(0, 100 * (ZERO_POINT - count) / ZERO_POINT)
 
 
-def collect(binary, rules, historical=False):
+def collect(binary, rules, config=HERE):
     files = gate.sources()
     go = [p for p in files if p.suffix == '.go']
     if not go:
         raise ValueError('未找到 Go 源文件，请在仓库根目录运行')
     raw = subprocess.check_output([binary, *go])
     records = [json.loads(line) for line in raw.splitlines()]
-    symbols = {f['Name'] for r in records for f in r['Functions'] or []}
-    missing = sorted(set(rules['remote_calls']) - symbols)
-    if missing and not historical:
-        raise ValueError('远程调用入口不存在，请检查规则配置 ' + ', '.join(missing))
     if not 0 < rules['clone_similarity'] <= 1 or not 0 <= rules['field_jaccard'] <= 1:
         raise ValueError('相似度阈值无效')
-    for key in ['duplicate_tokens', 'duplicate_lines', 'sql_min_chars', 'max_complexity', 'max_depth', 'clone_nodes']:
+    for key in ['max_state_groups', 'max_api_domains', 'shared_fields', 'duplicate_tokens', 'duplicate_lines', 'sql_min_chars', 'max_complexity', 'max_depth', 'clone_nodes']:
         if rules[key] < 1:
             raise ValueError(f'{key} 必须为正数')
-    rules = dict(rules, imports=json.loads((HERE/'imports.json').read_text()),
-                 state_contracts=json.loads((HERE/'state_contracts.json').read_text()),
+    rules = dict(rules, imports=json.loads((config/'imports.json').read_text()),
+                 state_contracts=json.loads((config/'state_contracts.json').read_text()),
                  tools=json.loads((HERE/'tools.json').read_text()))
     report = graph.analyze(records, files, rules)
+    report['resources'] = organization.index(report['edges'])
     paths = [Path(r['File']) for r in records] + [p for p in files if p.suffix == '.js']
     def clone_hit(rule, subject, score, locations, detail, **extra):
         report['findings'].append(dict(rule=rule, subject=subject, score=score,
                                        locations=locations, detail=detail, **extra))
     report['duplication'] = clones.analyze(paths, rules, clone_hit)
     report['findings'].sort(key=lambda x: (x['rule'], -x['score'], x['subject'], x['locations']))
+    for finding in report['findings']:
+        if finding['rule'] in REPAIRS:
+            finding['repair'] = REPAIRS[finding['rule']]
     report['passed'] = not report['findings']
     report['score'] = project_score(len(report['findings']))
     report['rules'] = rules
@@ -108,11 +139,26 @@ def compare(report, before):
             for k in sorted(old.keys() | new.keys()) if old.get(k) != new.get(k)]
 
 
+def classify(report, before):
+    old = collections.Counter()
+    new = collections.Counter()
+    for data, totals in ((before, old), (report, new)):
+        for item in data['findings']:
+            totals[item['rule'], item['subject']] += item['score']
+    for item in report['findings']:
+        key = item['rule'], item['subject']
+        if item.get('touched') and old[key] and new[key] == old[key]:
+            item['unchanged'] = True
+            item['must_repair'] = item['rule'] in gate.REPAIR
+
+
 def scan(args):
     binary = Path(args.binary).resolve()
-    rules = json.loads(args.rules.read_text())
     base = before = None
     with ExitStack() as stack:
+        current = stack.enter_context(gate.snapshot(None)) if args.staged else None
+        config = current/'scripts/archcheck' if args.staged and args.behavior else HERE
+        rules = json.loads((args.rules or config/'rules.json').read_text())
         if args.baseline:
             before = json.loads(args.baseline.read_text())
             if not isinstance(before, dict) or not isinstance(before.get('findings'), list):
@@ -120,23 +166,32 @@ def scan(args):
         elif args.base_ref or args.changed:
             base = stack.enter_context(gate.snapshot(args.base_ref or 'HEAD'))
             with gate.in_tree(base):
-                before = collect(binary, rules, historical=True)
+                before = collect(binary, rules, config=config)
         if args.staged:
-            current = stack.enter_context(gate.snapshot(None))
             stack.enter_context(gate.in_tree(current))
-        report = collect(binary, rules)
+        report = collect(binary, rules, config=config)
+        if args.behavior:
+            report['behavior'] = behavior.verify()
         if base:
+            report['policy_changes'] = gate.policy_changes(base)
             ranges = gate.modified_lines(base, gate.sources())
+            report['affected'] = list(organization.affected(report['resources'], ranges))
             for item in report['findings']:
                 if loc := gate.touched_location(item, ranges, report['budgets']):
                     item['touched'] = loc
     if before is not None:
+        classify(report, before)
         report['changes'] = compare(report, before)
         report['baseline_score'] = project_score(len(before['findings']))
         if args.changed:
             report['incremental_passed'] = (
-                len(report['findings']) <= len(before['findings'])
+                not any(f.get('must_repair') for f in report['findings'])
+                and len(report['findings']) <= len(before['findings'])
                 and all(d['after'] < d['before'] for d in report['changes']))
+    if not all(t['passed'] for t in report.get('behavior', {}).values()):
+        report['passed'] = False
+        if args.changed:
+            report['incremental_passed'] = False
     return report
 
 
@@ -148,7 +203,22 @@ def summary(report):
     result = f'全量检查{full} · {score}'
     if 'incremental_passed' in report:
         result += ' · 增量检查' + ('通过' if report['incremental_passed'] else '未通过')
+    if 'behavior' in report:
+        ok = sum(t['passed'] for t in report['behavior'].values())
+        result += f" · 行为契约 {ok}/{len(report['behavior'])}"
     return result
+
+
+def guidance(report):
+    if report.get('policy_changes'):
+        yield '契约变更 · 父提交已按新规则重扫，分差含口径变化 · '+', '.join(report['policy_changes'])
+    for name, test in report.get('behavior', {}).items():
+        if not test['passed']:
+            yield f"行为契约失败 · {name} · {test['command']}"
+    for x in report['findings']:
+        if x.get('unchanged'):
+            action = '必须改善' if x['must_repair'] else '涉及的旧问题未改善'
+            yield f"{action} · {x['rule']} {x['subject']} · {x['touched']} · {x.get('repair', x['detail'])}"
 
 
 def render(report):
@@ -160,7 +230,10 @@ def render(report):
            f"多目标 {callbacks['ambiguous']} 个，未完整解析 {callbacks['unknown']} 个。",
            f"检查 {len(machines)} 个字段的 {sum(m['writes'] for m in machines.values())} 个写入事件，"
            f"其中 {sum(m.get('unproven', 0) for m in machines.values())} 个无法证明合法，按错误处理。", '',
-           '| 规则 | 检查项 | 数量 |', '| --- | --- | ---: |']
+           '']
+    if notes := list(guidance(report)):
+        out.extend(['## 本次处理', '', *('- '+line for line in notes), ''])
+    out.extend(['| 规则 | 检查项 | 数量 |', '| --- | --- | ---: |'])
     groups = {k: [x for x in hits if x['rule'] == k] for k in LABELS}
     for k, title in LABELS.items():
         out.append(f'| {k} | {title} | {len(groups[k])} |')
@@ -170,9 +243,13 @@ def render(report):
             out.append(f"- `{d['key']}` {d['before']} → {d['after']}")
     for k, title in LABELS.items():
         out.extend(['', f'## {k} · {title}', ''])
+        if groups[k] and k in REPAIRS:
+            out.extend(['建议 · '+REPAIRS[k], ''])
         for x in groups[k]:
             marker = f"本次涉及 `{x['touched']}` · " if 'touched' in x else ''
             out.append(f"- {marker}**{x['score']}** `{x['subject']}` {x['detail']}")
+            for field, users in sorted(x.get('field_users', {}).items()):
+                out.append(f"  - 字段 `{field}` · "+'、'.join(users))
             for path in x.get('paths', []):
                 out.append('  - ' + path[0]['loc'] + ' · ' + ' → '.join([path[0]['from']]+[p['to'] for p in path]))
             if 'fields' in x:
@@ -184,15 +261,17 @@ def render(report):
                 for e in report['states'][x['subject']]:
                     targets = e.get('targets') or [e['target']]
                     out.append(f"  - `{e['writer']}` {e['guard']} → {targets} · {e['check']} · {e['loc']}")
+    out.extend(organization.section(report))
     return '\n'.join(out)+'\n'
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--binary', default='bin/archcheck')
-    p.add_argument('--rules', type=Path, default=HERE/'rules.json')
+    p.add_argument('--rules', type=Path)
     p.add_argument('--out', type=Path, default=Path('bin/check'))
     p.add_argument('--changed', action='store_true', help='拒绝新增或恶化的违规，默认与 HEAD 比较')
+    p.add_argument('--behavior', action='store_true', help='验证候选版本的行为契约')
     p.add_argument('--staged', action='store_true', help='检查 Git 暂存区')
     compare_to = p.add_mutually_exclusive_group()
     compare_to.add_argument('--baseline', type=Path)
@@ -215,7 +294,20 @@ def main():
             group = [x for x in report['findings'] if x['rule'] == k]
             print(f'{k:21} {len(group):4}  {title}  {group[0]["subject"] if group else ""}')
     for item in report['findings']:
-        if item.get('touched'):
+        if item['rule'] in ('JS_HUB','API_CONTRACT','UI_REGISTRY',
+                            'JS_SHARED','DB_BOUNDARY','JS_API_HUB','CLIENT_MODEL') and (
+                not args.changed or item.get('touched') or any(
+                    c['key']==item['rule']+' '+item['subject'] and c['after']>c['before']
+                    for c in report.get('changes', []))):
+            print(f"{item['rule']} {item['subject']} · {item['locations'][0]} · {item['detail']}")
+    if report.get('affected'):
+        print(f"本次涉及 {len(report['affected'])} 个资源 · 详见报告的资源与调用方")
+        for key in report['affected'][:6]:
+            print(key+' · '+organization.describe(report['resources'][key]))
+    for note in guidance(report):
+        print(note)
+    for item in report['findings']:
+        if item.get('touched') and not item.get('unchanged'):
             print(f"本次涉及 {item['rule']} {item['subject']} · {item['touched']}")
     print(f'关系图见 {dest}/index.html，报告见 {dest}/report.md 和 {dest}/report.json')
     for d in report.get('changes', []):

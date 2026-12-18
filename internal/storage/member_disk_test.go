@@ -125,11 +125,23 @@ func TestMemberDiskOwnershipAndDirectoryBoundary(t *testing.T) {
 	for _, query := range []string{"?owner=lin", "?container=", base + "&container=" + other.ID, "?path=/", base + "&offset=0", base + "&path=/&offset=-1", "?%ZZ=1"} {
 		call(query, 400)
 	}
-	// The cached view must apply the latest owner override on every detail request.
-	if err := p.db.setOwner(mine.ID, "lin", "test"); err != nil {
+	// Reject duplicate ownership without changing the cached permissions.
+	var conflict *httpapi.Error
+	if err := p.db.setOwner(mine.ID, other.Owner, "test"); !errors.As(err, &conflict) || conflict.Status != 409 {
+		t.Fatalf("expected an ownership conflict, got %v", err)
+	}
+	call(base, 200)
+	// Release the other container first. Both overrides must affect cached views.
+	if err := p.db.setOwner(other.ID, "", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.db.setOwner(mine.ID, other.Owner, "test"); err != nil {
 		t.Fatal(err)
 	}
 	call(base, 403)
+	user.Username = "member:" + other.Owner
+	call(base, 200)
+	call("?container="+other.ID, 403)
 	user.Username = "administrator"
 	call("", 403)
 }

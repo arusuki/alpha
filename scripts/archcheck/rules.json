@@ -1,9 +1,4 @@
 {
-  "remote_calls": {
-    "cluster.Control.call": [2, 3],
-    "cluster.Control.request": [2, 3],
-    "cluster.Control.proxy": null
-  },
   "read_names": "^(get|list|load|probe|read|lookup|fetch|overview|query)([A-Z]|$)",
   "state_fields": "(^|_)(status|state|phase|pending)$",
   "sql_min_chars": 60,
@@ -23,5 +18,7 @@
   "field_jaccard": 0.7,
   "assertions": 3,
   "long_js_line": 500,
+  "max_state_groups": 3,
+  "max_api_domains": 4,
   "ui_calls": 5
 }

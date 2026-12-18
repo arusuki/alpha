@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 import subprocess
 
+import relations
+import routes
+
 
 def frontend(paths, rules, edge, emit):
     if not paths:
@@ -28,10 +31,15 @@ def frontend(paths, rules, edge, emit):
     return reports
 
 
-def analyze(records, files, rules, edge, emit):
+def analyze(records, files, rules, edge, emit, remote=()):
     sources = [(r['File'], r['Quality'] or []) for r in records]
     scripts = [p for p in files if p.suffix == '.js']
-    sources.extend((r['file'], r['metrics']) for r in frontend(scripts, rules, edge, emit))
+    reports = frontend(scripts, rules, edge, emit)
+    relations.frontend(reports, edge, emit, rules['max_api_domains'])
+    relations.client_models(records, reports, rules['shared_fields'], emit)
+    routes.analyze(records, reports, edge, emit, remote)
+    relations.state_groups(reports, rules['max_state_groups'], emit)
+    sources.extend((r['file'], r['metrics']) for r in reports)
     result = {}
     for path, metrics in sources:
         for m in metrics:

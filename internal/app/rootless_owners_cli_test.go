@@ -72,10 +72,10 @@ func TestRootlessSnapshotDoesNotConsumePrimarySlot(t *testing.T) {
 	if _, err := db.SQL.Exec(`INSERT INTO owners VALUES(?,'alice');
  INSERT INTO rootless_container_owners VALUES(?,?,1,'admin');
  INSERT INTO jobs(id,status,trigger,created_by,created_at,config) VALUES('job','completed','manual','admin',1,'{}');
- INSERT INTO snapshot_records VALUES('job',1,'/',?)`, parent, child, parent, `{"containers":[{"id":"`+child+`","rootless":true,"owner":"alice"}]}`); err != nil {
+ INSERT INTO snapshot_records VALUES('job',1,'/',?)`, parent, child, parent, `{"schema_version":6,"containers":[{"id":"`+child+`","rootless":true,"owner":"alice"}]}`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, parent, "alice") }); err != nil {
+	if err := db.Transaction(func(tx *sql.Tx) error { return db.CheckContainerOwner(tx, parent, "alice") }); err != nil {
 		t.Fatal("child consumed primary quota", err)
 	}
 	if err := db.Transaction(func(tx *sql.Tx) error { return newContainerHandler(db).UnassignOwner(tx, "alice") }); err != nil {

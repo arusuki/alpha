@@ -48,16 +48,17 @@ func enqueue() { query("INSERT INTO jobs VALUES ('queued')") }
     def test_method_identity_and_lock_boundaries(self):
         self.scan("""
 import "sync"
+import "net/http"
 type Client struct{ mu sync.Mutex }
 type Local struct{}
 const url = "/api/v1"
-func (c Client) send(method, path string){}
+func (c Client) send(method, path string){r,_:=http.NewRequest(method,path,nil);http.DefaultClient.Do(r)}
 func (c Local) send(method, path string){}
 func (c Client) probe(){ c.mu.Lock(); defer c.mu.Unlock(); c.submit() }
 func (c Client) submit(){ c.send("PUT", url+"/task") }
 func (c Client) read(){ c.mu.Lock(); c.mu.Unlock(); c.send("GET", url) }
 func (c Local) probe(){ c.send("PUT", url) }
-""", remote_calls={'demo.Client.send': [0, 1]})
+""")
         self.assertIn(('LOCK_IO', 'demo.Client.probe / c.mu'), self.results)
         self.assertNotIn(('LOCK_IO', 'demo.Client.read / c.mu'), self.results)
         self.assertNotIn(('READ_WRITE', 'demo.Local.probe'), self.results)
@@ -165,7 +166,6 @@ func outer(){
             (root/'internal/storage/schema.sql').write_text('CREATE TABLE tasks (value TEXT);')
             source = root/'internal/storage/api.go'
             rules = json.loads((HERE/'rules.json').read_text())
-            rules['remote_calls'] = {}
             (root/'rules.json').write_text(json.dumps(rules))
             cmd = [sys.executable, HERE/'check.py', '--binary', BINARY, '--rules', 'rules.json']
 
@@ -189,7 +189,6 @@ func outer(){
 
     def test_unknowns_fail_on_their_own(self):
         rules = json.loads((HERE/'rules.json').read_text())
-        rules['remote_calls'] = {}
         cmd = [sys.executable, HERE/'check.py', '--binary', BINARY, '--rules', 'rules.json']
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -199,9 +198,9 @@ func outer(){
             for code, ddl, expected in [
                     ('func call(cb func()){ cb() }', '', 'CALLBACK_UNKNOWN'),
                     ('func a(){}; func b(){}; func run(){f:=a; f=b; f()}', '', 'CALLBACK_AMBIGUOUS'),
-                    ('func queueMemberWork(){'
-                     'db.Exec("UPDATE member_work SET pending=1")}',
-                     'CREATE TABLE member_work(pending INTEGER);', 'STATE_UNKNOWN')]:
+                    ('func publish(){'
+                     'db.Exec("UPDATE invoices SET pending=1")}',
+                     'CREATE TABLE invoices(pending INTEGER);', 'STATE_UNKNOWN')]:
                 (app/'main.go').write_text('package cluster\n'+code)
                 (app/'schema.sql').write_text(ddl)
                 result = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
@@ -218,6 +217,93 @@ func outer(){
         self.assertEqual([e['legal'] for e in observed], [True, False])
         with self.assertRaises(ValueError):
             evaluate([], contracts)
+
+    def test_anonymous_spawn_keeps_argument_effects_in_caller(self):
+        r = self.scan("""
+import "sync"
+import "net/http"
+var mu sync.Mutex
+func send(method,path string){r,_:=http.NewRequest(method,path,nil);http.DefaultClient.Do(r)}
+func getTask(){ mu.Lock(); defer mu.Unlock(); go func(){send("POST","/api/task")}() }
+func arg() int { send("PUT","/api/arg"); return 1 }
+func getArg(){ go func(n int){}(arg()) }
+""")
+        self.assertNotIn(('LOCK_IO','demo.getTask / mu'), self.results)
+        self.assertNotIn(('READ_WRITE','demo.getTask'), self.results)
+        self.assertIn(('READ_WRITE','demo.getArg'), self.results)
+        self.assertTrue(any(e['kind']=='spawn' and e['to']=='demo.getTask#go' for e in r['edges']))
+
+    def test_resource_consumer_and_dispatch_must_agree(self):
+        r = self.scan("""
+import "regexp"
+var route = regexp.MustCompile(`^/api/jobs/([a-f0-9]{32})(/view|/old|/missing)?$`)
+func serve(path string){action:=route.FindStringSubmatch(path)[2]; switch action {case "/view","/old","/private":}}
+""", js="""
+apiURL(`/api/jobs/${id}/view${query}`);
+api(`/api/jobs/${id}/missing`);
+// api('/api/jobs/123/old')
+""")
+        self.assertEqual({sub for k, sub in self.results if k=='API_CONTRACT'},
+                         {'/api/jobs/{id}/old','/api/jobs/{id}/missing','/api/jobs/{id}/private'})
+        self.assertTrue(any(e['kind']=='request' and e['to'].endswith('/view') for e in r['edges']))
+
+    def test_independent_mutations_are_not_named_domains(self):
+        js = """
+function pages(){ return {home:window.HomeUI, broken:window.MissingUI}; }
+window.HomeUI={open(){}};
+function choose(){ basket.a=1; basket.b=2; }
+function price(){ basket.c=1; basket.d=2; }
+function checkout(){ Object.assign(basket,{e:1,f:2}); }
+function deliver(){ basket.g++; basket.h.push(3); }
+"""
+        r = self.scan('func run(){}', js=js)
+        self.assertEqual({k for k,_ in self.results}, {'UI_REGISTRY','JS_HUB'})
+        self.assertTrue(any(e['kind']=='register' and e['to']=='ui:HomeUI' for e in r['edges']))
+        self.scan('func run(){}', js=js.replace('basket.g','freight.g').replace('basket.h','freight.h'))
+        self.assertNotIn('JS_HUB', {k for k,_ in self.results})
+
+    def test_http_effect_follows_arguments_not_names(self):
+        result = self.scan("""
+import h "net/http"
+import "sync"
+var guard sync.Mutex
+func dispatch(path,verb string){
+    r,_:=h.NewRequestWithContext(ctx,verb,origin+path,nil)
+    client.Do(r)
+}
+func forward(method, address string){dispatch(address,method)}
+func getInvoice(){ guard.Lock(); defer guard.Unlock(); forward(h.MethodPut,"/api/invoices") }
+func getDraft(){guard.Lock();defer guard.Unlock(); h.NewRequest("POST","/api/drafts",nil)}
+func readAsync(){guard.Lock();defer guard.Unlock(); go forward("POST","/api/async")}
+func getReport(){forward("GET","/api/invoices")}
+""")
+        self.assertEqual({(k,name) for k,name in self.results if k in ('LOCK_IO','READ_WRITE')},
+                         {('LOCK_IO','demo.getInvoice / guard'),('READ_WRITE','demo.getInvoice')})
+        self.assertTrue(any(e['kind']=='http' and e['from']=='demo.getInvoice'
+                            and e['to']=='PUT /api/invoices' for e in result['edges']))
+
+    def test_direct_send_and_request_reuse(self):
+        self.scan("""
+import "net/http"
+func readAudit(){
+    req,_:=http.NewRequest("POST","/api/events",nil)
+    http.DefaultClient.Do(req)
+    req,_=http.NewRequest("GET","/api/events",nil)
+    http.DefaultClient.Do(req)
+}
+""")
+        self.assertIn(('READ_WRITE','demo.readAudit'), self.results)
+
+    def test_new_state_column_does_not_require_writer_registration(self):
+        r = self.scan("""
+func renameMe(){ db.Exec("UPDATE invoices SET phase='paid' WHERE phase='due'") }
+""", ddl="CREATE TABLE invoices(phase TEXT)")
+        self.assertFalse(self.results)
+        self.assertFalse(r['machines']['invoices.phase']['modeled'])
+        self.scan("""
+func unsafe(){ db.Exec("UPDATE invoices SET phase='paid'") }
+""", ddl="CREATE TABLE invoices(phase TEXT)")
+        self.assertTrue(any(k=='STATE_UNKNOWN' for k,_ in self.results))
 
     def test_baseline(self):
         def report(subject, count):

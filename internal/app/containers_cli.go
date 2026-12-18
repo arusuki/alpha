@@ -14,7 +14,7 @@ import (
 
 func newContainerHandler(db *platform.Database) *containers.Handler {
 	h := containers.NewHandler(db)
-	h.CheckOwner = platform.CheckContainerOwner
+	h.CheckOwner = db.CheckContainerOwner
 	h.ReadOwner = func(id, fallback string) (string, error) {
 		var owner string
 		err := db.SQL.QueryRow("SELECT owner FROM owners WHERE container_id=?", id).Scan(&owner)
@@ -23,8 +23,8 @@ func newContainerHandler(db *platform.Database) *containers.Handler {
 		}
 		return owner, err
 	}
-	h.Owner = platform.SetContainerOwner
-	h.UnassignOwner = containers.UnassignOwner
+	h.Owner = db.SetContainerOwner
+	h.UnassignOwner = func(tx *sql.Tx, owner string) error { return containers.UnassignOwner(db, tx, owner) }
 	return h
 }
 

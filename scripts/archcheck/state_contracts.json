@@ -10,19 +10,15 @@
       "cancelled": ["queued"],
       "interrupted": ["queued"]
     },
-    "writers": {
-      "storage.Store.queueJob": ["queued"],
-      "storage.jobChange.apply": ["running", "failed", "cancelling", "cancelled", "interrupted", "completed"]
-    },
-    "required": [
-      ["storage.Store.queueJob", "queued", ["INSERT", "completed", "failed", "cancelled", "interrupted"]],
-      ["storage.jobChange.apply", "cancelling", ["queued", "running"]],
-      ["storage.jobChange.apply", "cancelled", ["cancelling"]],
-      ["storage.jobChange.apply", "running", ["queued"]],
-      ["storage.jobChange.apply", "failed", ["queued", "running"]],
-      ["storage.jobChange.apply", "completed", ["running"]],
-      ["storage.jobChange.apply", "interrupted", ["queued", "running", "cancelling"]]
-    ]
+    "required": {
+      "queued": ["INSERT", "completed", "failed", "cancelled", "interrupted"],
+      "cancelling": ["queued", "running"],
+      "cancelled": ["cancelling"],
+      "running": ["queued"],
+      "failed": ["queued", "running"],
+      "completed": ["running"],
+      "interrupted": ["queued", "running", "cancelling"]
+    }
   },
   "member_node_resources.state": {
     "initial": ["pending"],
@@ -34,17 +30,9 @@
       "deleting": ["deleting", "failed", "deleted"],
       "deleted": []
     },
-    "writers": {
-      "cluster.Control.initProvision#h.Members.Reserve": ["pending"],
-      "cluster.Control.initProvision": ["pending"],
-      "cluster.Control.applyMemberNode": ["running", "failed", "ready", "pending", "deleting", "deleted"],
-      "cluster.Control.dispatchMemberResource": ["pending"]
-    },
-    "required": [
-      ["cluster.Control.initProvision#h.Members.Reserve", "pending", ["INSERT"]],
-      ["cluster.Control.initProvision", "pending", ["running"]],
-      ["cluster.Control.dispatchMemberResource", "pending", ["failed"]]
-    ]
+    "required": {
+      "pending": ["failed"]
+    }
   },
   "member_access.invite_state": {
     "initial": ["pending"],
@@ -56,15 +44,9 @@
       "accepted": ["accepted", "deleted"],
       "deleted": []
     },
-    "writers": {
-      "bastion.Handler.Reserve": ["pending"],
-      "bastion.Handler.Apply": ["creating", "pending", "unknown", "invited", "deleted"],
-      "bastion.Handler.Refresh": ["pending", "invited", "accepted"],
-      "cluster.Control.initProvision": ["unknown"]
-    },
-    "required": [
-      ["cluster.Control.initProvision", "unknown", ["creating"]]
-    ]
+    "required": {
+      "unknown": ["creating"]
+    }
   },
   "member_access.key_state": {
     "initial": ["pending"],
@@ -72,12 +54,6 @@
       "pending": ["pending", "ready", "deleted"],
       "ready": ["pending", "ready", "deleted"],
       "deleted": []
-    },
-    "writers": {
-      "bastion.Handler.Reserve": ["pending"],
-      "bastion.Handler.ChangeMemberKeys": ["pending"],
-      "bastion.Handler.SyncKeys": ["ready"],
-      "bastion.Handler.Apply": ["ready", "deleted"]
     }
   },
   "member_key_sync.state": {
@@ -86,28 +62,20 @@
       "pending": ["pending", "ready", "failed"],
       "ready": ["pending"],
       "failed": ["pending", "failed", "ready"]
-    },
-    "writers": {
-      "cluster.Control.changeMemberKeys#bastion.Handler.ChangeMemberKeys.arg2": ["pending"],
-      "cluster.Control.syncMemberKeys": ["ready", "failed"]
     }
   },
   "member_work.pending": {
     "initial": ["1"],
-    "transitions": {"0": ["1"], "1": ["1", "0"]},
-    "writers": {
-      "cluster.queueMemberWork": ["1"],
-      "cluster.Control.initProvision": ["1"],
-      "cluster.finishMemberDeletion": ["0"],
-      "cluster.processMemberWork": ["0"]
+    "transitions": {
+      "0": ["1"],
+      "1": ["1", "0"]
     }
   },
   "members.status": {
     "initial": ["active"],
-    "transitions": {"active": ["deleting"], "deleting": ["deleting"]},
-    "writers": {
-      "members.Store.registerWithToken": ["active"],
-      "cluster.Control.dispatchMemberResource": ["deleting"]
+    "transitions": {
+      "active": ["deleting"],
+      "deleting": ["deleting"]
     }
   }
 }

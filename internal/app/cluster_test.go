@@ -209,7 +209,7 @@ func TestUnassignPreservesOtherOwnerOverridesAndHistoricalContainers(t *testing.
 	if _, err = db.SQL.Exec("INSERT INTO jobs(id,status,trigger,created_by,created_at,finished_at,config) VALUES(?,'completed','manual','admin',1,2,'{}')", job); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.SQL.Exec("INSERT INTO snapshot_records VALUES(?,1,'/srv',?)", job, `{"containers":[{"id":"scan-only","owner":"alice"},{"id":"reassigned","owner":"alice"}]}`); err != nil {
+	if _, err = db.SQL.Exec("INSERT INTO snapshot_records VALUES(?,1,'/srv',?)", job, `{"schema_version":6,"containers":[{"id":"scan-only","owner":"alice"},{"id":"reassigned","owner":"alice"}]}`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.SQL.Exec("INSERT INTO managed_containers VALUES('reassigned','unix:///test.sock','daemon','reassigned','alice','{}','fingerprint','create','',1,3)"); err != nil {

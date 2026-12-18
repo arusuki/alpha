@@ -371,6 +371,9 @@ function showEntry(index) {
   document.querySelectorAll('.map-tile[data-storage-entry], .map-state-tile[data-storage-entry]').forEach(el => el.classList.toggle('entry-selected',Number(el.dataset.storageEntry) === index));
 }
 const directoryInterval = 5*60*1000;
+function stopDirectorySync(path) {
+  if(explorer && (path===undefined || explorer.sync?.path===path))explorer.sync=null;
+}
 function syncOpenDirectory() {
   const sync=explorer?.sync;
   if(!sync || document.hidden || window.StorageWorkspace?.visible() || !$('containerDialog').open || platform.page!=='overview')return;
