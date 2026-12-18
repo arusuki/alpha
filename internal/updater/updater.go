@@ -113,7 +113,6 @@ func runCLI(ctx context.Context, args []string, out io.Writer) error {
 	p.BoolVar(&o.prerelease, "prerelease", false, "纳入预发布版本，按发布时间选择")
 	p.BoolVar(&o.databaseOnly, "database-only", false, "离线备份并原地升级数据库，不更新二进制")
 	p.BoolVar(&o.servicesOnly, "services-only", false, "只同步 worker 已部署的服务容器，目标 tag 必须与主程序版本一致")
-	showVersion := p.Bool("version", false, "显示更新器版本")
 	p.Usage = func() {
 		fmt.Fprintf(out, `用法：
   alpha-updater --data-dir DIR --bin-dir DIR [--role ROLE] [--check]
@@ -131,18 +130,8 @@ GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
 `, platform.DatabaseVersion)
 		p.PrintDefaults()
 	}
-	if err := p.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if run, err := buildinfo.ParseFlags(p, args); !run {
 		return err
-	}
-	if p.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", p.Args())
-	}
-	if *showVersion {
-		fmt.Fprintln(out, buildinfo.String("alpha-updater"))
-		return nil
 	}
 	if err := o.resolveCLI(); err != nil {
 		return err

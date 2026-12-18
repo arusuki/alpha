@@ -106,7 +106,6 @@ func serve(ctx context.Context, args []string) error {
 		fmt.Fprint(p.Output(), serveHelp)
 		p.PrintDefaults()
 	}
-	version := p.Bool("version", false, "显示版本并退出")
 	directory := os.Getenv("PROJECT_ALPHA_DATA_DIR")
 	if directory == "" {
 		directory = "data"
@@ -124,18 +123,8 @@ func serve(ctx context.Context, args []string) error {
 	tetragonSocket := p.String("tetragon-socket", process.DefaultSocket, "容器进程监控使用的 Tetragon gRPC Unix socket")
 	var hosts stringFlags
 	p.Var(&hosts, "allowed-host", "允许访问的其他主机名，可重复指定")
-	if err := p.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
+	if run, err := buildinfo.ParseFlags(p, args); !run {
 		return err
-	}
-	if p.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %v", p.Args())
-	}
-	if *version {
-		fmt.Fprintln(os.Stdout, buildinfo.String("project-alpha"))
-		return nil
 	}
 	if *port < 0 || *port > 65535 {
 		return fmt.Errorf("invalid port")

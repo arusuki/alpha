@@ -205,52 +205,11 @@ var userRoute = regexp.MustCompile(`^/api/users/([a-f0-9]{32})$`)
 func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	route, method := r.URL.Path, r.Method
 	db := s.DB
-	failure := func(err error) (int, any, error) { return 0, nil, err }
 	if method == "GET" && route == "/api/session" {
-		configured, err := db.Configured()
-		if err != nil {
-			return failure(err)
-		}
-		if !configured {
-			return 200, object{"setup_required": true}, nil
-		}
-		session, err := db.Session(httpapi.SessionToken(r))
-		if err != nil {
-			var api *httpapi.Error
-			if errors.As(err, &api) && api.Status == 401 {
-				return 200, object{"setup_required": false, "user": nil}, nil
-			}
-			return failure(err)
-		}
-		return 200, object{"setup_required": false, "user": session.User, "csrf": session.CSRF}, nil
+		return s.sessionInfo(r)
 	}
-	if method == "POST" && (route == "/api/setup" || route == "/api/login") {
-		value, err := httpapi.RequestBody(w, r)
-		if err != nil {
-			return failure(err)
-		}
-		if err = s.checkAttempts(r); err != nil {
-			return failure(err)
-		}
-		if route == "/api/setup" {
-			if _, err = db.CreateUser(value, "setup", true); err != nil {
-				return failure(err)
-			}
-		}
-		var name, password string
-		if json.Unmarshal(value["username"], &name) != nil || json.Unmarshal(value["password"], &password) != nil || string(value["username"]) == "null" || string(value["password"]) == "null" {
-			return failure(httpapi.NewError(400, "账号或密码格式无效"))
-		}
-		token, session, err := db.Login(name, password)
-		if err != nil {
-			return failure(err)
-		}
-		s.mu.Lock()
-		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-		delete(s.attempts, ip)
-		s.mu.Unlock()
-		s.cookie(w, token)
-		return 200, object{"user": session.User, "csrf": session.CSRF}, nil
+	if setup := route == "/api/setup"; method == "POST" && (setup || route == "/api/login") {
+		return s.login(w, r, setup)
 	}
 	if public, ok := s.Module.(PublicModule); ok {
 		status, value, err := public.DispatchPublic(w, r)
@@ -260,36 +219,14 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 	}
 	session, err := db.Session(httpapi.SessionToken(r))
 	if err != nil {
-		return failure(err)
+		return 0, nil, err
+	}
+	if err := authorize(r, session); err != nil {
+		return 0, nil, err
 	}
 	user := session.User
-	admin := user.Role == "admin"
-	if method != "GET" {
-		if !hmac.Equal([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRF)) {
-			return failure(httpapi.NewError(403, "会话校验失败，请重新登录"))
-		}
-		if route != "/api/logout" && route != "/api/password" && !admin {
-			return failure(httpapi.NewError(403, "此操作需要管理员权限"))
-		}
-	}
-	if (route == "/api/users" || route == "/api/audit") && !admin {
-		return failure(httpapi.NewError(403, "此操作需要管理员权限"))
-	}
 	if method == "POST" && (route == "/api/logout" || route == "/api/password") {
-		value, err := httpapi.RequestBody(w, r)
-		if err != nil {
-			return failure(err)
-		}
-		if route == "/api/logout" {
-			err = db.Logout(httpapi.SessionToken(r))
-		} else {
-			err = db.ChangePassword(user.ID, httpapi.FieldString(value, "old_password"), httpapi.FieldString(value, "new_password"))
-		}
-		if err != nil {
-			return failure(err)
-		}
-		s.cookie(w, "")
-		return 200, object{"ok": true}, nil
+		return s.endSession(w, r, user, route == "/api/logout")
 	}
 	if route == "/api/users" {
 		if method == "GET" {
@@ -299,7 +236,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 		if method == "POST" {
 			value, err := httpapi.RequestBody(w, r)
 			if err != nil {
-				return failure(err)
+				return 0, nil, err
 			}
 			user, err := db.CreateUser(value, user.Username, false)
 			return 201, user, err
@@ -308,7 +245,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 	if match := userRoute.FindStringSubmatch(route); method == "PATCH" && match != nil {
 		value, err := httpapi.RequestBody(w, r)
 		if err != nil {
-			return failure(err)
+			return 0, nil, err
 		}
 		err = db.UpdateUser(match[1], value, user.Username)
 		return 200, object{"ok": true}, err
@@ -318,4 +255,90 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 		return 200, object{"events": events}, err
 	}
 	return s.Module.Dispatch(w, r, user)
+}
+
+func (s *Server) sessionInfo(r *http.Request) (int, any, error) {
+	db := s.DB
+	configured, err := db.Configured()
+	if err != nil {
+		return 0, nil, err
+	}
+	if !configured {
+		return 200, object{"setup_required": true}, nil
+	}
+	session, err := db.Session(httpapi.SessionToken(r))
+	if err != nil {
+		var api *httpapi.Error
+		if errors.As(err, &api) && api.Status == 401 {
+			return 200, object{"setup_required": false, "user": nil}, nil
+		}
+		return 0, nil, err
+	}
+	return 200, object{"setup_required": false, "user": session.User, "csrf": session.CSRF}, nil
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request, setup bool) (int, any, error) {
+	db := s.DB
+	value, err := httpapi.RequestBody(w, r)
+	if err != nil {
+		return 0, nil, err
+	}
+	if err = s.checkAttempts(r); err != nil {
+		return 0, nil, err
+	}
+	if setup {
+		if _, err = db.CreateUser(value, "setup", true); err != nil {
+			return 0, nil, err
+		}
+	}
+	var name, password string
+	if json.Unmarshal(value["username"], &name) != nil || json.Unmarshal(value["password"], &password) != nil || string(value["username"]) == "null" || string(value["password"]) == "null" {
+		return 0, nil, httpapi.NewError(400, "账号或密码格式无效")
+	}
+	token, session, err := db.Login(name, password)
+	if err != nil {
+		return 0, nil, err
+	}
+	s.mu.Lock()
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	delete(s.attempts, ip)
+	s.mu.Unlock()
+	s.cookie(w, token)
+	return 200, object{"user": session.User, "csrf": session.CSRF}, nil
+}
+
+func authorize(r *http.Request, session *Session) error {
+	route, method := r.URL.Path, r.Method
+	user := session.User
+	admin := user.Role == "admin"
+	if method != "GET" {
+		if !hmac.Equal([]byte(r.Header.Get("X-CSRF-Token")), []byte(session.CSRF)) {
+			return httpapi.NewError(403, "会话校验失败，请重新登录")
+		}
+		if route != "/api/logout" && route != "/api/password" && !admin {
+			return httpapi.NewError(403, "此操作需要管理员权限")
+		}
+	}
+	if (route == "/api/users" || route == "/api/audit") && !admin {
+		return httpapi.NewError(403, "此操作需要管理员权限")
+	}
+	return nil
+}
+
+func (s *Server) endSession(w http.ResponseWriter, r *http.Request, user User, logout bool) (int, any, error) {
+	db := s.DB
+	value, err := httpapi.RequestBody(w, r)
+	if err != nil {
+		return 0, nil, err
+	}
+	if logout {
+		err = db.Logout(httpapi.SessionToken(r))
+	} else {
+		err = db.ChangePassword(user.ID, httpapi.FieldString(value, "old_password"), httpapi.FieldString(value, "new_password"))
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	s.cookie(w, "")
+	return 200, object{"ok": true}, nil
 }
