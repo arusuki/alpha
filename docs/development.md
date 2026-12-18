@@ -31,8 +31,9 @@ make -C ctools/dram-bw -j test
 ### 提交检查
 
 1. 新检出安装 [pre-commit](https://pre-commit.com/)，执行一次 `pre-commit install`。
-2. Go 改动运行 `make fmt-check`。失败时运行 `make fmt`，检查差异并重新暂存。格式化会先展开多语句块，再运行 gofumpt 和 goimports。工具版本见 [Makefile](../Makefile)，配置见 [.golangci.yml](../.golangci.yml)。
-3. 提交前运行 `make check-staged`。失败时先修复报告中的问题。
+2. 暂存前运行 `make check-changed`。它先格式化新增或改动的 Go 文件，包括未被忽略的未跟踪文件。`make check` 会先运行全仓 `make fmt`。两者即使检查失败也保留格式修正。只检查格式用 `make fmt-check`。
+3. 提交钩子自动格式化本次暂存的 Go 文件，先拆分同一行的多个语句，再运行 gofumpt 和 goimports。若产生改写，pre-commit 会中止本次提交。核对差异，重新暂存需要提交的部分后再提交。钩子不会执行 git add。部分暂存时，若格式修正与未暂存编辑冲突，pre-commit 会撤回修正以保留原编辑。
+4. 提交前运行 `make check-staged`。失败时先修复报告中的问题。
 
 ### 集成测试
 

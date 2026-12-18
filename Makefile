@@ -2,7 +2,7 @@ GOLANGCI_VERSION := v2.15.0
 GOLANGCI_LINT := $(CURDIR)/bin/golangci-lint-$(GOLANGCI_VERSION)/golangci-lint
 GOFMTBLOCKS := $(CURDIR)/bin/gofmtblocks
 
-.PHONY: tools fmt fmt-check lint
+.PHONY: tools fmt fmt-changed fmt-staged fmt-check lint
 
 tools: $(GOLANGCI_LINT) $(GOFMTBLOCKS)
 
@@ -17,6 +17,9 @@ $(GOFMTBLOCKS): scripts/gofmtblocks/main.go
 fmt: tools
 	"$(GOFMTBLOCKS)" -w
 	"$(GOLANGCI_LINT)" fmt ./...
+
+fmt-changed fmt-staged: tools
+	python3 scripts/format_go.py "$@" "$(GOFMTBLOCKS)" "$(GOLANGCI_LINT)"
 
 fmt-check: tools
 	"$(GOFMTBLOCKS)"
@@ -38,7 +41,11 @@ bin/arch-tools/.ready: scripts/archcheck/tools.json scripts/archcheck/install.py
 	python3 scripts/archcheck/install.py
 	touch "$@"
 
-check check-changed: bin/archcheck bin/arch-tools/.ready
+# Finish formatting before building the checker, including under make -j.
+check: fmt
+check-changed: fmt-changed
+check check-changed:
+	$(MAKE) --no-print-directory bin/archcheck bin/arch-tools/.ready
 	python3 scripts/archcheck/check.py --behavior $(if $(filter check-changed,$@),--changed) $(if $(BASELINE),--baseline "$(BASELINE)") $(if $(BASE_REF),--base-ref "$(BASE_REF)") $(if $(CHECK_OUT),--out "$(CHECK_OUT)")
 
 check-staged: bin/archcheck bin/arch-tools/.ready

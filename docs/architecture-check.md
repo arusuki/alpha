@@ -2,9 +2,9 @@
 
 | 命令 | 通过条件 |
 | --- | --- |
-| `make check-changed` | 工作区相对 HEAD 无新增或恶化的违规，总数不增加，触及的高风险旧问题须改善，行为契约通过。含未跟踪源码 |
+| `make check-changed` | 先格式化改动的 Go 文件。工作区相对 HEAD 无新增或恶化的违规，总数不增加，触及的高风险旧问题须改善，行为契约通过。含未跟踪源码 |
 | `make check-staged` | 暂存区相对 HEAD 满足同一条件。失败不得提交 |
-| `make check` | 全仓静态零违规且行为契约全部通过 |
+| `make check` | 先运行全仓 `make fmt`。全仓静态零违规且行为契约全部通过 |
 | `make check-test` | 检查器正反例通过 |
 | `make check-state` | Linux 测试数据库的[实际状态转换](check-states.md#运行期交叉验证)合法 |
 
