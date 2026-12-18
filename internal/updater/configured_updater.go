@@ -81,16 +81,16 @@ func prepareConfiguredUpdater(command, binDir, role string) (*configuredUpdater,
 	return &configuredUpdater{Path: path, Hash: hash}, nil
 }
 
-func (p *configuredUpdater) lock(binDir string) (func(), error) {
+func (p *configuredUpdater) lock(binDir string) (*os.File, error) {
 	if p == nil {
-		return func() {}, nil
+		return nil, nil
 	}
 	dir, err := filepath.EvalSymlinks(binDir)
 	if err != nil {
 		return nil, err
 	}
 	if filepath.Dir(p.Path) == dir {
-		return func() {}, nil // Already held by the binary installer.
+		return nil, nil // Already held by the binary installer.
 	}
 	f, err := os.OpenFile(filepath.Join(filepath.Dir(p.Path), ".alpha-updater.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -100,7 +100,7 @@ func (p *configuredUpdater) lock(binDir string) (func(), error) {
 		f.Close()
 		return nil, fmt.Errorf("another updater is using the configured updater directory: %w", err)
 	}
-	return func() { f.Close() }, nil
+	return f, nil
 }
 
 // Run within install's journal, before containers and the database commit. Use

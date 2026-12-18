@@ -41,22 +41,9 @@ func TestDetailScanMetadataAndGuard(t *testing.T) {
 			t.Fatalf("accepted forbidden path %s", path)
 		}
 	}
-	c = fullScanConfig(defaultConfig())
-	if !c.IncludeDockerRoot || !containsString(c.Root, "/") {
-		t.Fatal("production baseline is not full disk")
-	}
 }
 
-func containsString(a []string, s string) bool {
-	for _, v := range a {
-		if v == s {
-			return true
-		}
-	}
-	return false
-}
-
-func TestAgentUsageMatchesFrontend(t *testing.T) {
+func TestStorageUsageMatchesFrontend(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
 		t.Skip("node unavailable")
 	}

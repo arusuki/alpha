@@ -28,7 +28,6 @@ type Handler struct {
 	serviceRun        command
 	mountControl      func(context.Context, ServiceConfig, []string) (string, error)
 	mu                sync.Mutex
-	chatBinary        func() ([]byte, error)
 	permissionCommand func(context.Context, string, ...string) *exec.Cmd
 	// Owner integrates the platform's shared ownership overlay in the same transaction.
 	Owner      func(*sql.Tx, string, string) error
@@ -43,11 +42,14 @@ func NewHandler(db *platform.Database) *Handler {
 }
 
 func IsRoute(path string) bool {
-	return path == "/api/containers" || strings.HasPrefix(path, "/api/containers/")
+	return path == httpapi.ContainersPath || strings.HasPrefix(path, "/api/containers/")
+}
+
+func containerConflict(err error) (int, any, error) {
+	return 0, nil, httpapi.NewError(409, err.Error())
 }
 
 func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
-	fail := func(err error) (int, any, error) { return 0, nil, httpapi.NewError(409, err.Error()) }
 	if r.Method != "GET" && user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
@@ -65,7 +67,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	defer cancel()
 	cfg, err := h.config()
 	if err != nil {
-		return fail(err)
+		return containerConflict(err)
 	}
 	path := r.URL.Path
 	if path == "/api/containers/candidates" && r.Method == "GET" {
@@ -78,169 +80,211 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if path == "/api/containers/permissions" {
 		return h.permissions(w, r.WithContext(ctx), user, cfg)
 	}
-	if strings.HasPrefix(path, "/api/containers/members/") {
-		id := strings.TrimPrefix(path, "/api/containers/members/")
-		if memberID, ok := strings.CutSuffix(id, "/cli"); ok {
-			return h.configureMemberCLI(w, r.WithContext(ctx), user, memberID)
-		}
+	if strings.HasPrefix(path, httpapi.MemberContainerPrefix) {
+		id := strings.TrimPrefix(path, httpapi.MemberContainerPrefix)
 		if memberID, ok := strings.CutSuffix(id, "/password"); ok {
 			return h.resetMemberPassword(w, r.WithContext(ctx), user, memberID)
 		}
 		return h.memberOperation(w, r.WithContext(ctx), user, cfg, id)
 	}
+	request := containerRequest{handler: h, writer: w, request: r.WithContext(ctx), user: user}
 	if path == "/api/containers/settings" {
-		if user.Role != "admin" {
-			return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
-		}
-		if r.Method == "GET" {
-			return 200, cfg, nil
-		}
-		if r.Method == "PUT" {
-			var next Config
-			if err = httpapi.DecodeBody(w, r, &next); err != nil {
-				return 0, nil, err
-			}
-			if err = next.validate(); err != nil {
-				return fail(err)
-			}
-			records, e := h.records()
-			if e != nil {
-				return fail(e)
-			}
-			if len(records) > 0 && next.Endpoint != cfg.Endpoint {
-				return fail(fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管"))
-			}
-			err = h.db.Transaction(func(tx *sql.Tx) error {
-				raw, _ := json.Marshal(next)
-				if _, e := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", string(raw)); e != nil {
-					return e
-				}
-				return platform.Audit(tx, user.Username, "container.settings", "修改容器创建配置")
-			})
-			if err != nil {
-				return fail(err)
-			}
-			return 200, next, nil
-		}
+		return request.settings(cfg)
 	}
-	if path == "/api/containers" && r.Method == "GET" {
+	if path == httpapi.ContainersPath {
+		return request.collection(cfg)
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/api/containers/"), "/")
+	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
+		return request.action(parts[0], parts[1])
+	}
+	return 0, nil, httpapi.NewError(404, "接口不存在")
+}
+
+type containerRequest struct {
+	handler *Handler
+	writer  http.ResponseWriter
+	request *http.Request
+	user    platform.User
+}
+
+func (q containerRequest) settings(cfg Config) (int, any, error) {
+	h, w, r, user := q.handler, q.writer, q.request, q.user
+	var err error
+	if user.Role != "admin" {
+		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
+	}
+	if r.Method == "GET" {
+		return 200, cfg, nil
+	}
+	if r.Method == "PUT" {
+		var next Config
+		if err = httpapi.DecodeBody(w, r, &next); err != nil {
+			return 0, nil, err
+		}
+		if err = next.validate(); err != nil {
+			return containerConflict(err)
+		}
+		records, e := h.records()
+		if e != nil {
+			return containerConflict(e)
+		}
+		if len(records) > 0 && next.Endpoint != cfg.Endpoint {
+			return containerConflict(fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管"))
+		}
+		err = h.db.Transaction(func(tx *sql.Tx) error {
+			raw, _ := json.Marshal(next)
+			if _, e := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", string(raw)); e != nil {
+				return e
+			}
+			return platform.Audit(tx, user.Username, "container.settings", "修改容器创建配置")
+		})
+		if err != nil {
+			return containerConflict(err)
+		}
+		return 200, next, nil
+	}
+	return 0, nil, httpapi.NewError(404, "接口不存在")
+}
+
+func (q containerRequest) collection(cfg Config) (int, any, error) {
+	h, w, r, user := q.handler, q.writer, q.request, q.user
+	ctx := r.Context()
+	if r.Method == "GET" {
 		v, e := h.list(ctx, cfg)
 		if e != nil {
-			return fail(e)
+			return containerConflict(e)
 		}
 		return 200, v, nil
 	}
-	if path == "/api/containers" && r.Method == "POST" {
+	if r.Method == "POST" {
 		var req CreateRequest
-		if err = httpapi.DecodeBody(w, r, &req); err != nil {
+		if err := httpapi.DecodeBody(w, r, &req); err != nil {
 			return 0, nil, err
 		}
 		value, e := h.create(ctx, cfg, req, user.Username)
 		if e != nil {
-			return fail(e)
+			return containerConflict(e)
 		}
 		return 201, h.containerServiceResult(ctx, value["id"].(string), value), nil
 	}
-	parts := strings.Split(strings.TrimPrefix(path, "/api/containers/"), "/")
-	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
-		action := parts[1]
-		if action != "start" && action != "stop" && action != "restart" && action != "delete" && action != "release" && action != "initialize" {
-			return 0, nil, httpapi.NewError(404, "接口不存在")
+	return 0, nil, httpapi.NewError(404, "接口不存在")
+}
+
+func (q containerRequest) action(id, action string) (int, any, error) {
+	h, w, r, user := q.handler, q.writer, q.request, q.user
+	ctx := r.Context()
+	switch action {
+	case "start", "stop", "restart", "delete", "release", "initialize":
+	default:
+		return 0, nil, httpapi.NewError(404, "接口不存在")
+	}
+	var req struct {
+		Confirm  string `json:"confirm"`
+		Password string `json:"password"`
+	}
+	if err := httpapi.DecodeBody(w, r, &req); err != nil {
+		return 0, nil, err
+	}
+	records, e := h.records()
+	if e != nil {
+		return containerConflict(e)
+	}
+	for _, record := range records {
+		if record.ID != id {
+			continue
 		}
-		var req struct {
-			Confirm  string `json:"confirm"`
-			Password string `json:"password"`
+
+		if action == "delete" || action == "release" {
+			if err := h.checkRemoval(record, req.Confirm); err != nil {
+				return containerConflict(err)
+			}
 		}
-		if err = httpapi.DecodeBody(w, r, &req); err != nil {
-			return 0, nil, err
-		}
-		records, e := h.records()
-		if e != nil {
-			return fail(e)
-		}
-		for _, record := range records {
-			if record.ID != parts[0] {
-				continue
-			}
-			if (action == "delete" || action == "release") && req.Confirm != record.Name {
-				return fail(fmt.Errorf("请填写完整容器名 %s 确认操作", record.Name))
-			}
-			if action == "delete" || action == "release" {
-				var linked bool
-				if err := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM link_claims WHERE container=?)", record.ID).Scan(&linked); err != nil {
-					return fail(err)
-				}
-				if linked {
-					return fail(fmt.Errorf("请先退出容器互联"))
-				}
-				if err := h.checkServiceMounts(record.ID); err != nil {
-					return fail(err)
-				}
-			}
-			if action == "release" { // Releasing a missing container never calls Docker.
-				err = h.removeRecord(record, user.Username, "release")
-				if err != nil {
-					return fail(err)
-				}
-				return 200, map[string]bool{"ok": true}, nil
-			}
-			c, e := h.verify(ctx, record)
-			if e != nil {
-				return fail(e)
-			}
-			if action == "initialize" {
-				if record.Initialized || record.Gate == "" {
-					return fail(fmt.Errorf("此容器不需要初始化"))
-				}
-				pass, e := password(req.Password)
-				if e != nil {
-					return fail(e)
-				}
-				if !c.State.Running {
-					if _, e = h.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); e != nil {
-						return fail(e)
-					}
-				}
-				if e = h.initialize(ctx, record, pass, user.Username); e != nil {
-					return fail(e)
-				}
-				return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"password": pass, "port": record.Spec.Port, "name": record.Name}), nil
-			}
-			if !record.Initialized && action != "delete" && action != "stop" {
-				return fail(fmt.Errorf("容器尚未完成密码初始化，请先执行初始化"))
-			}
-			if c.State.Paused || c.State.Restarting || c.State.Dead {
-				return fail(fmt.Errorf("容器当前为 %s，请先在 Docker 中恢复正常状态", c.State.Status))
-			}
-			args := []string{action, record.ID}
-			if action == "delete" {
-				if c.State.Running {
-					return fail(fmt.Errorf("容器仍在运行，请先停止，再删除；不会强制删除"))
-				}
-				args = []string{"rm", record.ID}
-			}
-			if action == "stop" || action == "restart" {
-				args = []string{action, "--time", "10", record.ID}
-			}
-			if _, err = h.run(ctx, record.Endpoint, args, ""); err != nil {
-				return fail(err)
-			}
-			if action == "delete" {
-				err = h.removeRecord(record, user.Username, action)
-			} else {
-				err = platform.Audit(h.db.SQL, user.Username, "container."+action, record.Name+" ("+record.ID+")")
-			}
+		if action == "release" { // Releasing a missing container never calls Docker.
+			err := h.removeRecord(record, user.Username, "release")
 			if err != nil {
-				return fail(fmt.Errorf("Docker 操作已完成，但管理记录/审计写入失败，请刷新核对: %w", err))
-			}
-			if action == "start" || action == "restart" {
-				return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"ok": true}), nil
+				return containerConflict(err)
 			}
 			return 200, map[string]bool{"ok": true}, nil
 		}
-		return 0, nil, httpapi.NewError(404, "容器未接管，不能执行管理操作")
+		c, e := h.verify(ctx, record)
+		if e != nil {
+			return containerConflict(e)
+		}
+		if action == "initialize" {
+			return h.initializeRecord(ctx, record, c.State.Running, req.Password, user.Username)
+		}
+		return h.changeContainer(ctx, record, c, action, user.Username)
 	}
-	return 0, nil, httpapi.NewError(404, "接口不存在")
+	return 0, nil, httpapi.NewError(404, "容器未接管，不能执行管理操作")
+}
+
+func (h *Handler) checkRemoval(record Record, confirm string) error {
+	if confirm != record.Name {
+		return fmt.Errorf("请填写完整容器名 %s 确认操作", record.Name)
+	}
+	var linked bool
+	if err := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM link_claims WHERE container=?)", record.ID).Scan(&linked); err != nil {
+		return err
+	}
+	if linked {
+		return fmt.Errorf("请先退出容器互联")
+	}
+	return h.checkServiceMounts(record.ID)
+}
+
+func (h *Handler) initializeRecord(ctx context.Context, record Record, running bool, requested, actor string) (int, any, error) {
+	if record.Initialized || record.Gate == "" {
+		return containerConflict(fmt.Errorf("此容器不需要初始化"))
+	}
+	pass, e := password(requested)
+	if e != nil {
+		return containerConflict(e)
+	}
+	if !running {
+		if _, e = h.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); e != nil {
+			return containerConflict(e)
+		}
+	}
+	if e = h.initialize(ctx, record, pass, actor); e != nil {
+		return containerConflict(e)
+	}
+	return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"password": pass, "port": record.Spec.Port, "name": record.Name}), nil
+}
+
+func (h *Handler) changeContainer(ctx context.Context, record Record, c inspection, action, actor string) (int, any, error) {
+	var err error
+	if !record.Initialized && action != "delete" && action != "stop" {
+		return containerConflict(fmt.Errorf("容器尚未完成密码初始化，请先执行初始化"))
+	}
+	if c.State.Paused || c.State.Restarting || c.State.Dead {
+		return containerConflict(fmt.Errorf("容器当前为 %s，请先在 Docker 中恢复正常状态", c.State.Status))
+	}
+	args := []string{action, record.ID}
+	if action == "delete" {
+		if c.State.Running {
+			return containerConflict(fmt.Errorf("容器仍在运行，请先停止，再删除；不会强制删除"))
+		}
+		args = []string{"rm", record.ID}
+	}
+	if action == "stop" || action == "restart" {
+		args = []string{action, "--time", "10", record.ID}
+	}
+	if _, err = h.run(ctx, record.Endpoint, args, ""); err != nil {
+		return containerConflict(err)
+	}
+	if action == "delete" {
+		err = h.removeRecord(record, actor, action)
+	} else {
+		err = platform.Audit(h.db.SQL, actor, "container."+action, record.Name+" ("+record.ID+")")
+	}
+	if err != nil {
+		return containerConflict(fmt.Errorf("Docker 操作已完成，但管理记录/审计写入失败，请刷新核对: %w", err))
+	}
+	if action == "start" || action == "restart" {
+		return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"ok": true}), nil
+	}
+	return 200, map[string]bool{"ok": true}, nil
 }
 
 func (h *Handler) removeRecord(r Record, actor, action string) error {

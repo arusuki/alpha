@@ -24,6 +24,17 @@ import (
 	"project-alpha/internal/platform"
 )
 
+const fixtureSchema = 47
+
+func fixtureSQL(t *testing.T, module string) string {
+	t.Helper()
+	b, err := os.ReadFile("testdata/v0.8.4/" + module + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func oldDatabase(t *testing.T, role string) *platform.Database {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,22 +45,18 @@ func oldDatabase(t *testing.T, role string) *platform.Database {
 	modules := []string{"platform", "mihomo"}
 	switch role {
 	case "control":
-		modules = append(modules, "agent", "members", "bastion", "tailscale", "cluster", "assistant", "assistant_settings")
+		modules = append(modules, "agent", "members", "bastion", "tailscale", "cluster", "assistant", "assistant_settings", "member_assistant", "chat_cli_control")
 	case "worker":
-		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners")
+		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners", "chat_cli_worker")
 	case "registry":
 		modules = append(modules, "registry")
 	}
 	for _, m := range modules {
-		b, e := os.ReadFile("testdata/v0.8.3/" + m + ".sql")
-		if e != nil {
-			t.Fatal(e)
-		}
-		if _, e = raw.Exec(string(b)); e != nil {
+		if _, e := raw.Exec(fixtureSQL(t, m)); e != nil {
 			t.Fatal(m, e)
 		}
 	}
-	if _, err = raw.Exec("INSERT INTO service_identity VALUES(1,?,'persistent-instance'); PRAGMA user_version=45", role); err != nil {
+	if _, err = raw.Exec(fmt.Sprintf("INSERT INTO service_identity VALUES(1,?,'persistent-instance'); PRAGMA user_version=%d", fixtureSchema), role); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = raw.Exec("INSERT INTO users VALUES('user','admin','existing-password-hash','admin',1,123)"); err != nil {
@@ -118,15 +125,14 @@ func releaseServer(t *testing.T, target []byte, badHash bool) github {
 		t.Fatal(err)
 	}
 	packageName := "project-alpha_v0.6.0_linux_" + runtime.GOARCH
-	archive := makeArchive(t, agnoArchiveEntries(t, packageName, map[string][]byte{
+	archive := makeArchive(t, map[string][]byte{
 		packageName + "/bin/project-alpha":             script("project-alpha", "v0.6.0"),
 		packageName + "/bin/alpha-updater":             target,
-		packageName + "/bin/alpha-chat":                script("alpha-chat", "v0.6.0"),
 		packageName + "/bin/alpha-interconnect-helper": script("alpha-interconnect-helper", "v0.6.0"),
 		packageName + "/bin/rootless-docker":           script("rootless-docker", "v0.6.0"),
 		packageName + "/bin/dram-bwd":                  script("dram-bwd", "v0.6.0"),
 		packageName + "/deploy/updater-services.json":  manifest,
-	}))
+	})
 	return archiveServer(t, archive, badHash)
 }
 
@@ -199,7 +205,7 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 				}
 			}
 			for _, f := range binaries(role) {
-				if f.source != "alpha-updater" && f.source != "alpha-chat" {
+				if f.source != "alpha-updater" {
 					writeFile(t, filepath.Join(dir, f.destination), script(f.source, "v0.5.4"))
 				}
 			}
@@ -238,16 +244,11 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer backup.Close()
-				assertVersion(t, &platform.Database{SQL: backup}, 45)
+				assertVersion(t, &platform.Database{SQL: backup}, fixtureSchema)
 			}
 			got, err := executableVersion(context.Background(), filepath.Join(dir, binaries(role)[0].destination), "project-alpha")
 			if err != nil || got != "v0.6.0" {
 				t.Fatal(got, err)
-			}
-			if role == "worker" {
-				if got, err := executableVersion(context.Background(), filepath.Join(dir, "alpha-chat"), "alpha-chat"); err != nil || got != "v0.6.0" {
-					t.Fatal("worker update did not add CLI", got, err)
-				}
 			}
 			if _, err := os.Stat(filepath.Join(dir, ".alpha-update-pending")); !os.IsNotExist(err) {
 				t.Fatal("journal retained", err)
@@ -273,7 +274,7 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "previous binaries restored") {
 			t.Fatal(err)
 		}
-		assertVersion(t, db, 45)
+		assertVersion(t, db, fixtureSchema)
 		for _, f := range binaries("worker") {
 			b, _ := os.ReadFile(filepath.Join(dir, f.destination))
 			if !bytes.Equal(b, script(f.source, "v0.5.4")) {
@@ -326,7 +327,7 @@ func TestRejectedUpdatesPreserveFiles(t *testing.T) {
 			} else if err == nil {
 				t.Fatal("expected rejection")
 			}
-			wantVersion := 45
+			wantVersion := fixtureSchema
 			if scenario == "unsupported" {
 				wantVersion = 37
 				if err == nil || !strings.Contains(err.Error(), "unsupported database version") {

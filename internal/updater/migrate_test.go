@@ -104,7 +104,6 @@ func migrationArchive(t *testing.T, target []byte) []byte {
 	return makeArchive(t, map[string][]byte{
 		prefix + "/bin/project-alpha":             script("project-alpha", "v0.6.0"),
 		prefix + "/bin/alpha-updater":             target,
-		prefix + "/bin/alpha-chat":                script("alpha-chat", "v0.6.0"),
 		prefix + "/bin/alpha-interconnect-helper": script("alpha-interconnect-helper", "v0.6.0"),
 		prefix + "/bin/rootless-docker":           []byte("rootless binary"),
 		prefix + "/bin/dram-bwd":                  []byte("dram binary"),
@@ -119,7 +118,7 @@ func TestMigrateValidatesInstallerContainers(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f, db, payload := newDockerFixture(t)
 			syncDocker := useDockerProcessFixture(t, f.run)
-			oldSchema := 45
+			oldSchema := fixtureSchema
 			if strings.HasPrefix(mode, "current-schema") {
 				if err := platform.UpgradeDatabase(db.Directory, "worker", nil, nil); err != nil {
 					t.Fatal(err)

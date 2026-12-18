@@ -34,11 +34,10 @@ type databaseUpgrade struct {
 // groups all steps since the preceding changed tag into ONE update. Steps below
 // the generated BaseSchema can be removed when that retention window advances.
 var databaseUpgrades = []databaseUpgrade{
-	{From: 45, To: 46, Apply: upgradeMemberAssistant},
-	{From: 46, To: 47, Apply: upgradeChatCLI},
-	{From: 47, To: 48, Apply: upgradeAgentProvider},
+	{From: 47, To: 48, Apply: retiredSchemaStep},
 	{From: 48, To: 49, Apply: upgradeMemberNodePermissions},
 	{From: 49, To: 50, Apply: upgradeInterconnect},
+	{From: 50, To: 51, Apply: archiveRetiredFeatures},
 }
 
 func databaseUpgradePlan(version int) ([]databaseUpgrade, error) {

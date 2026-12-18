@@ -50,6 +50,21 @@ type daemon struct {
 	wg                sync.WaitGroup
 }
 
+func lockDaemon(directory, name string) (*os.File, error) {
+	lock, err := os.OpenFile(filepath.Join(directory, "daemon.lock"), os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return nil, fmt.Errorf("已有 %s 运行", name)
+		}
+		return nil, err
+	}
+	return lock, nil
+}
+
 func runDaemon(o options) (retErr error) {
 	if filepath.Clean(o.ControlSocket) != runtimeDirectory+"/control.sock" {
 		return errors.New("daemon 管理 socket 固定为 /run/rootless-docker/control.sock；客户端可通过挂载目录使用其他路径")
@@ -62,14 +77,11 @@ func runDaemon(o options) (retErr error) {
 	if err := rootDirectory(stateDirectory, 0o700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(runtimeDirectory+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	lock, err := lockDaemon(runtimeDirectory, "rootless 管理 daemon")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return errors.New("已有 rootless 管理 daemon 运行")
-	}
 	store, err := loadBindings(stateDirectory + "/bindings.json")
 	if err != nil {
 		return err
@@ -134,34 +146,39 @@ func runDaemon(o options) (retErr error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if err = removeStaleSocket(o.ControlSocket); err != nil {
-		return err
+	return d.serveRootless(o, cancel)
+}
+
+func listenDaemonSocket(path string, uid, gid int) (*net.UnixListener, error) {
+	if err := removeStaleSocket(path); err != nil {
+		return nil, err
 	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: o.ControlSocket, Net: "unix"})
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		return nil, err
+	}
+	if err = os.Chown(path, uid, gid); err == nil {
+		err = os.Chmod(path, 0o660)
+	}
+	if err != nil {
+		listener.Close()
+		return nil, err
+	}
+	return listener, nil
+}
+
+func (d *daemon) serveRootless(o options, cancel context.CancelFunc) (retErr error) {
+	listener, err := listenDaemonSocket(o.ControlSocket, 0, o.SocketGID)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	if err = os.Chown(o.ControlSocket, 0, o.SocketGID); err == nil {
-		err = os.Chmod(o.ControlSocket, 0o660)
-	}
-	if err != nil {
-		return err
-	}
-	if err = removeStaleSocket(d.businessSocket); err != nil {
-		return err
-	}
-	business, err := net.ListenUnix("unix", &net.UnixAddr{Name: d.businessSocket, Net: "unix"})
+	business, err := listenDaemonSocket(d.businessSocket, int(d.user.UID), int(d.user.GID))
 	if err != nil {
 		return err
 	}
 	defer business.Close()
-	if err = os.Chown(d.businessSocket, int(u.UID), int(u.GID)); err == nil {
-		err = os.Chmod(d.businessSocket, 0o660)
-	}
-	if err != nil {
-		return err
-	}
+	ctx, audit, u := d.ctx, d.audit, d.user
 	server := &http.Server{Handler: d.handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: audit.connectionContext}
 	businessServer := &http.Server{Handler: audit.proxy(layout(u).Socket), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: audit.connectionContext}
 	defer businessServer.Close()

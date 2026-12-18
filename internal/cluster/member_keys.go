@@ -30,7 +30,7 @@ func (h *Control) changeMemberKeys(w http.ResponseWriter, r *http.Request, id st
  ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error=''`, id); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE member_work SET pending=1 WHERE member_id=?", id); err != nil {
+		if err := queueMemberWork(tx, id); err != nil {
 			return err
 		}
 		return platform.Audit(tx, id, "member.keys.change", id)
@@ -58,7 +58,7 @@ func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string)
 			var out struct {
 				OK bool `json:"ok"`
 			}
-			e = h.call(callCtx, node, "PATCH", "/api/containers/members/"+id,
+			e = h.call(callCtx, node, "PATCH", httpapi.MemberContainerPrefix+id,
 				map[string]string{"username": username, "ssh_public_key": keys},
 				platform.User{ID: id, Username: "member:" + username, Role: "admin"}, &out)
 			cancel()
@@ -70,7 +70,7 @@ func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string)
 		if e != nil {
 			state, message = "failed", e.Error()
 		}
-		_, persistErr := h.DB.SQL.Exec("UPDATE member_key_sync SET state=?,error=? WHERE member_id=? AND node_id=?", state, message, id, nodeID)
+		_, persistErr := h.DB.SQL.Exec("UPDATE member_key_sync SET state=?,error=? WHERE member_id=? AND node_id=? AND state IN ('pending','failed')", state, message, id, nodeID)
 		problems = append(problems, e, persistErr)
 	}
 	return errors.Join(problems...)

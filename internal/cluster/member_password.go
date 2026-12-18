@@ -63,7 +63,7 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 				result.Errors = append(result.Errors, "节点密码重置超时，结果未确认，请使用相同密码重试")
 				return
 			}
-			err := h.call(ctx, node, "POST", "/api/containers/members/"+id+"/password", map[string]string{"username": username, "password": req.Password}, user, &result.PasswordResetResult)
+			err := h.call(ctx, node, "POST", httpapi.MemberContainerPrefix+id+"/password", map[string]string{"username": username, "password": req.Password}, user, &result.PasswordResetResult)
 			if err != nil {
 				result.OK = false
 				result.Errors = append(result.Errors, err.Error())

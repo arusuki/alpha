@@ -17,8 +17,6 @@ calls, writes = [], []
 unavailable = False
 has_records = True
 scan_settings = None
-model = dict(revision=1, value=dict(provider='openai', protocol='responses', endpoint='http://model.test/v1',
-             model='example-model', timeout_seconds=180, has_api_key=True))
 
 
 def process(pid, binary, children=None, command=None):
@@ -61,17 +59,13 @@ class Handler(NodeHandler):
             if 'host=1' in self.path:
                 forest['host'] = dict(id='', process_count=1, roots=[process(1, '/sbin/init')])
             return self.respond(dict(status=dict(connected=True, bootstrapped=True), forest=forest))
-        if path == '/api/agent/settings':
-            return self.respond(model)
         if path == '/api/settings':
             if scan_settings is not None:
                 return self.respond(scan_settings)
             return self.respond(dict(revision=1, value=dict(root=['/srv'], exclude=[], scan_backend='auto',
                 scan_mode='normal', no_docker=False, include_docker_root=False, max_depth=5, max_nodes=50000,
                 docker_timeout=120, owner_label='project-alpha.owner', interval_minutes=30, schedule_mode='interval',
-                schedule_times=[], schedule_weekdays=list(range(7)), schedule_timezone='UTC', retain_records=0, auto_agent_analyze=False)))
-        if path == '/api/agent/sessions':
-            return self.respond(dict(sessions=[]))
+                schedule_times=[], schedule_weekdays=list(range(7)), schedule_timezone='UTC', retain_records=0)))
         if path == '/api/users':
             return self.respond(dict(users=[dict(user, enabled=True)]))
         if path == '/api/audit':
@@ -92,18 +86,13 @@ class Handler(NodeHandler):
         self.send_error(404)
 
     def do_PUT(self):
-        global model, scan_settings
+        global scan_settings
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         writes.append((self.path, body))
         if self.path == '/api/settings':
             scan_settings = dict(revision=body['revision'] + 1, value=body['value'])
             return self.respond(scan_settings)
-        value = body['value']
-        value['has_api_key'] = bool(value.pop('api_key')) or model['value']['has_api_key']
-        if value.pop('clear_api_key'):
-            value['has_api_key'] = False
-        model = dict(revision=model['revision'] + 1, value=value)
-        return self.respond(model)
+        self.send_error(404)
 
 
 server = start_server(Handler)
@@ -142,16 +131,6 @@ try:
         assert page.locator('#containerCredentials').inner_text() == ''
         page.screenshot(path='/tmp/project-alpha-containers.png', full_page=True, animations='disabled')
         page.locator('.platform-nav [data-page="dashboard"]').click()
-        page.goto('http://127.0.0.1:' + str(server.server_port) + '/#agent-settings')
-        page.wait_for_function('settingsState.model !== null')
-        assert page.locator('#storageNav').is_hidden()
-        assert page.locator('#storageMonitor').is_hidden()
-        assert page.locator('#agentSettingsForm').is_visible()
-        page.locator('#agentModel').fill('updated-model')
-        page.locator('#agentSaveSettings').click()
-        page.wait_for_function('settingsState.model?.revision === 2')
-        assert page.locator('#agentKey').input_value() == ''
-        page.screenshot(path='/tmp/project-alpha-agent-settings.png', full_page=True, animations='disabled')
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH + '#processes')
         page.wait_for_function('processView.data !== null')
         assert page.locator('#processTotalCount').inner_text() == '4'
@@ -215,15 +194,6 @@ try:
         assert page.locator('.platform-nav [data-page=overview]').get_attribute('aria-current') == 'page'
         page.locator('#storageNav [data-page=overview]').click()
         page.screenshot(path='/tmp/project-alpha-storage.png', full_page=True, animations='disabled')
-        page.locator('#viewReports').click()
-        page.locator('#agentModelSettings').click()
-        page.wait_for_selector('#page-agent-settings')
-        assert page.locator('#page-agent-settings').is_visible()
-        assert page.locator('#agentDialog').is_hidden()
-        page.reload()
-        page.wait_for_function('platform.user !== null')
-        # The control model-settings link survives reload.
-        assert page.locator('#page-agent-settings').is_visible()
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH)
         page.wait_for_selector('#page-dashboard')
         page.emulate_media(reduced_motion='reduce')
@@ -246,7 +216,6 @@ try:
         page.locator('#cfgScheduleTimes').fill('02:00\n14:30')
         page.locator('#cfgScheduleTimezone').fill('Asia/Shanghai')
         page.locator('#cfgRetainRecords').fill('7')
-        page.locator('#cfgAutoAgentAnalyze').check()
         page.locator('#cfgWeekday0').uncheck()
         page.locator('#saveSettings').click()
         page.wait_for_function('platform.config.revision === 2')
@@ -254,11 +223,9 @@ try:
         assert scan_settings['value']['schedule_times'] == ['02:00', '14:30']
         assert scan_settings['value']['schedule_weekdays'] == [1, 2, 3, 4, 5, 6]
         assert scan_settings['value']['retain_records'] == 7
-        assert scan_settings['value']['auto_agent_analyze'] is True
         page.locator('#cfgScheduleTimes').fill('03:00')
         page.locator('#reloadSettings').click()
         page.wait_for_function("document.querySelector('#cfgScheduleTimes').value === '02:00\\n14:30'")
-        assert page.locator('#cfgAutoAgentAnalyze').is_checked()
         page.screenshot(path='/tmp/project-alpha-scan-schedule-mobile.png', full_page=True, animations='disabled')
         page.set_viewport_size(dict(width=1440, height=1080))
         page.screenshot(path='/tmp/project-alpha-scan-schedule-desktop.png', full_page=True, animations='disabled')
@@ -270,9 +237,6 @@ try:
         page.locator('#authSubmit').click()
         page.wait_for_function('platform.user?.role === "viewer"')
         assert page.locator('#page-dashboard').is_visible()
-        assert page.locator('.platform-nav [data-page=agent-settings]').is_hidden()
-        page.evaluate('showPage("agent-settings")')
-        assert page.locator('#page-agent-settings').is_hidden()
         page.locator('.module-containers').click()
         page.wait_for_function("document.querySelector('#managedContainerRows').children.length > 0 && !document.querySelector('#containersRefresh').disabled")
         assert page.locator('#createContainerForm').is_hidden()
@@ -298,6 +262,6 @@ try:
         assert page.locator('#firstScan').is_visible()
         assert not errors, errors
         browser.close()
-    print('Workspace browser checks passed: login dashboard, lazy snapshots, module navigation/history, CLI-only import entry, container creation/passwords, Agent settings, process search/tree/host/errors/polling, permissions and responsive layouts.')
+    print('Workspace browser checks passed: login dashboard, lazy snapshots, module navigation/history, CLI-only import entry, container creation/passwords, process search/tree/host/errors/polling, permissions and responsive layouts.')
 finally:
     server.shutdown()

@@ -212,3 +212,14 @@ func (s Store) saveRuntime(v runtimeState, actor, action string) error {
 		return platform.Audit(tx, actor, action, "")
 	})
 }
+
+// RemoveTarget removes the proxy state in the same transaction as its node.
+func RemoveTarget(tx *sql.Tx, id string) error {
+	if _, err := tx.Exec("DELETE FROM mihomo_profiles WHERE target=?", id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM mihomo_sync WHERE target=?", id); err != nil {
+		return err
+	}
+	return nil
+}

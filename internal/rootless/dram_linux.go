@@ -153,9 +153,7 @@ func watchDRAMSource(ctx context.Context, d *daemon) (func(), error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// A separate privileged service in the DRAM container; it neither starts nor
-// connects to rootless dockerd. Only the sampling socket reaches user containers.
-func runDRAMDaemon(args []string) (retErr error) {
+func validateDRAMHost() error {
 	if os.Geteuid() != 0 || os.Getpid() == 1 {
 		return errors.New("DRAM 挂载管理需要 privileged + pid:host + userns:host 容器")
 	}
@@ -176,6 +174,15 @@ func runDRAMDaemon(args []string) (retErr error) {
 	if own.Ino != init.Ino {
 		return errors.New("DRAM 管理容器需要 pid:host")
 	}
+	return nil
+}
+
+// A separate privileged service in the DRAM container; it neither starts nor
+// connects to rootless dockerd. Only the sampling socket reaches user containers.
+func runDRAMDaemon(args []string) (retErr error) {
+	if err := validateDRAMHost(); err != nil {
+		return err
+	}
 	for _, directory := range []struct {
 		path string
 		mode os.FileMode
@@ -184,14 +191,11 @@ func runDRAMDaemon(args []string) (retErr error) {
 			return err
 		}
 	}
-	lock, err := os.OpenFile(dramRuntime+"/daemon.lock", os.O_CREATE|os.O_RDWR|unix.O_NOFOLLOW, 0o600)
+	lock, err := lockDaemon(dramRuntime, "DRAM 管理服务")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return errors.New("已有 DRAM 管理服务运行")
-	}
 	store, err := loadBindings(dramState + "/bindings.json")
 	if err != nil {
 		return err
@@ -225,21 +229,11 @@ func runDRAMDaemon(args []string) (retErr error) {
 		m.ctx = context.Background()
 		retErr = errors.Join(retErr, d.detachAll())
 	}()
-	socket := dramRuntime + "/control.sock"
-	if err = removeStaleSocket(socket); err != nil {
-		return err
-	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	listener, err := listenDaemonSocket(dramRuntime+"/control.sock", 0, os.Getegid())
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	if err = os.Chown(socket, 0, os.Getegid()); err != nil {
-		return err
-	}
-	if err = os.Chmod(socket, 0o660); err != nil {
-		return err
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(controlPath, d.control)
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}

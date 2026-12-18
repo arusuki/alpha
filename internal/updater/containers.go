@@ -51,7 +51,7 @@ func runDocker(ctx context.Context, endpoint string, args []string, input []byte
 	// Explicit endpoint and private resolved Compose files are authoritative.
 	for _, env := range os.Environ() {
 		key, _, _ := strings.Cut(env, "=")
-		if !strings.HasPrefix(key, "COMPOSE_") && !slices.Contains([]string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "AGNO_UID", "AGNO_GID", "AGNO_SOCKET_DIR", "AGNO_IMAGE"}, key) {
+		if !strings.HasPrefix(key, "COMPOSE_") && !slices.Contains([]string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}, key) {
 			cmd.Env = append(cmd.Env, env)
 		}
 	}
@@ -134,13 +134,6 @@ func inspectService(ctx context.Context, run dockerCommand, endpoint, id string)
 }
 
 func containerEndpoint(db *platform.Database) (string, error) {
-	var role string
-	if err := db.SQL.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
-		return "", err
-	}
-	if role == "control" {
-		return controlDockerEndpoint()
-	}
 	var raw string
 	err := db.SQL.QueryRow("SELECT value FROM container_settings WHERE id=1").Scan(&raw)
 	if err != nil {
@@ -158,59 +151,23 @@ func containerEndpoint(db *platform.Database) (string, error) {
 }
 
 func prepareContainers(ctx context.Context, db *platform.Database, stage string, run dockerCommand, out io.Writer) (*containerPlan, error) {
+	return planContainers(ctx, db, stage, run, out, false)
+}
+
+// During migration the installer has already prepared the images. Only inspect them.
+func planContainers(ctx context.Context, db *platform.Database, stage string, run dockerCommand, out io.Writer, inspectOnly bool) (*containerPlan, error) {
 	endpoint, err := containerEndpoint(db)
 	if err != nil {
 		return nil, err
 	}
 	p := &containerPlan{Endpoint: endpoint, Updates: []containerUpdate{}}
-	var role string
-	if err := db.SQL.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
+	images, err := serviceImages(stage)
+	if err != nil {
 		return nil, err
 	}
-	var raw []byte
-	var manifest struct{ Services []serviceImage }
-	if role == "control" {
-		dockerfile, err := os.ReadFile(filepath.Join(stage, agnoDockerfile))
+	for _, image := range images {
+		raw, err := run(ctx, endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + image.Name, "--format", "{{.ID}}"}, nil)
 		if err != nil {
-			return nil, err
-		}
-		manifest.Services = []serviceImage{{Name: "agno", Dockerfile: string(dockerfile), Binaries: agnoBuildFiles, Entrypoint: []string{"python", "-I", "-u", "/app/service.py"}}}
-	} else {
-		raw, err = os.ReadFile(filepath.Join(stage, serviceManifest))
-		if err != nil {
-			return nil, err
-		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
-		if err = decoder.Decode(&manifest); err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		for _, image := range manifest.Services {
-			if !slices.Contains([]string{"rootless-docker", "dram-bw", "tetragon"}, image.Name) || seen[image.Name] {
-				return nil, errors.New("invalid or duplicate service image")
-			}
-			seen[image.Name] = true
-			if image.Image == "" && (len(image.Binaries) == 0 || image.Dockerfile == "") {
-				return nil, errors.New("invalid service build context")
-			}
-			for _, binary := range image.Binaries {
-				if !slices.Contains([]string{"rootless-docker", "dram-bwd"}, binary) {
-					return nil, errors.New("invalid service binary")
-				}
-			}
-		}
-		if len(seen) != 3 {
-			return nil, errors.New("release service manifest must describe all three node services")
-		}
-	}
-	for _, image := range manifest.Services {
-		raw, err = run(ctx, endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + image.Name, "--format", "{{.ID}}"}, nil)
-		if err != nil {
-			if image.Name == "agno" && ctx.Err() == nil && agnoUndeployedWithoutDocker(db.Directory, endpoint, err) {
-				fmt.Fprintln(out, "Agno 未部署且未安装 Docker，跳过服务容器更新。")
-				continue
-			}
 			return nil, err
 		}
 		ids := strings.Fields(string(raw))
@@ -228,185 +185,25 @@ func prepareContainers(ctx context.Context, db *platform.Database, stage string,
 		if c.ID != ids[0] || c.Config.Labels["project-alpha.service"] != image.Name || c.State.Paused || c.State.Dead || c.State.Status == "removing" || c.HostConfig.AutoRemove {
 			return nil, fmt.Errorf("%s container identity/state does not permit updating", image.Name)
 		}
-		if image.Name == "agno" {
-			if err := validateAgnoMount(db.Directory, c); err != nil {
-				return nil, err
-			}
-		}
-		labels := c.Config.Labels
-		project, service := labels["com.docker.compose.project"], labels["com.docker.compose.service"]
-		if project == "" || service == "" || labels["com.docker.compose.project.config_files"] == "" {
-			return nil, fmt.Errorf("%s is not a Compose-managed service; configure its deployment before updating", image.Name)
-		}
-		args := []string{"compose", "--project-name", project}
-		if dir := labels["com.docker.compose.project.working_dir"]; dir != "" {
-			args = append(args, "--project-directory", dir)
-		}
-		for _, env := range strings.Split(labels["com.docker.compose.project.environment_file"], ",") {
-			if env != "" {
-				args = append(args, "--env-file", env)
-			}
-		}
-		for _, file := range strings.Split(labels["com.docker.compose.project.config_files"], ",") {
-			if !filepath.IsAbs(file) {
-				return nil, errors.New("Compose config path must be absolute")
-			}
-			args = append(args, "-f", file)
-		}
-		if image.Name == "agno" {
-			envFile, err := agnoComposeEnvironment(stage, c)
-			if err != nil {
-				return nil, err
-			}
-			defer os.Remove(envFile)
-			args = append(args, "--env-file", envFile)
-		}
-		raw, err = run(ctx, endpoint, append(args, "config", "--format", "json"), nil)
+		project, service := c.Config.Labels["com.docker.compose.project"], c.Config.Labels["com.docker.compose.service"]
+		config, spec, err := composeConfig(ctx, run, endpoint, project, service, c)
 		if err != nil {
 			return nil, err
 		}
-		var config map[string]any
-		if err = json.Unmarshal(raw, &config); err != nil {
-			return nil, err
-		}
-		services, ok := config["services"].(map[string]any)
-		if !ok {
-			return nil, errors.New("Compose services missing")
-		}
-		spec, ok := services[service].(map[string]any)
-		if !ok {
-			return nil, errors.New("Compose service missing")
-		}
-		if image.Name == "agno" {
-			if err := validateAgnoCompose(spec, c); err != nil {
-				return nil, err
-			}
-		}
-		// Node services are standalone. Avoid persisting stale image settings
-		// for unrelated services into the new deployment's Compose document.
-		if deps, ok := spec["depends_on"].(map[string]any); ok && len(deps) > 0 {
-			return nil, fmt.Errorf("%s has Compose dependencies; services must be independently managed", image.Name)
-		}
-		config["services"] = map[string]any{service: spec}
-		// Keep the resolved deployment (mounts, namespaces, logging, GIDs) and
-		// reflect runtime settings saved through the node management UI.
-		delete(spec, "build")
-		delete(spec, "pull_policy")
-		delete(spec, "profiles")
-		spec["image"] = c.Image
-		spec["container_name"] = strings.TrimPrefix(c.Name, "/")
-		spec["entrypoint"], spec["command"], spec["user"] = composeStrings(c.Config.Entrypoint), composeStrings(c.Config.Cmd), c.Config.User
-		env := map[string]string{}
-		for _, item := range c.Config.Env {
-			k, v, _ := strings.Cut(item, "=")
-			env[k] = strings.ReplaceAll(v, "$", "$$")
-		}
-		spec["environment"] = env
-		restart := c.HostConfig.RestartPolicy.Name
-		if restart == "" {
-			restart = "no"
-		}
-		if restart == "on-failure" && c.HostConfig.RestartPolicy.MaximumRetryCount > 0 {
-			restart += ":" + strconv.Itoa(c.HostConfig.RestartPolicy.MaximumRetryCount)
-		}
-		spec["restart"] = restart
 		before, err := json.Marshal(config)
 		if err != nil {
 			return nil, err
 		}
-		ref := image.Image
-		if ref == "" {
-			digest := sha256.New()
-			digest.Write([]byte(image.Dockerfile))
-			for _, binary := range image.Binaries {
-				hash, err := fileHash(filepath.Join(stage, binary))
-				if err != nil {
-					return nil, err
-				}
-				digest.Write([]byte(binary + ":" + hash))
-			}
-			hash := fmt.Sprintf("%x", digest.Sum(nil))
-			ref = "project-alpha-" + image.Name + ":update-" + hash[:16]
-			if image.Name == "agno" {
-				err = buildAgnoImage(ctx, endpoint, stage, ref, run)
-			} else {
-				var input bytes.Buffer
-				tw := tar.NewWriter(&input)
-				if err = tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o644, Size: int64(len(image.Dockerfile))}); err != nil {
-					return nil, err
-				}
-				if _, err = tw.Write([]byte(image.Dockerfile)); err != nil {
-					return nil, err
-				}
-				for _, name := range image.Binaries {
-					binary, readErr := os.ReadFile(filepath.Join(stage, name))
-					if readErr != nil {
-						return nil, readErr
-					}
-					if err = tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(binary))}); err != nil {
-						return nil, err
-					}
-					if _, err = tw.Write(binary); err != nil {
-						return nil, err
-					}
-				}
-				if err = tw.Close(); err != nil {
-					return nil, err
-				}
-				_, err = run(ctx, endpoint, []string{"build", "--network=none", "--pull=false", "--tag", ref, "-"}, input.Bytes())
-			}
-		} else {
-			_, err = run(ctx, endpoint, []string{"pull", ref}, nil)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("prepare %s image: %w", image.Name, err)
-		}
-		raw, err = run(ctx, endpoint, []string{"image", "inspect", "--format", "{{.Id}}", ref}, nil)
+		next, err := serviceImageID(ctx, run, endpoint, stage, image, inspectOnly)
 		if err != nil {
 			return nil, err
 		}
-		next := strings.TrimSpace(string(raw))
-		if !strings.HasPrefix(next, "sha256:") || len(next) != 71 {
-			return nil, errors.New("invalid prepared image ID")
-		}
-		spec["image"] = next
-		if len(image.Entrypoint) > 0 {
-			spec["entrypoint"] = image.Entrypoint
-		}
-		if image.Name == "dram-bw" {
-			labels, _ := spec["labels"].(map[string]any)
-			if labels == nil {
-				labels = map[string]any{}
-			}
-			labels["project-alpha.dram-settings"] = "2"
-			spec["pid"] = "host"
-			spec["userns_mode"] = "host"
-			volumes, _ := spec["volumes"].([]any)
-			for _, target := range []string{"/run/dram-bw-manager", "/var/lib/dram-bw-manager"} {
-				found := false
-				for _, v := range volumes {
-					if mount, ok := v.(map[string]any); ok && mount["target"] == target {
-						found = true
-						break
-					}
-				}
-				if !found {
-					volumes = append(volumes, map[string]any{"type": "bind", "source": target, "target": target})
-				}
-			}
-			spec["volumes"] = volumes
-			spec["labels"] = labels
-		}
+		setServiceImage(spec, image, next)
 		after, err := json.Marshal(config)
 		if err != nil {
 			return nil, err
 		}
 		if bytes.Equal(before, after) {
-			if image.Name == "agno" && (c.State.Running || c.State.Restarting) {
-				if err := probeAgno(ctx, c); err != nil {
-					return nil, err
-				}
-			}
 			fmt.Fprintf(out, "服务容器 %s 镜像及配置已一致，跳过重建。\n", image.Name)
 			continue
 		}
@@ -414,6 +211,204 @@ func prepareContainers(ctx context.Context, db *platform.Database, stage string,
 		fmt.Fprintf(out, "已准备服务容器镜像：%s\n", image.Name)
 	}
 	return p, nil
+}
+
+func serviceImages(stage string) ([]serviceImage, error) {
+	var manifest struct{ Services []serviceImage }
+	raw, err := os.ReadFile(filepath.Join(stage, serviceManifest))
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&manifest); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, image := range manifest.Services {
+		if !slices.Contains([]string{"rootless-docker", "dram-bw", "tetragon"}, image.Name) || seen[image.Name] {
+			return nil, errors.New("invalid or duplicate service image")
+		}
+		seen[image.Name] = true
+		if image.Image == "" && (len(image.Binaries) == 0 || image.Dockerfile == "") {
+			return nil, errors.New("invalid service build context")
+		}
+		for _, binary := range image.Binaries {
+			if !slices.Contains([]string{"rootless-docker", "dram-bwd"}, binary) {
+				return nil, errors.New("invalid service binary")
+			}
+		}
+	}
+	if len(seen) != 3 {
+		return nil, errors.New("release service manifest must describe all three node services")
+	}
+	return manifest.Services, nil
+}
+
+func composeConfig(ctx context.Context, run dockerCommand, endpoint, project, service string, c serviceInspection) (map[string]any, map[string]any, error) {
+	labels := c.Config.Labels
+	if project == "" || service == "" || labels["com.docker.compose.project.config_files"] == "" {
+		return nil, nil, fmt.Errorf("%s is not a Compose-managed service; configure its deployment before updating", c.Name)
+	}
+	args := []string{"compose", "--project-name", project}
+	if dir := labels["com.docker.compose.project.working_dir"]; dir != "" {
+		args = append(args, "--project-directory", dir)
+	}
+	for _, env := range strings.Split(labels["com.docker.compose.project.environment_file"], ",") {
+		if env != "" {
+			args = append(args, "--env-file", env)
+		}
+	}
+	for _, file := range strings.Split(labels["com.docker.compose.project.config_files"], ",") {
+		if !filepath.IsAbs(file) {
+			return nil, nil, errors.New("Compose config path must be absolute")
+		}
+		args = append(args, "-f", file)
+	}
+	raw, err := run(ctx, endpoint, append(args, "config", "--format", "json"), nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	var config map[string]any
+	if err = json.Unmarshal(raw, &config); err != nil {
+		return nil, nil, err
+	}
+	services, ok := config["services"].(map[string]any)
+	if !ok {
+		return nil, nil, errors.New("Compose services missing")
+	}
+	spec, ok := services[service].(map[string]any)
+	if !ok {
+		return nil, nil, errors.New("Compose service missing")
+	}
+	// Node services are standalone. Avoid persisting stale image settings
+	// for unrelated services into the new deployment's Compose document.
+	if deps, ok := spec["depends_on"].(map[string]any); ok && len(deps) > 0 {
+		return nil, nil, fmt.Errorf("%s has Compose dependencies; services must be independently managed", c.Name)
+	}
+	config["services"] = map[string]any{service: spec}
+	// Keep the resolved deployment (mounts, namespaces, logging, GIDs) and
+	// reflect runtime settings saved through the node management UI.
+	delete(spec, "build")
+	delete(spec, "pull_policy")
+	delete(spec, "profiles")
+	spec["image"] = c.Image
+	spec["container_name"] = strings.TrimPrefix(c.Name, "/")
+	spec["entrypoint"], spec["command"], spec["user"] = composeStrings(c.Config.Entrypoint), composeStrings(c.Config.Cmd), c.Config.User
+	env := map[string]string{}
+	for _, item := range c.Config.Env {
+		k, v, _ := strings.Cut(item, "=")
+		env[k] = strings.ReplaceAll(v, "$", "$$")
+	}
+	spec["environment"] = env
+	restart := c.HostConfig.RestartPolicy.Name
+	if restart == "" {
+		restart = "no"
+	}
+	if restart == "on-failure" && c.HostConfig.RestartPolicy.MaximumRetryCount > 0 {
+		restart += ":" + strconv.Itoa(c.HostConfig.RestartPolicy.MaximumRetryCount)
+	}
+	spec["restart"] = restart
+	return config, spec, nil
+}
+
+func serviceImageID(ctx context.Context, run dockerCommand, endpoint, stage string, image serviceImage, inspectOnly bool) (string, error) {
+	var err error
+	ref := image.Image
+	if ref == "" {
+		digest := sha256.New()
+		digest.Write([]byte(image.Dockerfile))
+		for _, binary := range image.Binaries {
+			hash, err := fileHash(filepath.Join(stage, binary))
+			if err != nil {
+				return "", err
+			}
+			digest.Write([]byte(binary + ":" + hash))
+		}
+		hash := fmt.Sprintf("%x", digest.Sum(nil))
+		ref = "project-alpha-" + image.Name + ":update-" + hash[:16]
+		if !inspectOnly {
+			input, err := serviceBuildContext(stage, image)
+			if err != nil {
+				return "", err
+			}
+			_, err = run(ctx, endpoint, []string{"build", "--network=none", "--pull=false", "--tag", ref, "-"}, input)
+			if err != nil {
+				return "", fmt.Errorf("prepare %s image: %w", image.Name, err)
+			}
+		}
+	} else if !inspectOnly {
+		if _, err = run(ctx, endpoint, []string{"pull", ref}, nil); err != nil {
+			return "", fmt.Errorf("prepare %s image: %w", image.Name, err)
+		}
+	}
+	raw, err := run(ctx, endpoint, []string{"image", "inspect", "--format", "{{.Id}}", ref}, nil)
+	if err != nil {
+		return "", fmt.Errorf("release service image %s is unavailable: %w", image.Name, err)
+	}
+	next := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(next, "sha256:") || len(next) != 71 {
+		return "", errors.New("invalid prepared image ID")
+	}
+	return next, nil
+}
+
+func serviceBuildContext(stage string, image serviceImage) ([]byte, error) {
+	var input bytes.Buffer
+	tw := tar.NewWriter(&input)
+	if err := tw.WriteHeader(&tar.Header{Name: "Dockerfile", Mode: 0o644, Size: int64(len(image.Dockerfile))}); err != nil {
+		return nil, err
+	}
+	if _, err := tw.Write([]byte(image.Dockerfile)); err != nil {
+		return nil, err
+	}
+	for _, name := range image.Binaries {
+		binary, readErr := os.ReadFile(filepath.Join(stage, name))
+		if readErr != nil {
+			return nil, readErr
+		}
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(binary))}); err != nil {
+			return nil, err
+		}
+		if _, err := tw.Write(binary); err != nil {
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return nil, err
+	}
+	return input.Bytes(), nil
+}
+
+func setServiceImage(spec map[string]any, image serviceImage, next string) {
+	spec["image"] = next
+	if len(image.Entrypoint) > 0 {
+		spec["entrypoint"] = image.Entrypoint
+	}
+	if image.Name == "dram-bw" {
+		labels, _ := spec["labels"].(map[string]any)
+		if labels == nil {
+			labels = map[string]any{}
+		}
+		labels["project-alpha.dram-settings"] = "2"
+		spec["pid"] = "host"
+		spec["userns_mode"] = "host"
+		volumes, _ := spec["volumes"].([]any)
+		for _, target := range []string{"/run/dram-bw-manager", "/var/lib/dram-bw-manager"} {
+			found := false
+			for _, v := range volumes {
+				if mount, ok := v.(map[string]any); ok && mount["target"] == target {
+					found = true
+					break
+				}
+			}
+			if !found {
+				volumes = append(volumes, map[string]any{"type": "bind", "source": target, "target": target})
+			}
+		}
+		spec["volumes"] = volumes
+		spec["labels"] = labels
+	}
 }
 
 func (p *containerPlan) verify(ctx context.Context, db *platform.Database, run dockerCommand) error {
@@ -560,11 +555,6 @@ func (p *containerPlan) replace(ctx context.Context, run dockerCommand, u contai
 							break
 						}
 					}
-					if err == nil {
-						return nil
-					}
-				} else if u.Name == "agno" && updated {
-					err = probeAgno(ctx, c)
 					if err == nil {
 						return nil
 					}

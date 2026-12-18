@@ -50,8 +50,7 @@ go build -o bin/project-alpha ./cmd/project-alpha
 | 开放注册 | [成员与邀请码](members.md)、[安装分享节点](share-node.md)、[分配与回收资源](bastion.md) |
 | 管理容器 | [创建与导入](containers.md)、[容器互联](interconnect.md)、[rootless Docker](rootless-docker.md) |
 | 管理节点服务 | [部署与授权](node-services.md)、[Mihomo 代理](mihomo.md)、[GPU 用量](gpu.md)、[DRAM 采集](../ctools/dram-bw/README.md) |
-| 排查磁盘占用 | [空间计算](accounting.md)、[扫描与目录查询](records.md)、[Agent 报告与清理](agent.md) |
-| 使用运维助理 | [部署与配置](assistant.md)、[成员命令行](assistant.md#使用者-cli) |
+| 排查磁盘占用 | [空间计算](accounting.md)、[扫描与目录查询](records.md) |
 | 开发与发布 | [构建与测试](development.md)、[代码关系检查](architecture-check.md) |
 
 1.0 前格式可能变化。升级前先备份各服务的数据目录。数据库原地升级范围见 `alpha-updater --help`。其他格式不兼容时使用新目录，保留原数据。

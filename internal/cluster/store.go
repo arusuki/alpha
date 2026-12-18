@@ -6,7 +6,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"project-alpha/internal/agent"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
@@ -14,15 +13,6 @@ import (
 )
 
 func Initialize(tx *sql.Tx) error {
-	if err := platform.InstallControlChatCLI(tx); err != nil {
-		return err
-	}
-	if err := platform.InstallAssistant(tx); err != nil {
-		return err
-	}
-	if err := agent.Initialize(tx); err != nil {
-		return err
-	}
 	if err := members.Initialize(tx); err != nil {
 		return err
 	}

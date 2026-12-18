@@ -1,11 +1,11 @@
 {
   "groups": {
-    "shared": ["buildinfo", "chatconfig", "containerorigin", "credentials", "fsutil", "httpapi", "interconnect", "procfs", "sshkeys", "sudoutil"],
+    "shared": ["buildinfo", "containerorigin", "credentials", "fsutil", "httpapi", "interconnect", "procfs", "sshkeys", "sudoutil"],
     "foundation": ["platform"],
     "worker": ["containers", "gpu", "process", "storage"],
-    "control": ["agent", "assistant", "bastion", "members", "tailscale"],
+    "control": ["bastion", "members", "tailscale"],
     "service": ["mihomo", "updates", "updater"],
-    "tool": ["chatcli", "linkhost", "rootless"],
+    "tool": ["linkhost", "rootless"],
     "registry": ["registry"],
     "orchestration": ["cluster"],
     "assembly": ["app"],
@@ -27,12 +27,10 @@
   },
   "contracts": {
     "cmd/project-alpha": ["internal/app", "internal/updater"],
-    "cmd/alpha-chat": ["internal/chatcli"],
     "cmd/alpha-interconnect-helper": ["internal/linkhost"],
     "cmd/alpha-updater": ["internal/updater"],
     "cmd/rootless-docker": ["internal/rootless"],
     "internal/updates": ["internal/updater"],
-    "internal/assistant": ["internal/members"],
     "internal/bastion": ["internal/members", "internal/tailscale"]
   },
   "surface": {
@@ -42,11 +40,9 @@
       "internal/process": ["Container", "Forest"],
       "internal/storage": ["ParseSchedule", "Schedule", "Settings"]
     },
-    "internal/assistant": {"internal/members": ["SessionUser"]},
     "internal/bastion": {"internal/members": ["Member"]}
   },
   "isolated": {
-    "cmd/alpha-chat": ["control", "worker", "orchestration", "registry", "service", "foundation", "assets"],
     "cmd/alpha-interconnect-helper": ["control", "worker", "orchestration", "registry", "service", "assets"],
     "cmd/alpha-updater": ["control", "worker", "orchestration", "registry", "assets"],
     "cmd/rootless-docker": ["control", "worker", "orchestration", "registry", "service", "foundation", "assets"]

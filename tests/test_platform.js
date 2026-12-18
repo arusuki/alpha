@@ -6,7 +6,7 @@ function element(id){
   if(!elements.has(id))elements.set(id,{id,value:'',hidden:false,checked:false,disabled:false,innerHTML:'',textContent:'',dataset:{},style:{},attributes:{},listeners:{},querySelector(){return {focus(){}};},classList:{values:new Set(),toggle(name,on){if(on)this.values.add(name);else this.values.delete(name);},remove(name){this.values.delete(name);}},setAttribute(name,value){this.attributes[name]=value;},removeAttribute(name){delete this.attributes[name];},addEventListener(type,fn){this.listeners[type]=fn;},reset(){},showModal(){this.open=true;},close(){this.open=false;}});
   return elements.get(id);
 }
-const pageIds=['overview','history','scan-settings','settings','dashboard','processes','agent-settings'];
+const pageIds=['overview','history','scan-settings','settings','dashboard','processes'];
 const pages=pageIds.map(p=>element('page-'+p));
 const nav=pageIds.map(p=>{const e=element('nav-'+p);e.dataset.page=p;return e;});
 const document={getElementById:element,addEventListener(){},querySelectorAll(selector){if(selector==='.platform-page')return pages;if(selector==='.platform-nav [data-page]')return nav;if(selector==='[data-admin]')return [element('startScan'),element('cancelScan'),nav[2]];return [];}};
@@ -26,8 +26,8 @@ apiURL=path=>path;
 var sample=JSON.parse(sampleText);sample.containers.forEach(c=>c.label_owner=c.owner);sample.job_id='a'.repeat(32);
 var calls=[];
 var job={id:'a'.repeat(32),created_at:100,status:'completed',trigger:'manual',created_by:'admin',snapshot_revision:0,allocated:123,progress:{phase:'completed',entries:12},finished_at:101};
-var config={revision:1,value:{root:['/srv'],exclude:[],no_docker:true,include_docker_root:false,max_depth:5,max_nodes:50000,docker_timeout:120,owner_label:'project-alpha.owner',interval_minutes:0,scan_backend:'auto',scan_mode:'normal',schedule_mode:'off',schedule_times:[],schedule_weekdays:[0,1,2,3,4,5,6],schedule_timezone:'UTC',retain_records:0,auto_agent_analyze:false}};
-var responses={'/api/state':{jobs:[job],directory_jobs:[],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0},['/api/jobs/'+job.id+'/view']:sample};
+var config={revision:1,value:{root:['/srv'],exclude:[],no_docker:true,include_docker_root:false,max_depth:5,max_nodes:50000,docker_timeout:120,owner_label:'project-alpha.owner',interval_minutes:0,scan_backend:'auto',scan_mode:'normal',schedule_mode:'off',schedule_times:[],schedule_weekdays:[0,1,2,3,4,5,6],schedule_timezone:'UTC',retain_records:0}};
+var responses={'/api/state':{jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0},['/api/jobs/'+job.id+'/view']:sample};
 `,sandbox);
 vm.runInContext(`
 responses['/api/settings']=config;
@@ -83,15 +83,14 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   element('cfgScheduleMode').value='calendar';run('scanScheduleControls()');
   assert(element('cfgInterval').disabled);assert(!element('cfgCalendarFields').hidden);
   element('cfgScheduleTimes').value='02:00\n14:30';element('cfgScheduleTimezone').value='Asia/Shanghai';element('cfgRetainRecords').value='3';
-  element('cfgWeekday0').checked=false;element('cfgAutoAgentAnalyze').checked=true;
+  element('cfgWeekday0').checked=false;
   element('settingsForm').listeners.submit({preventDefault(){}});await flush();await run('loadSettings()');
   assert.equal(run('platform.config.value.schedule_mode'),'calendar');assert.equal(run('platform.config.value.retain_records'),3);
-  assert.equal(run('platform.config.value.auto_agent_analyze'),true);assert(element('cfgAutoAgentAnalyze').checked);
   assert.equal(element('cfgScheduleTimes').value,'02:00\n14:30');assert(!element('cfgWeekday0').checked);
   run('platform.schedule=platform.config.value;renderTask(0)');assert(element('scheduleStatus').textContent.includes('Asia/Shanghai'));
   run('platform.followLatest=false;platform.loaded="historical"');await run('syncState()');assert.equal(run('platform.loaded'),'historical');
   run('platform.active={id:"a".repeat(32),status:"running"};controls()');assert(element('startScan').disabled);assert(!element('cancelScan').hidden);
-  run(`platform.active={id:'progress',status:'running',trigger:'agent-full',created_at:Date.now()/1000-65,progress:{phase:'host',entries:1000,allocated:256*1024**3,capacity_known:true,capacity_total:1024**4,capacity_used:768*1024**3,containers_total:4,containers_done:1,containers_remaining:3,current_containers:[],path:'/srv/data'}};renderTask(0)`);
+  run(`platform.active={id:'progress',status:'running',trigger:'manual',created_at:Date.now()/1000-65,progress:{phase:'host',entries:1000,allocated:256*1024**3,capacity_known:true,capacity_total:1024**4,capacity_used:768*1024**3,containers_total:4,containers_done:1,containers_remaining:3,current_containers:[],path:'/srv/data'}};renderTask(0)`);
   assert.equal(element('taskPhase').textContent,'扫描 host');
   assert.equal(element('taskFill').style.width,'25%');assert.equal(element('taskUsedFill').style.width,'75%');
   assert.equal(element('taskMeter').attributes['aria-valuenow'],'25');
@@ -176,14 +175,13 @@ snapshot.docker={root:'/var/lib/docker',root_canonical:'/var/lib/docker'};render
   assert.equal(run('platform.loaded'),null);assert.equal(run('snapshot'),null);
   assert(element('resultContent').hidden);assert(!element('firstScan').hidden);
   assert(element('jobsBody').innerHTML.includes('还没有扫描记录'));assert(element('latestResult').hidden);
-  run(`responses['/api/state']={jobs:[job],directory_jobs:[],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}`);
+  run(`responses['/api/state']={jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}`);
   await run('syncState()');assert.equal(run('platform.history.length'),0,'stale polling must not restore deleted records');
-  run('api=originalAPI;responses["/api/state"]={jobs:[job],directory_jobs:[],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}');await run('enter({user:{id:"admin-id",username:"admin",role:"admin"},csrf:"test"})');
+  run('api=originalAPI;responses["/api/state"]={jobs:[job],directory_jobs:[],latest_id:job.id,active:null,interval_minutes:0}');await run('enter({user:{id:"admin-id",username:"admin",role:"admin"},csrf:"test"})');
   run('showPage("overview")');await run('syncState()');if(run('platform.resultLoad'))await run('platform.resultLoad.promise');
   run('platform.user.role="viewer";renderHistory()');assert(!element('jobsBody').innerHTML.includes('data-delete-job'));
   run('platform.user.role="viewer";select("container",snapshot.containers[0]);showPage("overview");showPage("scan-settings")');assert.equal(run('platform.page'),'overview');assert(!element('detail').innerHTML.includes('data-edit-owner'));
   run('platform.nodeID="";showPage("settings")');assert.equal(run('platform.page'),'settings');assert(element('scanActions').hidden);assert.equal(element('pageTitle').textContent,'设置');
-  run('showPage("agent-settings")');assert.equal(run('platform.page'),'settings');
   run('platform.nodeID="e".repeat(32);showPage("overview")');assert(!element('scanActions').hidden);assert.equal(element('pageTitle').textContent,'空间用量');
   run(`
     var previousSnapshot=snapshot,previousLoaded=platform.loaded;

@@ -16,8 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"project-alpha/internal/agent"
-	"project-alpha/internal/assistant"
 	"project-alpha/internal/bastion"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
@@ -30,14 +28,12 @@ import (
 )
 
 type Control struct {
+	closeOnce       sync.Once
 	linkRetries     map[string]bool // protected by linkMu
 	linkWake        chan struct{}
 	linkMu          sync.Mutex
 	linkCancel      context.CancelFunc
 	linkDone        chan struct{}
-	Assistant       *assistant.Handler
-	analysisCancel  context.CancelFunc
-	analysisDone    chan struct{}
 	Mihomo          *mihomo.Control
 	mihomoLocal     *mihomo.Manager
 	Updates         *updates.Manager
@@ -60,19 +56,11 @@ type Control struct {
 	Members         *members.Handler
 	client          *http.Client
 	transport       *http.Transport
-	agentMu         sync.Mutex
-	agents          map[string]*agent.Handler
-	gates           map[string]*sync.Mutex
-	closed          bool
 }
 
 func NewControl(db *platform.Database) (*Control, error) {
 	lock, err := db.LockService()
 	if err != nil {
-		return nil, err
-	}
-	if err := agent.Recover(db); err != nil {
-		lock.Close()
 		return nil, err
 	}
 	transport := &http.Transport{
@@ -91,11 +79,10 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, agents: map[string]*agent.Handler{}, gates: map[string]*sync.Mutex{}, Members: members.NewHandler(db), transport: transport, client: &http.Client{
+	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, Members: members.NewHandler(db), transport: transport, client: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	h.Assistant = assistant.New(db, h.assistantTool)
 	if err := h.initProvision(); err != nil {
 		transport.CloseIdleConnections()
 		lock.Close()
@@ -131,32 +118,15 @@ func NewControl(db *platform.Database) (*Control, error) {
 	h.linkRetries = make(map[string]bool)
 	h.linkWake = make(chan struct{}, 1)
 	go h.linkRecovery(ctx)
-	h.initScheduledAnalysis()
 	return h, nil
 }
 
-func (h *Control) Close() {
+func (h *Control) Close() { h.closeOnce.Do(h.shutdown) }
+
+func (h *Control) shutdown() {
 	if h.linkCancel != nil {
 		h.linkCancel()
 		<-h.linkDone
-	}
-	h.agentMu.Lock()
-	if h.closed {
-		h.agentMu.Unlock()
-		return
-	}
-	h.closed = true
-	handlers := make([]*agent.Handler, 0, len(h.agents))
-	for _, handler := range h.agents {
-		handlers = append(handlers, handler)
-	}
-	h.agentMu.Unlock()
-	if h.Assistant != nil {
-		h.Assistant.Close()
-	}
-	if h.analysisCancel != nil {
-		h.analysisCancel()
-		<-h.analysisDone
 	}
 	if h.Mihomo != nil {
 		h.Mihomo.Close()
@@ -172,9 +142,6 @@ func (h *Control) Close() {
 		<-h.releaseDone
 	}
 	h.Updates.Close()
-	for _, handler := range handlers {
-		handler.Manager.Close()
-	}
 	if h.provisionCancel != nil {
 		h.provisionCancel()
 		<-h.provisionDone
@@ -193,6 +160,15 @@ func authenticate(r *http.Request, n Node, user platform.User) {
 func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	info, err := h.nodeInfo(ctx, n)
+	if err == nil && n.ID != "" && info.ID == n.ID && info.ManagementProtocol == updates.Protocol {
+		// Existing probes deliver rotations when a worker becomes reachable again.
+		h.syncUpdateNode(ctx, n)
+	}
+	return info, err
+}
+
+func (h *Control) nodeInfo(ctx context.Context, n Node) (Info, error) {
 	var info Info
 	path, protocol := "/api/worker/info", Protocol
 	if n.Kind == "registry" {
@@ -202,17 +178,10 @@ func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
 	if err == nil && (info.Mode != n.Kind || (info.Protocol != protocol && info.ManagementProtocol != updates.Protocol) || !identifier.MatchString(info.ID)) {
 		err = httpapi.NewError(409, "目标不是支持当前协议的 "+n.Kind)
 	}
-	if err == nil && n.ID != "" && info.ID == n.ID && info.ManagementProtocol == updates.Protocol {
-		// Existing probes deliver rotations when a worker becomes reachable again.
-		h.syncUpdateNode(ctx, n)
-	}
 	return info, err
 }
 
 func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if status, v, e := h.memberAssistant(w, r); status != 0 || e != nil {
-		return status, v, e
-	}
 	if status, v, e := h.statusPublic(w, r); status != 0 || e != nil {
 		return status, v, e
 	}
@@ -223,12 +192,6 @@ func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, a
 }
 
 func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
-	if r.URL.Path == "/api/assistant/cli" || r.URL.Path == "/api/assistant/cli/sync" {
-		return h.dispatchChatCLI(w, r, user)
-	}
-	if strings.HasPrefix(r.URL.Path, "/api/assistant/") {
-		return h.Assistant.Dispatch(w, r, user)
-	}
 	if strings.HasPrefix(r.URL.Path, "/api/mihomo/") {
 		if h.Mihomo == nil {
 			return 0, nil, httpapi.NewError(503, "代理管理未就绪")
@@ -238,15 +201,8 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if strings.HasPrefix(r.URL.Path, "/api/updates/") {
 		return h.updateDispatch(w, r, user)
 	}
-	if r.URL.Path == "/api/agent/settings" {
-		return agent.NewHandler(agent.NewStore(h.DB), nil).Dispatch(w, r, user)
-	}
 	if bastion.IsRoute(r.URL.Path) {
-		status, value, err := h.Bastion.Dispatch(w, r, user)
-		if err == nil && status >= 200 && status < 300 && r.Method != "GET" {
-			err = h.queueChatCLI("", "")
-		}
-		return status, value, err
+		return h.Bastion.Dispatch(w, r, user)
 	}
 	if id, action, ok := memberAdminRoute(r.URL.Path); ok {
 		if user.Role != "admin" {
@@ -263,9 +219,8 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if members.IsRoute(r.URL.Path) {
 		return h.Members.Dispatch(w, r, user)
 	}
-	fail := func(err error) (int, any, error) { return 0, nil, err }
 	if r.Method != "GET" && user.Role != "admin" {
-		return fail(httpapi.NewError(403, "此操作需要管理员权限"))
+		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
 	if r.URL.Path == link.ControlPath {
 		return h.linkDispatch(w, r, user)
@@ -276,6 +231,10 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if r.URL.Path == "/api/cluster/scan-schedule" && r.Method == "POST" {
 		return h.distributeScanSchedule(w, r, user)
 	}
+	return dispatchNodes(h, w, r, user)
+}
+
+func dispatchNodes(h *Control, w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if r.URL.Path == "/api/cluster/nodes" {
 		if r.Method == "GET" {
 			nodes, err := h.nodes("")
@@ -289,7 +248,7 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if strings.HasPrefix(r.URL.Path, "/api/cluster/nodes/") && len(parts) > 0 && identifier.MatchString(parts[0]) {
 		n, err := h.node(parts[0])
 		if err != nil {
-			return fail(err)
+			return 0, nil, err
 		}
 		if len(parts) == 1 {
 			switch r.Method {
@@ -298,40 +257,7 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 			case "PUT":
 				return h.saveNode(w, r, user, n.ID)
 			case "DELETE":
-				h.nodeMu.Lock()
-				defer h.nodeMu.Unlock()
-				if h.nodesClosed {
-					return fail(httpapi.NewError(503, "总控正在关闭"))
-				}
-				err = h.DB.Transaction(func(tx *sql.Tx) error {
-					if err := checkLinkNode(tx, n.ID); err != nil {
-						return err
-					}
-					var count int
-					if err := tx.QueryRow("SELECT count(*) FROM member_node_resources WHERE node_id=?", n.ID).Scan(&count); err != nil {
-						return err
-					}
-					if count > 0 {
-						return httpapi.NewError(409, "节点仍有使用者资源记录，请先回收关联使用者资源")
-					}
-					if _, err := tx.Exec("DELETE FROM member_key_sync WHERE node_id=?", n.ID); err != nil {
-						return err
-					}
-					if _, err := tx.Exec("DELETE FROM mihomo_profiles WHERE target=?", n.ID); err != nil {
-						return err
-					}
-					if _, err := tx.Exec("DELETE FROM mihomo_sync WHERE target=?", n.ID); err != nil {
-						return err
-					}
-					if _, err := tx.Exec("DELETE FROM cluster_nodes WHERE id=?", n.ID); err != nil {
-						return err
-					}
-					return platform.Audit(tx, user.Username, "cluster.node.remove", n.Name+" / "+n.ID)
-				})
-				if err == nil && n.Kind == "registry" {
-					h.stopRegistry(n.ID)
-				}
-				return 200, map[string]bool{"ok": true}, err
+				return removeNode(h, n, user)
 			}
 		}
 		if len(parts) == 2 && parts[1] == "registration-link" && r.Method == "POST" {
@@ -341,49 +267,83 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 			return h.reconnectNode(r, user, n.ID)
 		}
 		if len(parts) > 2 && parts[1] == "api" {
-			if n.Kind != "worker" {
-				return fail(httpapi.NewError(404, "registry 不提供计算节点操作"))
-			}
-			path := "/" + strings.Join(parts[1:], "/")
-			info, e := h.probe(r.Context(), n)
-			if e != nil {
-				return fail(e)
-			}
-			if info.ID != n.ID || info.Protocol != Protocol {
-				return fail(httpapi.NewError(409, "节点业务协议不一致，请在更新设置中统一版本；健康和更新功能仍可用"))
-			}
-			if agent.IsRoute(path) {
-				return h.dispatchAgent(w, r, user, n, path)
-			}
-			if r.Method == "DELETE" && strings.HasPrefix(path, "/api/jobs/") && identifier.MatchString(strings.TrimPrefix(path, "/api/jobs/")) {
-				return h.deleteRecord(r, user, n, strings.TrimPrefix(path, "/api/jobs/"))
-			}
-			if path == link.WorkerPath {
-				return fail(httpapi.NewError(403, "请使用总控容器互联 API"))
-			}
-			if strings.HasPrefix(path, "/api/containers/members/") {
-				return fail(httpapi.NewError(403, "请使用使用者资源 API"))
-			}
-			if !operational(path) {
-				return fail(httpapi.NewError(404, "此接口不属于节点操作 API"))
-			}
-			if r.Method == "POST" && len(parts) == 5 && parts[2] == "containers" && (parts[4] == "delete" || parts[4] == "release") {
-				h.linkMu.Lock()
-				defer h.linkMu.Unlock()
-				if err := h.checkLinkEndpoint(n.ID, parts[3]); err != nil {
-					return fail(err)
-				}
-			}
-			release, err := h.validateOwner(w, r, path, n.ID)
-			if err != nil {
-				return fail(err)
-			}
-			defer release()
-			h.proxy(w, r, n, path, user)
-			return 0, nil, nil
+			return 0, nil, proxyOperation(h, w, r, user, n, parts)
 		}
 	}
-	return fail(httpapi.NewError(404, "接口不存在，请先选择节点"))
+	return 0, nil, httpapi.NewError(404, "接口不存在，请先选择节点")
+}
+
+func removeNode(h *Control, n Node, user platform.User) (int, any, error) {
+	h.nodeMu.Lock()
+	defer h.nodeMu.Unlock()
+	if h.nodesClosed {
+		return 0, nil, httpapi.NewError(503, "总控正在关闭")
+	}
+	err := h.DB.Transaction(func(tx *sql.Tx) error {
+		if err := checkLinkNode(tx, n.ID); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow("SELECT count(*) FROM member_node_resources WHERE node_id=?", n.ID).Scan(&count); err != nil {
+			return err
+		}
+		if count > 0 {
+			return httpapi.NewError(409, "节点仍有使用者资源记录，请先回收关联使用者资源")
+		}
+		if _, err := tx.Exec("DELETE FROM member_key_sync WHERE node_id=?", n.ID); err != nil {
+			return err
+		}
+		if err := mihomo.RemoveTarget(tx, n.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM cluster_nodes WHERE id=?", n.ID); err != nil {
+			return err
+		}
+		return platform.Audit(tx, user.Username, "cluster.node.remove", n.Name+" / "+n.ID)
+	})
+	if err == nil && n.Kind == "registry" {
+		h.stopRegistry(n.ID)
+	}
+	return 200, map[string]bool{"ok": true}, err
+}
+
+func proxyOperation(h *Control, w http.ResponseWriter, r *http.Request, user platform.User, n Node, parts []string) error {
+	if n.Kind != "worker" {
+		return httpapi.NewError(404, "registry 不提供计算节点操作")
+	}
+	path := "/" + strings.Join(parts[1:], "/")
+	info, e := h.probe(r.Context(), n)
+	if e != nil {
+		return e
+	}
+	if info.ID != n.ID || info.Protocol != Protocol {
+		return httpapi.NewError(409, "节点业务协议不一致，请在更新设置中统一版本；健康和更新功能仍可用")
+	}
+	if path == link.WorkerPath {
+		return httpapi.NewError(403, "请使用总控容器互联 API")
+	}
+	if strings.HasPrefix(path, httpapi.MemberContainerPrefix) {
+		return httpapi.NewError(403, "请使用使用者资源 API")
+	}
+	if !operational(path) {
+		return httpapi.NewError(404, "此接口不属于节点操作 API")
+	}
+	if r.Method == "POST" && len(parts) == 5 && parts[2] == "containers" && (parts[4] == "delete" || parts[4] == "release") {
+		h.linkMu.Lock()
+		defer h.linkMu.Unlock()
+		if err := h.checkLinkEndpoint(n.ID, parts[3]); err != nil {
+			return err
+		}
+	}
+	gate, err := h.validateOwner(w, r, path, n.ID)
+	if err != nil {
+		return err
+	}
+	if gate != nil {
+		defer gate.Unlock()
+	}
+	h.proxy(w, r, n, path, user)
+	return nil
 }
 
 func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform.User, id string) (int, any, error) {
@@ -471,9 +431,6 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 	n, err = h.node(n.ID)
 	if err == nil && n.Kind == "worker" {
 		_ = h.syncGitHubToken(r.Context(), n)
-		if e := h.queueChatCLI("", n.ID); e != nil {
-			return 0, nil, e
-		}
 	}
 	if err == nil && n.Kind == "registry" && (id == "" || n.URL != previous.URL || n.Token != previous.Token) {
 		h.startRegistry(n)
@@ -486,53 +443,50 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 }
 
 // Owners are stable central member usernames, not platform login accounts.
-func (h *Control) validateOwner(w http.ResponseWriter, r *http.Request, path, nodeID string) (release func(), err error) {
-	release = func() {}
-	defer func() {
-		if err != nil {
-			release()
-		}
-	}()
-	if !(path == "/api/containers" && r.Method == "POST") && !(path == "/api/owners" && r.Method == "PUT") {
-		return release, nil
+func (h *Control) validateOwner(w http.ResponseWriter, r *http.Request, path, nodeID string) (*sync.Mutex, error) {
+	if !(path == httpapi.ContainersPath && r.Method == "POST") && !(path == httpapi.OwnersPath && r.Method == "PUT") {
+		return nil, nil
 	}
 	value, err := httpapi.RequestBody(w, r)
 	if err != nil {
-		return release, err
+		return nil, err
 	}
-	if path == "/api/owners" {
+	if path == httpapi.OwnersPath {
 		if err := h.checkLinkEndpoint(nodeID, httpapi.FieldString(value, "container_id")); err != nil {
-			return release, err
+			return nil, err
 		}
-	}
-	owner := httpapi.FieldString(value, "owner")
-	if owner != "" {
-		var memberID string
-		err = h.DB.SQL.QueryRow("SELECT id FROM members WHERE username=? AND status='active'", owner).Scan(&memberID)
-		if err != nil && err != sql.ErrNoRows {
-			return release, err
-		}
-		if err == sql.ErrNoRows {
-			return release, httpapi.NewError(400, "所属用户必须是总控已登记的使用者标识")
-		}
-		gate := h.memberGate(memberID)
-		if !gate.TryLock() {
-			return release, httpapi.NewError(409, "使用者资源或权限正在修改，请稍后重试")
-		}
-		release = gate.Unlock
-		if err := h.requireMemberNode(memberID, nodeID); err != nil {
-			return release, err
-		}
-	} else if path == "/api/containers" {
-		return release, httpapi.NewError(400, "请选择总控已登记的所属用户")
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		return release, err
+		return nil, err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
-	return release, nil
+	owner := httpapi.FieldString(value, "owner")
+	if owner == "" {
+		if path == httpapi.ContainersPath {
+			return nil, httpapi.NewError(400, "请选择总控已登记的所属用户")
+		}
+		return nil, nil
+	}
+	var memberID string
+	err = h.DB.SQL.QueryRow("SELECT id FROM members WHERE username=? AND status='active'", owner).Scan(&memberID)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, err
+	}
+	if err == sql.ErrNoRows {
+		return nil, httpapi.NewError(400, "所属用户必须是总控已登记的使用者标识")
+	}
+	gate := h.memberGate(memberID)
+	if !gate.TryLock() {
+		return nil, httpapi.NewError(409, "使用者资源或权限正在修改，请稍后重试")
+	}
+
+	if err := h.requireMemberNode(memberID, nodeID); err != nil {
+		gate.Unlock()
+		return nil, err
+	}
+	return gate, nil
 }
 
 func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path string, user platform.User) {
@@ -584,11 +538,6 @@ func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path str
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Set-Cookie")
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 && ((r.Method == "POST" && (path == "/api/containers" || strings.HasPrefix(path, "/api/containers/") && !strings.HasPrefix(path, "/api/containers/services/"))) || (r.Method == "PUT" && path == "/api/owners")) {
-				if err := h.queueChatCLI("", n.ID); err != nil {
-					return err
-				}
-			}
 			if resp.StatusCode == http.StatusUnauthorized {
 				return fmt.Errorf("worker authentication rejected")
 			}

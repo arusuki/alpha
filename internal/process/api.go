@@ -20,7 +20,7 @@ func NewHandler(watcher *Watcher) *Handler {
 	return &Handler{Watcher: watcher, names: &containerNames{read: readDockerNames}}
 }
 
-// IsRoute reports whether path belongs to this module, mirroring agent.IsRoute.
+// IsRoute reports whether path belongs to this module.
 func IsRoute(path string) bool { return strings.HasPrefix(path, "/api/process/") }
 
 // Dispatch serves the read-only forest. Every authenticated user may view it,

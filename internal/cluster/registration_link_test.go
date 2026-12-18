@@ -11,6 +11,7 @@ import (
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
+	"project-alpha/internal/updates"
 )
 
 func TestRegistrationLinkRejectsChangedRegistryIdentityAndInvalidEntry(t *testing.T) {
@@ -25,8 +26,16 @@ func TestRegistrationLinkRejectsChangedRegistryIdentityAndInvalidEntry(t *testin
 	var response atomic.Value
 	response.Store(info)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != registry.InfoPath || r.Header.Get("Authorization") != "Bearer "+strings.Repeat("s", 64) || r.Header.Get("X-Alpha-Control") != f.control.identity {
+		if r.Header.Get("Authorization") != "Bearer "+strings.Repeat("s", 64) || r.Header.Get("X-Alpha-Control") != f.control.identity {
 			t.Error("registry discovery was not authenticated")
+		}
+		// Initial update delivery can reach this node after insertion.
+		if r.Method == http.MethodPut && r.URL.Path == updates.Path+"/github-token" {
+			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.Path != registry.InfoPath {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 		}
 		json.NewEncoder(w).Encode(response.Load())
 	}))

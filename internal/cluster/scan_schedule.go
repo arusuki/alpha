@@ -86,12 +86,12 @@ func (h *Control) applyScanSchedule(ctx context.Context, n Node, user platform.U
 		return httpapi.NewError(409, "节点身份或业务协议不一致，请核对节点并统一版本")
 	}
 	var settings storage.Settings
-	if err := h.call(ctx, n, "GET", "/api/settings", nil, user, &settings); err != nil {
+	if err := h.call(ctx, n, "GET", httpapi.ScanSettingsPath, nil, user, &settings); err != nil {
 		return err
 	}
 	plan.Apply(&settings.Value)
 	// Keep the revision read above: concurrent edits must produce a conflict,
 	// never silently overwrite another administrator's changes.
 	var saved storage.Settings
-	return h.call(ctx, n, "PUT", "/api/settings", settings, user, &saved)
+	return h.call(ctx, n, "PUT", httpapi.ScanSettingsPath, settings, user, &saved)
 }

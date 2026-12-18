@@ -101,7 +101,7 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, "/api/gpu/overview", "GPU", "hours", "step", "end")
 	}
 	if parts[2] == "/disk" {
-		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, "/api/member-disk", "磁盘", "container", "path", "offset")
+		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, httpapi.MemberDiskPath, "磁盘", "container", "path", "offset")
 	}
 	if parts[2] == "/logout" {
 		return 200, map[string]bool{"ok": true}, store.Logout(token)
@@ -184,7 +184,7 @@ func (h *Control) memberStatus(ctx context.Context, id string) (int, any, error)
 			}
 			var inventory Inventory
 			user := platform.User{ID: id, Username: "member:" + resources.Access.Username, Role: "viewer"}
-			if err := h.call(ctx, node, "GET", "/api/worker/inventory", nil, user, &inventory); err != nil {
+			if err := h.call(ctx, node, "GET", httpapi.InventoryPath, nil, user, &inventory); err != nil {
 				n.ConnectionError = err.Error()
 				return
 			}

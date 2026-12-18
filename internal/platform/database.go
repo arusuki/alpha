@@ -18,7 +18,7 @@ import (
 )
 
 // DatabaseVersion identifies the combined schema and persisted event formats.
-const DatabaseVersion = 50
+const DatabaseVersion = 51
 
 //go:embed schema.sql
 var schema string
@@ -71,7 +71,7 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 	}
 	switch version {
 	case 0:
-		if _, err = tx.Exec(schema); err != nil {
+		if _, err = tx.Exec(schema + archiveSchema); err != nil {
 			return fail(err)
 		}
 		if err = installMihomo(tx); err != nil {

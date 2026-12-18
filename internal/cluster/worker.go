@@ -20,7 +20,7 @@ import (
 	"project-alpha/internal/updates"
 )
 
-const Protocol = 13
+const Protocol = 14
 
 var identifier = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
@@ -63,7 +63,6 @@ type Worker struct {
 	Module    platform.Module
 	Inventory func() (Inventory, error)
 	Services  func(context.Context) []containers.ServiceStatus
-	Tools     func(http.ResponseWriter, *http.Request, platform.User) (int, any, error)
 }
 
 func ValidToken(token string) bool {
@@ -89,12 +88,12 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 func operational(path string) bool {
-	for _, prefix := range []string{"/api/state", "/api/settings", "/api/jobs", "/api/owners", "/api/containers", "/api/process", "/api/gpu"} {
+	for _, prefix := range []string{"/api/state", httpapi.ScanSettingsPath, "/api/jobs", httpapi.OwnersPath, httpapi.ContainersPath, "/api/process", "/api/gpu"} {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
 			return true
 		}
 	}
-	return path == "/api/snapshot" || path == "/api/member-disk"
+	return path == "/api/snapshot" || path == httpapi.MemberDiskPath
 }
 
 func (h *Worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -127,67 +126,39 @@ func (h *Worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, httpapi.NewError(403, "此操作需要管理员权限"))
 		return
 	}
+	status, value, err := h.dispatch(w, r, user)
+	if err != nil {
+		writeError(w, err)
+	} else if status != 0 {
+		httpapi.WriteJSON(w, status, value)
+	}
+}
+
+func (h *Worker) dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if strings.HasPrefix(r.URL.Path, mihomo.Path+"/") {
 		if user.Role != "admin" {
-			writeError(w, httpapi.NewError(403, "代理管理需要管理员权限"))
-			return
+			return 0, nil, httpapi.NewError(403, "代理管理需要管理员权限")
 		}
 		if h.Mihomo == nil {
-			writeError(w, httpapi.NewError(503, "代理管理未就绪"))
-			return
+			return 0, nil, httpapi.NewError(503, "代理管理未就绪")
 		}
-		status, value, err := h.Mihomo.Dispatch(w, r)
-		if err != nil {
-			writeError(w, err)
-		} else {
-			httpapi.WriteJSON(w, status, value)
-		}
-		return
+		return h.Mihomo.Dispatch(w, r)
 	}
 	if strings.HasPrefix(r.URL.Path, updates.Path+"/") && h.Updates != nil {
 		if user.Role != "admin" && r.URL.Path != updates.Path+"/health" {
-			writeError(w, httpapi.NewError(403, "更新设置需要管理员权限"))
-			return
+			return 0, nil, httpapi.NewError(403, "更新设置需要管理员权限")
 		}
-		status, value, err := h.Updates.Dispatch(w, r)
-		if err != nil {
-			writeError(w, err)
-		} else {
-			httpapi.WriteJSON(w, status, value)
-		}
-		return
+		return h.Updates.Dispatch(w, r)
 	}
-	if r.URL.Path == "/api/worker/inventory" && r.Method == "GET" {
+	if r.URL.Path == httpapi.InventoryPath && r.Method == "GET" {
 		value, err := h.Inventory()
-		if err != nil {
-			writeError(w, err)
-			return
-		}
-		if h.Services != nil {
+		if err == nil && h.Services != nil {
 			value.Services = h.Services(r.Context())
 		}
-		httpapi.WriteJSON(w, 200, value)
-		return
+		return 200, value, err
 	}
-	if r.URL.Path == "/api/worker/records" && r.Method == "POST" && h.Tools != nil {
-		status, value, err := h.Tools(w, platform.WithRemoteUser(r, user), user)
-		if err != nil {
-			writeError(w, err)
-		} else if status != 0 {
-			httpapi.WriteJSON(w, status, value)
-		}
-		return
+	if !operational(r.URL.Path) {
+		return 0, nil, httpapi.NewError(404, "节点只提供节点操作 API，用户管理请使用总控")
 	}
-	if !operational(r.URL.Path) && r.URL.Path != "/api/worker/scheduled-analysis" {
-		writeError(w, httpapi.NewError(404, "node 只提供节点操作 API，用户管理请使用总控"))
-		return
-	}
-	status, value, err := h.Module.Dispatch(w, platform.WithRemoteUser(r, user), user)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	if status != 0 {
-		httpapi.WriteJSON(w, status, value)
-	}
+	return h.Module.Dispatch(w, platform.WithRemoteUser(r, user), user)
 }

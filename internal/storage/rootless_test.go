@@ -125,12 +125,6 @@ func TestRootlessDiskDiscoveryAccountingAndOwnership(t *testing.T) {
 	if n == nil || n.Kind != "reference" || n.Allocated != 0 {
 		t.Fatalf("hard link not deduplicated: %+v", n)
 	}
-	if u.HostOnly[rootless+"/cache"] {
-		t.Fatal("engine cache was classified as deletable host data")
-	}
-	if err := validateCleanupPath(snapshot, "/alpha", nil, nil, rootless+"/cache/data"); err == nil {
-		t.Fatal("raw rootless data became deletable")
-	}
 	ApplyContainerOwners(snapshot.Containers, map[string]string{parent: "alice", child: "bob"})
 	if split := buildUsage(snapshot); split.CrossOwner == 0 || split.Shared != u.Shared || split.Exclusive+split.Shared+split.Unrelated != snapshot.Tree.Allocated {
 		t.Fatal("cross-owner sharing duplicated or lost bytes")

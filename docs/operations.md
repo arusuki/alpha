@@ -25,7 +25,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 3. 在每台 worker 上准备独立的 `/etc/project-alpha/node-token`，归服务账号所有，权限 `0600`。只向总控开放 8766 端口。令牌要求见[节点连接](cluster.md)。
 4. 将对应的单元放入 `/etc/systemd/system/`。运行 `sudo systemctl daemon-reload`，再运行 `sudo systemctl enable --now project-alpha`。在计算节点上将服务名换成 `project-alpha-worker`。
 
-要从网页修复 worker 权限，先检查 [sudo 和 ACL 配置](containers.md#节点权限检查与修复)。要启用运维助理，另行部署 [Agno](assistant.md)。
+要从网页修复 worker 权限，先检查 [sudo 和 ACL 配置](containers.md#节点权限检查与修复)。
 
 ## 公网 registry
 
@@ -47,7 +47,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 
 每个服务独占一个数据目录。依次使用 `--data-dir`、`PROJECT_ALPHA_DATA_DIR` 或默认的 `data/`。目录绑定角色和实例 ID，不能跨角色复用。
 
-备份前停止对应服务，复制整个目录并限制读取权限。总控目录含账号、节点令牌、会话、报告和解密 Agent 凭据所需的 `agent-api-key.key`。worker 目录含任务、容器记录、审计和 `results/`。registry 目录保存绑定信息。另存目录外的令牌、密钥和服务配置。容器卷及业务文件需单独备份。
+备份前停止对应服务，复制整个目录并限制读取权限。总控目录含账号、节点令牌、会话和凭据密钥。worker 目录含任务、容器记录、审计和 `results/`。registry 目录保存绑定信息。另存目录外的令牌、密钥和服务配置。容器卷及业务文件需单独备份。
 
 ## 独立扫描
 

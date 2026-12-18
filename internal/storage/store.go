@@ -51,7 +51,7 @@ func (d *Store) saveConfig(c Config, revision int64, user platform.User) (Settin
 		return Settings{}, err
 	}
 	err := d.Transaction(func(tx *sql.Tx) error {
-		result, err := tx.Exec("UPDATE settings SET value=?,analysis_user_id=?,revision=revision+1 WHERE id=1 AND revision=?", httpapi.JSONText(c), user.ID, revision)
+		result, err := tx.Exec("UPDATE settings SET value=?,revision=revision+1 WHERE id=1 AND revision=?", httpapi.JSONText(c), revision)
 		if err != nil {
 			return err
 		}

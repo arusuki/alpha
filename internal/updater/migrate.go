@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"project-alpha/internal/buildinfo"
@@ -20,7 +19,7 @@ import (
 // identities from a failed subprocess and may restart after a database rollback.
 func migrateRelease(ctx context.Context, role, directory, binDir string, lock *os.File, docker dockerCommand, out io.Writer) error {
 	return platform.UpgradeDatabase(directory, role, lock, func() error {
-		if role != "worker" && role != "control" {
+		if role != "worker" {
 			return nil
 		}
 		if _, err := os.Stat(filepath.Join(binDir, ".alpha-update-pending")); os.IsNotExist(err) {
@@ -39,29 +38,7 @@ func migrateRelease(ctx context.Context, role, directory, binDir string, lock *o
 			return err
 		}
 		defer db.SQL.Close()
-		// Image preparation belongs to the installer too. Validation after
-		// shutdown must neither build images nor access a registry.
-		inspectDocker := func(ctx context.Context, endpoint string, args []string, input []byte) ([]byte, error) {
-			var ref string
-			switch args[0] {
-			case "build":
-				index := slices.Index(args, "--tag")
-				if index < 0 || index+1 >= len(args) {
-					return nil, errors.New("missing release image tag")
-				}
-				ref = args[index+1]
-			case "pull":
-				ref = args[1]
-			}
-			if ref != "" {
-				if _, err := docker(ctx, endpoint, []string{"image", "inspect", ref}, nil); err != nil {
-					return nil, fmt.Errorf("release service image is unavailable; bootstrap the target release's alpha-updater and retry the full update: %w", err)
-				}
-				return nil, nil
-			}
-			return docker(ctx, endpoint, args, input)
-		}
-		plan, err := prepareContainers(ctx, db, stage, inspectDocker, out)
+		plan, err := planContainers(ctx, db, stage, docker, out, true)
 		if err != nil {
 			return err
 		}

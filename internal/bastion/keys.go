@@ -61,6 +61,12 @@ func strictJSON(raw []byte, v any) error {
 	return nil
 }
 
+func validPrivateFile(info os.FileInfo, uid, gid int, forbidden os.FileMode) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && info.Mode().IsRegular() && st.Nlink == 1 && int(st.Uid) == uid &&
+		(gid < 0 || int(st.Gid) == gid) && info.Mode().Perm()&forbidden == 0
+}
+
 func readPrivateFile(r *os.Root, name string, uid, gid int, forbidden os.FileMode, limit int64) ([]byte, error) {
 	f, err := r.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -71,8 +77,7 @@ func readPrivateFile(r *os.Root, name string, uid, gid int, forbidden os.FileMod
 	if err != nil {
 		return nil, err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || int(st.Uid) != uid || gid >= 0 && int(st.Gid) != gid || info.Mode().Perm()&forbidden != 0 {
+	if !validPrivateFile(info, uid, gid, forbidden) {
 		return nil, fmt.Errorf("%s 文件类型、属主或权限无效", name)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))

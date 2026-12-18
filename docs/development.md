@@ -40,7 +40,6 @@ make -C ctools/dram-bw -j test
 | --- | --- |
 | 浏览器 | 安装 Playwright 和 Chromium，运行 `python3 tests/test_cluster_browser.py`。其他页面见 `tests/test_*_browser.py` |
 | 扫描 | 有 Docker 权限和辅助镜像时运行 `PROJECT_ALPHA_TEST_DOCKER_MODES=1 go test -run '^TestDockerHelper(ScanModes\|SlowResult)Integration$' -v ./internal/storage` |
-| 容器清理 | `PROJECT_ALPHA_TEST_OVERLAY_CLEANUP=1 python3 tests/test_cleanup_overlay.py` 使用本地 `python:3.12-slim`，可用 `PROJECT_ALPHA_CLEANUP_TEST_IMAGE` 指定镜像 |
 | 节点服务 | 先运行 `docker compose -f deploy/services.yaml build dram-bw` 和 `make -C ctools/dram-bw -j`，再运行 `python3 tests/test_services_compose.py` |
 | 容器互联 | 在独立测试机上按[互联验证步骤](interconnect.md#开发验证)运行 |
 | SSH | `python3 tests/test_bastion_ssh.py` 使用本地 `sc2025:1.0` 或 `PROJECT_ALPHA_BASTION_IMAGE`，镜像需含 OpenSSH、Python 3 和用户管理工具 |

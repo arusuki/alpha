@@ -105,7 +105,7 @@ func TestExternalUpdaterServiceHandoff(t *testing.T) {
 			o.bootstrap, o.servicePlan = true, path
 			err = run(context.Background(), o, archiveServer(t, archive, false), io.Discard)
 			syncDocker()
-			assertVersion(t, db, 45)
+			assertVersion(t, db, fixtureSchema)
 			if image() != f.old {
 				t.Fatal("preparation replaced running deployment")
 			}
@@ -144,7 +144,7 @@ func TestExternalUpdaterServiceHandoff(t *testing.T) {
 			if err := json.Unmarshal(raw, &result); err != nil {
 				t.Fatal(err)
 			}
-			wantUpdater, wantSchema := original, 45
+			wantUpdater, wantSchema := original, fixtureSchema
 			if mode == "success" {
 				wantUpdater, wantSchema = target, platform.DatabaseVersion
 				if result.State != "completed" || image() != f.next {
@@ -265,13 +265,13 @@ func TestConfiguredUpdaterAcrossFilesystems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := p.lock(bin)
+	lock, err := p.lock(bin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer unlock()
+	defer lock.Close()
 	if other, err := p.lock(bin); err == nil {
-		other()
+		other.Close()
 		t.Fatal("shared updater was not locked")
 	}
 	rollback, err := p.apply(bin, io.Discard)

@@ -6,22 +6,6 @@ import (
 	"project-alpha/internal/platform"
 )
 
-func dropLinkSchema(t *testing.T, db *platform.Database, role string) {
-	t.Helper()
-	var sql string
-	switch role {
-	case "control":
-		sql = "DROP TRIGGER link_guard_node_ip; DROP TRIGGER link_guard_node_delete; DROP TABLE link_endpoints; DROP TABLE link_nodes; DROP TABLE link_connections; DROP TABLE link_settings"
-	case "worker":
-		sql = "DROP TRIGGER link_guard_owner; DROP TRIGGER link_guard_release; DROP TABLE link_claims; DROP TABLE link_operations; DROP TABLE link_local"
-	default:
-		return
-	}
-	if _, err := db.SQL.Exec(sql); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func checkLinkSchema(t *testing.T, db *platform.Database, role string) {
 	t.Helper()
 	var tables, triggers int

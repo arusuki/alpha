@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 
@@ -235,21 +236,6 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+node.ID+"/api/settings", map[string]any{}), 403)
 }
 
-func TestCentralAgentRevocation(t *testing.T) {
-	f := setup(t)
-	node, s := worker(t, strings.Repeat("a", 32), Inventory{}, nil)
-	add(t, f, node, s, "worker")
-	if _, err := f.control.agentUser(node.ID, f.user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.db.SQL.Exec("UPDATE users SET enabled=0 WHERE id=?", f.user.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.control.agentUser(node.ID, f.user.ID); err == nil {
-		t.Fatal("disabled admin retained access")
-	}
-}
-
 func TestProxyStreamFlushAndLogout(t *testing.T) {
 	f := setup(t)
 	stopped := make(chan struct{})
@@ -310,4 +296,46 @@ func TestRegistrationRejectsRedirectsAndInvalidOwners(t *testing.T) {
 	for _, owner := range []string{"", "not-registered"} {
 		requireStatus(t, f.request(t, "POST", "/api/cluster/nodes/"+node.ID+"/api/containers", map[string]string{"name": "test", "owner": owner}), 400)
 	}
+}
+
+func TestControlOwnsDirectoryUntilClosed(t *testing.T) {
+	f := setup(t)
+	if other, err := NewControl(f.db); err == nil {
+		other.Close()
+		t.Fatal("two controls acquired the same data directory")
+	}
+	f.control.Close()
+	restarted, err := NewControl(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.Close()
+}
+
+func TestWorkerUnauthorizedDoesNotInvalidateControlSession(t *testing.T) {
+	f := setup(t)
+	node, server := worker(t, strings.Repeat("a", 32), Inventory{}, moduleFunc(func(http.ResponseWriter, *http.Request, platform.User) (int, any, error) {
+		return 0, nil, httpapi.NewError(401, "节点令牌已失效")
+	}))
+	add(t, f, node, server, "worker")
+	requireStatus(t, f.request(t, "GET", "/api/cluster/nodes/"+node.ID+"/api/state", nil), 502)
+	requireStatus(t, f.request(t, "GET", "/api/session", nil), 200)
+	if session, err := f.db.Session(f.token); err != nil || session.User.ID != f.user.ID {
+		t.Fatalf("session lost: %v", err)
+	}
+}
+
+func TestProxyRecordDeletion(t *testing.T) {
+	f := setup(t)
+	record := strings.Repeat("c", 32)
+	node, server := worker(t, strings.Repeat("a", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+		if r.Method != "DELETE" || r.URL.Path != "/api/jobs/"+record {
+			t.Errorf("unexpected worker request: %s %s", r.Method, r.URL.Path)
+		}
+		return 200, map[string]any{"deleted_ids": []string{record}, "cleanup_pending": false}, nil
+	}))
+	add(t, f, node, server, "worker")
+
+	path := "/api/cluster/nodes/" + node.ID + "/api/jobs/" + record
+	requireStatus(t, f.request(t, "DELETE", path, nil), 200)
 }

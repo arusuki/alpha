@@ -122,16 +122,15 @@ func futureArchiveVersion(t *testing.T, target []byte, tag string) []byte {
 	manifest = bytes.ReplaceAll(manifest, []byte(`"binaries"`), []byte(`"FutureInputs"`))
 	prefix := "project-alpha_" + tag + "_linux_" + runtime.GOARCH
 	main := []byte("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'project-alpha " + tag + "'; else printf '%s\\n' \"$@\" > \"$ALPHA_TEST_RESTART\"; fi\n")
-	return makeArchive(t, agnoArchiveEntries(t, prefix, map[string][]byte{
+	return makeArchive(t, map[string][]byte{
 		prefix + "/bin/alpha-updater":             target,
 		prefix + "/bin/project-alpha":             main,
-		prefix + "/bin/alpha-chat":                script("alpha-chat", tag),
 		prefix + "/bin/alpha-interconnect-helper": script("alpha-interconnect-helper", tag),
 		prefix + "/bin/rootless-docker":           script("rootless-docker", "v0.6.0"),
 		prefix + "/bin/dram-bwd":                  script("dram-bwd", "v0.6.0"),
 		prefix + "/bin/future-helper":             []byte("new release payload"),
 		prefix + "/deploy/updater-services.json":  manifest,
-	}))
+	})
 }
 
 func assertNoStaging(t *testing.T, bin string) {
@@ -223,7 +222,7 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 			if _, err := prepareContainers(context.Background(), db, stage, noDeployedServices, io.Discard); err == nil || !strings.Contains(err.Error(), "FutureInputs") {
 				t.Fatal("fixture must be incompatible with bootstrap", err)
 			}
-			assertVersion(t, db, 45)
+			assertVersion(t, db, fixtureSchema)
 			got, _ := os.ReadFile(exe)
 			if !bytes.Equal(got, original) {
 				t.Fatal("online preparation replaced service")
@@ -258,7 +257,7 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 				}
 				assertNoStaging(t, bin)
 			} else {
-				assertVersion(t, db, 45)
+				assertVersion(t, db, fixtureSchema)
 				got, _ = os.ReadFile(exe)
 				if !bytes.Equal(got, original) || result.State != "failed" {
 					t.Fatal("failed install did not preserve old service", result)
@@ -274,7 +273,7 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 
 func TestBootstrapTargetRejectsExpiredDatabase(t *testing.T) {
 	// The bootstrap supports this database; the target's newer window does not.
-	target := futureUpdater(t, 46)
+	target := futureUpdater(t, fixtureSchema+1)
 	db := oldDatabase(t, "worker")
 	bin := t.TempDir()
 	for _, file := range binaries("worker") {
@@ -294,10 +293,10 @@ func TestBootstrapTargetRejectsExpiredDatabase(t *testing.T) {
 	o.bootstrap, o.servicePlan = true, path
 	o.prepare = func(*PreparedUpdate) error { return nil }
 	err = run(context.Background(), o, archiveServer(t, futureArchive(t, target), false), io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "unsupported database version 45") || !strings.Contains(err.Error(), "existing data preserved") {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("unsupported database version %d", fixtureSchema)) || !strings.Contains(err.Error(), "existing data preserved") {
 		t.Fatal("target accepted expired database", err)
 	}
-	assertVersion(t, db, 45)
+	assertVersion(t, db, fixtureSchema)
 	for _, file := range binaries("worker") {
 		got, _ := os.ReadFile(filepath.Join(bin, file.destination))
 		if !bytes.Equal(got, script(file.source, "v0.5.4")) {
@@ -343,7 +342,7 @@ func TestBootstrapRejectsUnverifiedOrUnsupportedUpdater(t *testing.T) {
 			if !bytes.Equal(got, original) {
 				t.Fatal("failed bootstrap changed installed binary")
 			}
-			assertVersion(t, db, 45)
+			assertVersion(t, db, fixtureSchema)
 			assertNoStaging(t, bin)
 		})
 	}

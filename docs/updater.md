@@ -1,6 +1,6 @@
 # 升级测试环境
 
-`alpha-updater` 只更新运行命令的本机，支持 Linux amd64 和 arm64。完整更新会安装程序、同步已部署的服务容器并原地升级数据库。无需另跑 `--database-only`。
+`alpha-updater` 只更新运行命令的本机，支持 Linux amd64 和 arm64。完整更新会安装程序、同步 worker 上已部署的服务容器并原地升级数据库。无需另跑 `--database-only`。
 
 **安装目录已有 `.alpha-update-pending` 时，请保持停服，先[核对恢复记录](#原地升级与故障恢复)。**
 
@@ -11,7 +11,7 @@
 | 角色 | 更新的程序，均含 `alpha-updater` | 数据目录示例 |
 | --- | --- | --- |
 | control | `project-alpha` | `/var/lib/project-alpha-control` |
-| worker | `project-alpha`、`rootless-docker`、`alpha-chat` | `/var/lib/project-alpha-worker` |
+| worker | `project-alpha`、`rootless-docker`、`alpha-interconnect-helper` | `/var/lib/project-alpha-worker` |
 | registry | `project-alpha` | `/var/lib/project-alpha-registry` |
 | share-node | `project-alpha-jump` | 无数据库，须指定 `--role share-node` |
 
@@ -45,7 +45,7 @@
 
 ### 只同步服务容器
 
-仅适用于 control 和 worker。停主程序后指定已安装的 tag。预发布版本加 `--prerelease`。
+仅适用于 worker。停主程序后指定已安装的 tag。预发布版本加 `--prerelease`。
 
 ```bash
 ./bin/alpha-updater --data-dir /var/lib/project-alpha-worker \
@@ -54,10 +54,9 @@
 
 `--services-only` 保留程序和数据库。完整更新遇到同版本也会核对容器。服务未部署或镜像 ID 与配置都相同时跳过。运行中的服务重建后恢复运行，原先停止的保持停止。更新器不动业务容器、卷和挂载记录。
 
-两种角色均需 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及环境文件的读取权限。重复标签、非 Compose 部署、权限不足或准备期间配置变化都会中止更新。
+worker 需要 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及环境文件的读取权限。重复标签、非 Compose 部署、权限不足或准备期间配置变化都会中止更新。
 
-- **总控**按 `project-alpha.service=agno` 找到 [Agno](assistant.md)。默认使用 `unix:///var/run/docker.sock`，`DOCKER_HOST` 可指定其他本机 Unix socket。挂载须匹配 `<data-dir>/agno/agno.sock` 或 `ALPHA_AGNO_SOCKET`。准备阶段按发布包构建镜像，保留 UID、GID 和目录。空目录不算部署。存在 socket 或 `agno.sock.lock` 时要能检查 Docker。
-- **worker** 使用节点配置的 Docker socket。更新器按 `deploy/updater-services.json` 拉取 Tetragon，用包内程序构建 DRAM 和 rootless Docker 镜像。拉取使用 Docker daemon 的代理。验收检查管理 socket 的 `status` 和 `bindings`。参见[节点服务](node-services.md#更新与数据库)。
+更新器使用节点配置的 Docker socket，按 `deploy/updater-services.json` 拉取 Tetragon，用包内程序构建 DRAM 和 rootless Docker 镜像。拉取使用 Docker daemon 的代理。验收检查管理 socket 的 `status` 和 `bindings`。参见[节点服务](node-services.md#更新与数据库)。
 
 ## Release 选择与校验
 

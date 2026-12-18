@@ -6,8 +6,6 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -41,35 +39,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
         log.seek(0)
         raise AssertionError(log.read())
 
-    model_calls = []
-
-    class ModelHandler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
-            pass
-
-        def do_POST(self):
-            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            model_calls.append(body)
-            assert self.headers.get('Authorization') == 'Bearer control-model-key'
-            if len(model_calls) == 1:
-                message = dict(role='assistant', content='查询节点目录', tool_calls=[dict(id='host-query', type='function',
-                    function=dict(name='get_host_directory', arguments=json.dumps(dict(path=str(root / 'files'), offset=0, limit=30))))])
-                finish = 'tool_calls'
-            else:
-                assert 'host_allocated' in json.dumps(body), 'node tool evidence did not reach the central model'
-                message = dict(role='assistant', content=json.dumps(dict(directories=[dict(path=str(root / 'files'), findings=[], note='测试目录，没有清理建议')]), ensure_ascii=False))
-                finish = 'stop'
-            for index, tool in enumerate(message.get('tool_calls', [])):
-                tool['index'] = index
-            data = ('data: ' + json.dumps(dict(choices=[dict(index=0, delta=message, finish_reason=finish)])) + '\n\ndata: [DONE]\n\n').encode()
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-    model_server = ThreadingHTTPServer(('127.0.0.1', 0), ModelHandler)
-    threading.Thread(target=model_server.serve_forever, daemon=True).start()
     try:
         _, url, _ = start('control', '--control')
         node1, url1, token1 = start('node-one', '--worker')
@@ -80,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
                 db.execute("INSERT INTO managed_containers VALUES(?, 'unix:///missing.sock','test',?,'alice',?, 'fingerprint','create','',1,1)",
                            ('a' * 64, name + '-training', json.dumps(dict(image='test', network='bridge', port=2222, gpus='all'))))
                 assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 0
-                assert not db.execute("SELECT name FROM sqlite_master WHERE name IN ('members','agent_settings','agent_sessions')").fetchall()
+                assert not db.execute("SELECT name FROM sqlite_master WHERE name='members'").fetchall()
         with sync_playwright() as p:
             launch = dict(headless=True, args=['--no-sandbox'])
             if os.environ.get('PROJECT_ALPHA_BROWSER_EXECUTABLE'):
@@ -99,20 +68,9 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             page.locator('#authPassword').fill('A-test-password-123')
             page.locator('#authSubmit').click()
             expect(page.locator('#page-cluster')).to_be_visible()
-            expect(page.locator('#clusterNodes')).to_contain_text('第一个节点')
+            expect(page.locator('#clusterNodes')).to_contain_text('首个节点')
             expect(page.locator('body')).to_have_class('control-room')
             expect(page.locator('.platform-nav [data-page="overview"]')).not_to_be_visible()
-            # Model credentials and configuration are saved once on the control.
-            page.locator('.cluster-agent-entry [data-page="agent-settings"]').click()
-            expect(page.locator('#agentSettingsStatus')).to_contain_text('已载入')
-            page.locator('#agentProtocol').select_option('completions')
-            page.locator('#agentEndpoint').fill('http://127.0.0.1:' + str(model_server.server_port))
-            page.locator('#agentModel').fill('central-test-model')
-            page.locator('#agentKey').fill('control-model-key')
-            page.locator('#agentSaveSettings').click()
-            expect(page.locator('#agentSettingsStatus')).to_contain_text('已保存')
-            assert page.locator('#agentKey').input_value() == ''
-            page.locator('#agentGuideNodes').click()
             for name, node_url, token in [('GPU 01', url1, token1), ('GPU 02', url2, token2)]:
                 page.locator('#clusterAdd').click()
                 page.locator('#nodeName').fill(name)
@@ -128,7 +86,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('.node-services')).to_have_count(2)
             expect(page.locator('[data-service="tetragon"]')).to_have_count(2)
             expect(page.locator('[data-service="dram-bw"]')).to_have_count(2)
-            expect(page.locator('.node-services').first).to_contain_text('容器运行状态')
+            expect(page.locator('.node-services').first).to_contain_text('节点服务')
             # Searching and filtering keep the cluster totals; empty results can be cleared.
             page.locator('#clusterSearch').fill('GPU 02')
             expect(page.locator('.node-card')).to_have_count(1)
@@ -150,7 +108,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#clusterHealth')).to_have_text('集群状态更新失败')
             page.locator('#clusterRefresh').click()
             expect(page.locator('#clusterError')).to_be_empty()
-            csrf = page.evaluate('platform.csrf')
             nodes = context.request.get(url + '/api/cluster/nodes').json()['nodes']
             assert all('token' not in n for n in nodes)
             first = next(n for n in nodes if n['name'] == 'GPU 01')
@@ -180,10 +137,15 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#memberInvitationDialog')).to_be_visible()
             code = page.locator('#memberInvitationCode').input_value()
             page.locator('#memberInvitationClose').click()
-            response = public.post(url + '/api/members/register', data=dict(username='alice', invitation_code=code,
+            response = public.post(url + '/api/members/register', data=dict(username='alice', password='Member-password-123', invitation_code=code,
+                                  containers=[dict(node_id=n['id'], mode='skip') for n in nodes],
                                   ssh_public_key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f', schema_revision=1, profile={}))
             assert response.status == 201, response.text()
             registered_member_id = response.json()['id']
+            # Associate the preloaded container without provisioning on a real daemon.
+            with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
+                db.execute("INSERT INTO member_node_resources(member_id,node_id,state,container_id,name,updated_at) VALUES(?,?,'ready',?,?,1)",
+                           (registered_member_id, second['id'], 'a' * 64, 'node-two-training'))
             page.locator('.platform-nav [data-page="allocations"]').click()
             expect(page.locator('#allocationRows')).to_contain_text('alice')
             expect(page.locator('#allocationRows summary')).to_contain_text('2 个容器 · 2 个节点')
@@ -214,9 +176,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#page-dashboard')).to_be_visible()
             expect(page.locator('#nodeContextName')).to_have_text('GPU 01')
             expect(page.locator('body')).not_to_have_class('control-room')
-            expect(page.locator('.platform-nav [data-page="agent-settings"]')).not_to_be_visible()
             expect(page.locator('.platform-nav [data-page="members"]')).not_to_be_visible()
-            expect(page.locator('#page-dashboard [data-page="agent-settings"]')).to_have_count(0)
             # Let session restoration finish before the final deferred module arrives.
             delayed = []
             page.route(url + '/cluster.js', lambda route: delayed.append(route), times=1)
@@ -230,7 +190,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             delayed[0].continue_()
             page.wait_for_load_state('domcontentloaded')
             expect(page.locator('#page-dashboard')).to_be_visible()
-            expect(page.locator('.platform-nav [data-page="agent-settings"]')).not_to_be_visible()
             expect(page.locator('.platform-nav [data-page="members"]')).not_to_be_visible()
             page.screenshot(path='/tmp/project-alpha-node-dashboard.png', full_page=True)
             page.locator('.platform-nav [data-page="overview"]').click()
@@ -249,29 +208,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#resultContent')).to_be_visible(timeout=30000)
             assert page.evaluate('platform.loaded'), 'proxied snapshot failed to load'
             assert any('/api/cluster/nodes/' + first['id'] + '/api/jobs/' in u and '/view' in u for u in requests)
-            # A report runs on the control and calls the selected worker's tools.
-            csrf = page.evaluate('platform.csrf')
-            report = context.request.post(url + '/api/cluster/nodes/' + first['id'] + '/api/agent/reports',
-                headers={'X-CSRF-Token': csrf}, data=dict(scope='host', snapshot_id=page.evaluate('platform.loaded'),
-                revision=page.evaluate('snapshot.revision'), concurrency=1))
-            assert report.status == 202, report.text()
-            session_id = report.json()['id']
-            for _ in range(150):
-                result = context.request.get(url + '/api/cluster/nodes/' + first['id'] + '/api/agent/sessions/' + session_id).json()
-                if result['session']['status'] not in ['queued', 'running', 'scanning', 'cancelling']:
-                    break
-                time.sleep(.1)
-            assert result['session']['status'] == 'completed', result['session']
-            assert len(model_calls) >= 2
-            other = context.request.get(url + '/api/cluster/nodes/' + second['id'] + '/api/agent/sessions').json()
-            assert other['sessions'] == [], other
-            assert context.request.get(url + '/api/cluster/nodes/' + second['id'] + '/api/agent/sessions/' + session_id).status == 404
-            with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
-                assert db.execute('SELECT node_id FROM agent_sessions WHERE id=?', (session_id,)).fetchone()[0] == first['id']
-                value, ciphertext = db.execute('SELECT value,api_key_ciphertext FROM agent_settings').fetchone()
-                assert 'central-test-model' in value and 'control-model-key' not in value and ciphertext
-            for name in ['node-one', 'node-two']:
-                assert not (root / name / 'agent-api-key.key').exists()
             node2config = context.request.get(url + '/api/cluster/nodes/' + second['id'] + '/api/settings').json()
             assert node2config['value']['root'] != [str(fixture)], 'node databases were mixed'
             assert all(not u.startswith(url1 + '/') and not u.startswith(url2 + '/') for u in requests), 'browser connected directly to worker'
@@ -350,7 +286,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             page.locator('.node-open').click()
             expect(page.locator('#page-dashboard')).to_be_visible()
             expect(page.locator('#nodeContextName')).to_have_text('GPU 02')
-            expect(page.locator('.platform-nav [data-page="agent-settings"]')).not_to_be_visible()
             expect(page.locator('.platform-nav [data-page="members"]')).not_to_be_visible()
             # Recover within an already-open node page using the failure dialog.
             node2.kill()
@@ -387,6 +322,16 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             page.locator(f'[data-delete-member="{registered_member_id}"]').click()
             expect(page.locator('#memberDeleteDialog')).to_be_visible()
             page.locator('#memberDeleteConfirm').fill('alice')
+            page.locator('#memberDeleteSubmit').click()
+            expect(page.locator('#memberDeleteError')).to_contain_text('删除使用者未完成')
+            # The fixture has no Docker daemon. Verify ownership survived the failed
+            # key removal, then unassign the containers and retry the deletion.
+            for node, name in [(first, 'node-one'), (second, 'node-two')]:
+                with sqlite3.connect(root / name / 'platform.sqlite3') as db:
+                    assert db.execute('SELECT owner FROM managed_containers').fetchall() == [('alice',)]
+                released = context.request.put(url + '/api/cluster/nodes/' + node['id'] + '/api/owners',
+                                               headers={'X-CSRF-Token': csrf}, data=dict(container_id='a' * 64, owner=''))
+                assert released.ok, released.text()
             page.locator('#memberDeleteSubmit').click()
             expect(page.locator('#memberDeleteDialog')).not_to_be_visible()
             expect(page.locator('#allocationRows')).not_to_contain_text('alice')
@@ -430,10 +375,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
                 assert not db.execute("SELECT name FROM sqlite_master WHERE name='jobs'").fetchall()
             browser.close()
-        print('Cluster browser checks passed: API-only workers, central members, two-node statistics, scoped scans/snapshots, central model and remote tools, deferred module loading, persisted tokens, offline/auth failure dialogs and crash recovery, removal, viewer guards and mobile layout.')
+        print('Cluster browser checks passed: API-only workers, central members, two-node statistics, scoped scans/snapshots, deferred module loading, persisted tokens, offline/auth failure dialogs and crash recovery, removal, viewer guards and mobile layout.')
     finally:
-        model_server.shutdown()
-        model_server.server_close()
         for process in reversed(processes):
             if process.poll() is None:
                 process.terminate()

@@ -321,9 +321,9 @@ func TestIncrementalWorkerPublicationPermissionsAndRevision(t *testing.T) {
 	if err != nil || latest == nil || *latest != id {
 		t.Fatal("incremental task replaced latest baseline")
 	}
-	agent, err := p.api.Service.ReadSnapshot(id)
-	if err != nil || agent.Revision != numberInt64(updated["revision"]) || float64(agent.Tree.Allocated) != history["allocated"] {
-		t.Fatalf("agent saw stale head: %v", err)
+	currentSnapshot, err := p.api.Service.ReadSnapshot(id)
+	if err != nil || currentSnapshot.Revision != numberInt64(updated["revision"]) || float64(currentSnapshot.Tree.Allocated) != history["allocated"] {
+		t.Fatalf("snapshot has stale head: %v", err)
 	}
 	p.Expect(409, "POST", "/api/jobs/"+id+"/expand", body, nil)
 	p.Expect(400, "POST", "/api/jobs/"+eid+"/expand", object{"path": dir, "revision": 0}, nil)

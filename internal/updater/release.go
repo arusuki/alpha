@@ -15,7 +15,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -273,8 +272,6 @@ func extract(src io.Reader, directory, packageName string, names []string) error
 	for _, name := range names {
 		if name == serviceManifest {
 			wanted[packageName+"/deploy/updater-services.json"] = name
-		} else if slices.Contains(append([]string{agnoDockerfile}, agnoBuildFiles...), name) {
-			wanted[packageName+"/"+name] = name
 		} else {
 			wanted[packageName+"/bin/"+name] = name
 		}

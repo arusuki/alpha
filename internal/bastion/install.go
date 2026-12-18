@@ -919,8 +919,7 @@ func uninstallKeyEntries(k *os.Root, c installation) ([]os.DirEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || int(st.Uid) != c.WorkerUID || int(st.Gid) != c.JumpGID || info.Mode().Perm()&0o037 != 0 {
+		if !validPrivateFile(info, c.WorkerUID, c.JumpGID, 0o037) {
 			return nil, fmt.Errorf("公钥文件身份或权限无效，拒绝清理")
 		}
 	}

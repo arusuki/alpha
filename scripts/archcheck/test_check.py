@@ -145,7 +145,7 @@ func outer(){
         def file(pkg, *deps):
             return dict(File=pkg+'/a.go', Imports=[dict(Text=p, Line=2) for p in deps])
         rows = [file('cmd/alpha-updater', 'internal/updater'),
-                file('internal/updater', 'internal/assistant'),
+                file('internal/updater', 'internal/members'),
                 file('internal/platform', 'internal/cluster'),
                 file('internal/app', 'internal/cluster', 'internal/storage'),
                 file('internal/unclassified')]
@@ -153,9 +153,9 @@ func outer(){
         imports.analyze(rows, policy, lambda src,dst,kind,loc: dict(to=dst, loc=loc),
                         lambda k,n,*args,**kwargs: hits.add((k,n)))
         self.assertEqual(hits, {
-            ('IMPORT_DIRECTION', 'internal/updater → internal/assistant'),
+            ('IMPORT_DIRECTION', 'internal/updater → internal/members'),
             ('IMPORT_DIRECTION', 'internal/platform → internal/cluster'),
-            ('IMPORT_REACH', 'cmd/alpha-updater → internal/assistant'),
+            ('IMPORT_REACH', 'cmd/alpha-updater → internal/members'),
             ('IMPORT_UNKNOWN', 'internal/unclassified')})
 
     def test_cli_rejects_new_write_but_not_line_moves(self):
@@ -199,7 +199,7 @@ func outer(){
             for code, ddl, expected in [
                     ('func call(cb func()){ cb() }', '', 'CALLBACK_UNKNOWN'),
                     ('func a(){}; func b(){}; func run(){f:=a; f=b; f()}', '', 'CALLBACK_AMBIGUOUS'),
-                    ('type Control struct{}; func (c Control) dispatchMemberResource(){'
+                    ('func queueMemberWork(){'
                      'db.Exec("UPDATE member_work SET pending=1")}',
                      'CREATE TABLE member_work(pending INTEGER);', 'STATE_UNKNOWN')]:
                 (app/'main.go').write_text('package cluster\n'+code)

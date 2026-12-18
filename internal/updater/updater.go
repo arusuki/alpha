@@ -43,11 +43,6 @@ func releaseFiles(role string) []binary {
 	if role == "worker" {
 		files = append(files, binary{"dram-bwd", ""}, binary{serviceManifest, ""})
 	}
-	if role == "control" {
-		for _, name := range append([]string{agnoDockerfile}, agnoBuildFiles...) {
-			files = append(files, binary{name, ""})
-		}
-	}
 	return files
 }
 
@@ -57,7 +52,7 @@ func binaries(role string) []binary {
 		result[0].destination = "project-alpha-jump"
 	}
 	if role == "worker" {
-		result = append(result, binary{"rootless-docker", "rootless-docker"}, binary{"alpha-chat", "alpha-chat"}, binary{"alpha-interconnect-helper", "alpha-interconnect-helper"})
+		result = append(result, binary{"rootless-docker", "rootless-docker"}, binary{"alpha-interconnect-helper", "alpha-interconnect-helper"})
 	}
 	return append(result, binary{"alpha-updater", "alpha-updater"})
 }
@@ -101,6 +96,10 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return migrateRelease(ctx, args[1], args[2], filepath.Dir(executable), lock, runDocker, out)
 	}
+	return runCLI(ctx, args, out)
+}
+
+func runCLI(ctx context.Context, args []string, out io.Writer) error {
 	p := flag.NewFlagSet("alpha-updater", flag.ContinueOnError)
 	p.SetOutput(out)
 	var o options
@@ -113,7 +112,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	p.BoolVar(&o.check, "check", false, "仅查看版本和计划，可在服务运行时执行")
 	p.BoolVar(&o.prerelease, "prerelease", false, "纳入预发布版本，按发布时间选择")
 	p.BoolVar(&o.databaseOnly, "database-only", false, "离线备份并原地升级数据库，不更新二进制")
-	p.BoolVar(&o.servicesOnly, "services-only", false, "只同步已部署的服务容器，目标 tag 必须与主程序版本一致")
+	p.BoolVar(&o.servicesOnly, "services-only", false, "只同步 worker 已部署的服务容器，目标 tag 必须与主程序版本一致")
 	showVersion := p.Bool("version", false, "显示更新器版本")
 	p.Usage = func() {
 		fmt.Fprintf(out, `用法：
@@ -123,7 +122,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 
 先用 --check 查看计划。安装或迁移前停止共用目录的服务。
 运行账号须能写入数据和程序目录。更新器不调用 sudo。
-同步 Agno 或节点服务容器需要 Docker socket 权限和 Compose v2。
+同步 worker 节点服务容器需要 Docker socket 权限和 Compose v2。
 GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
 
 目标数据库版本：%d。升级范围由构建时的 Git tag 决定。
@@ -145,6 +144,13 @@ GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
 		fmt.Fprintln(out, buildinfo.String("alpha-updater"))
 		return nil
 	}
+	if err := o.resolveCLI(); err != nil {
+		return err
+	}
+	return reportCLI(o, out, func(writer io.Writer) error { return runConfigured(ctx, o, writer) })
+}
+
+func (o *options) resolveCLI() error {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return fmt.Errorf("only Linux amd64/arm64 release packages are supported")
 	}
@@ -169,6 +175,10 @@ GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
 		o.directory = "data"
 	}
 	var err error
+	o.command, err = os.Executable()
+	if err != nil {
+		return err
+	}
 	o.directory, err = filepath.Abs(o.directory)
 	if err != nil {
 		return err
@@ -177,22 +187,11 @@ GitHub 认证读取 GH_TOKEN 或 GITHUB_TOKEN。
 		if o.role == "share-node" {
 			o.binDir = "/usr/local/libexec"
 		} else {
-			executable, e := os.Executable()
-			if e != nil {
-				return e
-			}
-			o.binDir = filepath.Dir(executable)
+			o.binDir = filepath.Dir(o.command)
 		}
 	}
 	o.binDir, err = filepath.Abs(o.binDir)
-	if err != nil {
-		return err
-	}
-	o.command, err = os.Executable()
-	if err != nil {
-		return err
-	}
-	return reportCLI(o, out, func(writer io.Writer) error { return runConfigured(ctx, o, writer) })
+	return err
 }
 
 func runConfigured(ctx context.Context, o options, out io.Writer) error {
@@ -228,65 +227,92 @@ func runConfigured(ctx context.Context, o options, out io.Writer) error {
 	return run(ctx, o, github{client, "https://api.github.com", o.repo, token}, out)
 }
 
-func run(ctx context.Context, o options, g github, out io.Writer) error {
-	if o.docker == nil {
-		o.docker = runDocker
+type updateRun struct {
+	options
+	db               *platform.Database
+	lock, binLock    *os.File
+	schema           int
+	installed, stage string
+	release          release
+	files            []binary
+	configured       *configuredUpdater
+	containers       *containerPlan
+}
+
+func (u *updateRun) close() {
+	if u.stage != "" {
+		os.RemoveAll(u.stage)
 	}
-	var db *platform.Database
-	var lock *os.File
-	var schema int
-	if o.role != "share-node" {
-		var err error
-		db, err = platform.OpenExistingDatabase(o.directory, o.check || o.prepare != nil || o.bootstrap)
-		if err != nil {
-			return fmt.Errorf("open existing database: %w", err)
-		}
-		defer db.SQL.Close()
-		if !o.check && o.prepare == nil && !o.bootstrap {
-			lock, err = db.LockService()
-			if err != nil {
-				return fmt.Errorf("stop the service before updating: %w", err)
-			}
-			defer lock.Close()
-		}
-		var role string
-		if o.bootstrap {
-			schema, role, err = db.DatabaseIdentity()
-		} else {
-			schema, role, err = db.DatabaseState()
-		}
-		if err != nil {
-			return err
-		}
-		if o.role == "auto" {
-			o.role = role
-		}
-		if role != o.role {
-			return fmt.Errorf("data directory belongs to %s, not %s", role, o.role)
-		}
+	if u.binLock != nil {
+		u.binLock.Close()
 	}
-	if o.databaseOnly {
-		if schema == platform.DatabaseVersion {
-			fmt.Fprintf(out, "数据库已是版本 %d\n", schema)
-			return nil
-		}
-		if _, err := backupDatabase(db, out); err != nil {
-			return err
-		}
-		if err := platform.UpgradeDatabase(o.directory, o.role, lock, nil); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "数据库已原地升级：%d → %d\n", schema, platform.DatabaseVersion)
+	if u.lock != nil {
+		u.lock.Close()
+	}
+	if u.db != nil {
+		u.db.SQL.Close()
+	}
+}
+
+func (u *updateRun) openDatabase() error {
+	if u.role == "share-node" {
 		return nil
 	}
+	readOnly := u.check || u.prepare != nil || u.bootstrap
+	var err error
+	u.db, err = platform.OpenExistingDatabase(u.directory, readOnly)
+	if err != nil {
+		return fmt.Errorf("open existing database: %w", err)
+	}
+	if !readOnly {
+		u.lock, err = u.db.LockService()
+		if err != nil {
+			return fmt.Errorf("stop the service before updating: %w", err)
+		}
+	}
+	var role string
+	if u.bootstrap {
+		u.schema, role, err = u.db.DatabaseIdentity()
+	} else {
+		u.schema, role, err = u.db.DatabaseState()
+	}
+	if err != nil {
+		return err
+	}
+	if u.role == "auto" {
+		u.role = role
+	}
+	if role != u.role {
+		return fmt.Errorf("data directory belongs to %s, not %s", role, u.role)
+	}
+	return nil
+}
+
+func (u *updateRun) migrateOnly(out io.Writer) error {
+	if u.schema == platform.DatabaseVersion {
+		fmt.Fprintf(out, "数据库已是版本 %d\n", u.schema)
+		return nil
+	}
+	if _, err := backupDatabase(u.db, out); err != nil {
+		return err
+	}
+	if err := platform.UpgradeDatabase(u.directory, u.role, u.lock, nil); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "数据库已原地升级：%d → %d\n", u.schema, platform.DatabaseVersion)
+	return nil
+}
+
+func (u *updateRun) checkInstallation(ctx context.Context) error {
+	o := u.options
 	if o.role == "worker" {
 		dir, e := filepath.EvalSymlinks(o.binDir)
 		if e == nil && dir == filepath.Dir(link.Helper) {
 			return fmt.Errorf("互联 helper 的 root 安装目录只由 interconnect init 更新")
 		}
 	}
-	if o.servicesOnly && o.role != "worker" && o.role != "control" {
-		return fmt.Errorf("--services-only requires the control or worker role")
+	if o.servicesOnly && o.role != "worker" {
+		return fmt.Errorf("--services-only requires the worker role")
 	}
 	// Serialize installations even when roles use distinct data directories.
 	if !o.check && !o.bootstrap {
@@ -294,7 +320,7 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		u.binLock = f
 		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 			return fmt.Errorf("another updater is using this binary directory: %w", err)
 		}
@@ -305,22 +331,22 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	files := binaries(o.role)
-	installed, err := executableVersion(ctx, filepath.Join(o.binDir, files[0].destination), "project-alpha")
-	if err != nil {
-		return err
-	}
-	old, err := supportedVersion(installed)
-	if err != nil {
-		return err
-	}
+	u.files = binaries(o.role)
+	var err error
+	u.installed, err = executableVersion(ctx, filepath.Join(o.binDir, u.files[0].destination), "project-alpha")
+	return err
+}
+
+func (u *updateRun) selectRelease(ctx context.Context, g github) error {
+	o := u.options
+	var err error
 	var r release
 	if o.prepared != nil {
 		if err := o.prepared.validate(o.binDir); err != nil {
 			return err
 		}
-		defer os.RemoveAll(o.prepared.Stage)
-		if installed != o.prepared.Installed || schema != o.prepared.Schema {
+		u.stage = o.prepared.Stage
+		if u.installed != o.prepared.Installed || u.schema != o.prepared.Schema {
 			return fmt.Errorf("installed version or database changed after preparation; prepare the update again")
 		}
 		r.Tag = o.prepared.Tag
@@ -338,87 +364,86 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 	} else {
 		r, err = g.latest(ctx, o.prerelease)
 	}
-	if err != nil {
-		return err
+	u.release = r
+	return err
+}
+
+func (u *updateRun) plan(ctx context.Context, g github, out io.Writer) (bool, error) {
+	if err := u.checkInstallation(ctx); err != nil {
+		return false, err
 	}
+	installed := u.installed
+	old, err := supportedVersion(installed)
+	if err != nil {
+		return false, err
+	}
+	if err := u.selectRelease(ctx, g); err != nil {
+		return false, err
+	}
+	r := u.release
 	next, err := supportedVersion(r.Tag)
 	if err != nil {
-		return err
+		return false, err
 	}
-	fmt.Fprintf(out, "角色：%s；本地：%s；GitHub：%s；数据库：%d\n", o.role, installed, r.Tag, schema)
+	fmt.Fprintf(out, "角色：%s；本地：%s；GitHub：%s；数据库：%d\n", u.role, installed, r.Tag, u.schema)
 	if next.compare(old) < 0 {
-		return fmt.Errorf("refusing downgrade from %s to %s", installed, r.Tag)
+		return false, fmt.Errorf("refusing downgrade from %s to %s", installed, r.Tag)
 	}
-	if o.servicesOnly && next.compare(old) != 0 {
-		return fmt.Errorf("--services-only requires the installed version; use --tag %s", installed)
+	if u.servicesOnly && next.compare(old) != 0 {
+		return false, fmt.Errorf("--services-only requires the installed version; use --tag %s", installed)
 	}
-	if next.compare(old) == 0 && !o.servicesOnly {
-		if o.role != "worker" && o.role != "control" {
+	if next.compare(old) == 0 && !u.servicesOnly {
+		if u.role != "worker" {
 			// Even a no-op must let the target validate its database window.
-			if !o.bootstrap {
+			if !u.bootstrap {
 				fmt.Fprintln(out, "已是最新版本。仅升级数据库用 --database-only。")
-				return nil
+				return false, nil
 			}
 		} else {
-			o.servicesOnly = true
+			u.servicesOnly = true
 			fmt.Fprintln(out, "主程序已是最新版本，继续检查并同步服务容器。")
 		}
 	}
-	if o.servicesOnly {
-		files = nil
+	if u.servicesOnly {
+		u.files = nil
 	}
-	for _, f := range files {
-		fmt.Fprintf(out, "更新：%s\n", filepath.Join(o.binDir, f.destination))
+	for _, f := range u.files {
+		fmt.Fprintf(out, "更新：%s\n", filepath.Join(u.binDir, f.destination))
 	}
-	if o.role == "worker" {
+	if u.role == "worker" {
 		fmt.Fprintln(out, "更新已部署的节点服务容器：Tetragon、DRAM、Rootless Docker；保留部署参数和启停状态。")
 	}
-	if o.role == "control" {
-		fmt.Fprintln(out, "更新已部署的 Agno 容器；保留部署参数和启停状态，构建阶段需要获取基础镜像和 Python 依赖。")
-	}
-	if o.check {
-		return nil
-	}
-	if o.bootstrap {
-		return bootstrapRelease(ctx, o, r, g, out)
-	}
-	stage := ""
-	keepStage := false
+	return !u.check, nil
+}
+
+func (u *updateRun) stageRelease(ctx context.Context, g github) error {
+	o, r := u.options, u.release
+	var err error
 	if o.prepared != nil {
-		stage = o.prepared.Stage
 		if err := o.prepared.verify(append(releaseFiles(o.role), binary{source: "release.tar.gz"})); err != nil {
 			return err
 		}
 	} else {
-		stage = o.downloaded
-		if stage == "" {
-			stage, err = os.MkdirTemp(o.binDir, ".alpha-stage-")
+		u.stage = o.downloaded
+		if u.stage == "" {
+			u.stage, err = os.MkdirTemp(o.binDir, ".alpha-stage-")
 			if err != nil {
 				return err
 			}
 		}
-		defer func() {
-			if !keepStage {
-				os.RemoveAll(stage)
-			}
-		}()
 		payload := releaseFiles(o.role)
 		names := make([]string, len(payload))
 		for i, f := range payload {
 			names[i] = f.source
 		}
 		if o.downloaded == "" {
-			if err = g.download(ctx, r, stage, runtime.GOARCH, names); err != nil {
+			if err = g.download(ctx, r, u.stage, runtime.GOARCH, names); err != nil {
 				return err
 			}
 		}
 	}
-	versioned := []string{"project-alpha", "alpha-updater"}
-	if o.role == "worker" {
-		versioned = append(versioned, "alpha-chat")
-	}
-	for _, name := range versioned {
-		v, e := executableVersion(ctx, filepath.Join(stage, name), name)
+	for _, name := range []string{"project-alpha", "alpha-updater"} {
+		v, e := executableVersion(ctx, filepath.Join(u.stage, name), name)
 		if e != nil {
 			return e
 		}
@@ -426,79 +451,134 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 			return fmt.Errorf("%s version %s does not match release %s", name, v, r.Tag)
 		}
 	}
-	var configured *configuredUpdater
-	if !o.servicesOnly {
-		configured, err = prepareConfiguredUpdater(o.command, o.binDir, o.role)
-		if err != nil {
-			return fmt.Errorf("configured updater: %w", err)
-		}
-		if o.prepared != nil {
-			var saved *configuredUpdater
-			if err = json.Unmarshal(o.prepared.Updater, &saved); err != nil {
-				return fmt.Errorf("invalid prepared updater: %w", err)
-			}
-			if (saved == nil) != (configured == nil) || saved != nil && *saved != *configured {
-				return fmt.Errorf("configured updater changed after preparation; prepare again")
-			}
-		}
-		unlock, e := configured.lock(o.binDir)
-		if e != nil {
-			return e
-		}
-		defer unlock()
-	}
-	if o.role == "worker" {
-		if b, e := exec.CommandContext(ctx, filepath.Join(stage, "rootless-docker"), "--help").CombinedOutput(); e != nil {
-			return fmt.Errorf("rootless-docker cannot run: %w: %s", e, b)
-		}
-	}
-	var containers *containerPlan
-	if o.role == "worker" || o.role == "control" {
-		if o.prepared != nil {
-			if err = json.Unmarshal(o.prepared.Containers, &containers); err != nil {
-				return fmt.Errorf("invalid prepared container plan: %w", err)
-			}
-			if containers == nil {
-				return fmt.Errorf("prepared service update has no container plan; prepare again")
-			}
-		} else {
-			containers, err = prepareContainers(ctx, db, stage, o.docker, out)
-			if err != nil {
-				return err
-			}
-		}
-		if err = containers.verify(ctx, db, o.docker); err != nil {
-			return err
-		}
-		if o.servicesOnly && len(containers.Updates) == 0 {
-			fmt.Fprintln(out, "服务容器已同步，无需停服或重建容器。")
-			return servicesCompleted(o.directory, r.Tag)
-		}
-	}
-	if o.prepare != nil {
-		raw, err := json.Marshal(containers)
-		if err != nil {
-			return err
-		}
-		updater, err := json.Marshal(configured)
-		if err != nil {
-			return err
-		}
-		p := &PreparedUpdate{Stage: stage, Tag: r.Tag, Installed: installed, Schema: schema, Hashes: map[string]string{}, Containers: raw, Updater: updater}
-		for _, f := range append(releaseFiles(o.role), binary{source: "release.tar.gz"}) {
-			hash, err := fileHash(filepath.Join(stage, f.source))
-			if err != nil {
-				return err
-			}
-			p.Hashes[f.source] = hash
-		}
-		if err := o.prepare(p); err != nil {
-			return err
-		}
-		keepStage = true
-		fmt.Fprintf(out, "已下载并校验 %s，准备停服安装。\n", r.Tag)
+	return nil
+}
+
+func (u *updateRun) checkUpdater() error {
+	o := u.options
+	if o.servicesOnly {
 		return nil
 	}
+	configured, err := prepareConfiguredUpdater(o.command, o.binDir, o.role)
+	if err != nil {
+		return fmt.Errorf("configured updater: %w", err)
+	}
+	if o.prepared != nil {
+		var saved *configuredUpdater
+		if err = json.Unmarshal(o.prepared.Updater, &saved); err != nil {
+			return fmt.Errorf("invalid prepared updater: %w", err)
+		}
+		if (saved == nil) != (configured == nil) || saved != nil && *saved != *configured {
+			return fmt.Errorf("configured updater changed after preparation; prepare again")
+		}
+	}
+	u.configured = configured
+	return nil
+}
+
+func (u *updateRun) planServices(ctx context.Context, out io.Writer) error {
+	o := u.options
+	if o.role != "worker" {
+		return nil
+	}
+	var err error
+	stage, db := u.stage, u.db
+	if b, e := exec.CommandContext(ctx, filepath.Join(stage, "rootless-docker"), "--help").CombinedOutput(); e != nil {
+		return fmt.Errorf("rootless-docker cannot run: %w: %s", e, b)
+	}
+	var containers *containerPlan
+	if o.prepared != nil {
+		if err = json.Unmarshal(o.prepared.Containers, &containers); err != nil {
+			return fmt.Errorf("invalid prepared container plan: %w", err)
+		}
+		if containers == nil {
+			return fmt.Errorf("prepared service update has no container plan; prepare again")
+		}
+	} else {
+		containers, err = prepareContainers(ctx, db, stage, o.docker, out)
+		if err != nil {
+			return err
+		}
+	}
+	if err = containers.verify(ctx, db, o.docker); err != nil {
+		return err
+	}
+	u.containers = containers
+	return nil
+}
+
+func (u *updateRun) savePreparation(out io.Writer) error {
+	o, r, stage := u.options, u.release, u.stage
+	raw, err := json.Marshal(u.containers)
+	if err != nil {
+		return err
+	}
+	updater, err := json.Marshal(u.configured)
+	if err != nil {
+		return err
+	}
+	p := &PreparedUpdate{Stage: stage, Tag: r.Tag, Installed: u.installed, Schema: u.schema, Hashes: map[string]string{}, Containers: raw, Updater: updater}
+	for _, f := range append(releaseFiles(o.role), binary{source: "release.tar.gz"}) {
+		hash, err := fileHash(filepath.Join(stage, f.source))
+		if err != nil {
+			return err
+		}
+		p.Hashes[f.source] = hash
+	}
+	if err := o.prepare(p); err != nil {
+		return err
+	}
+	u.stage = ""
+	fmt.Fprintf(out, "已下载并校验 %s，准备停服安装。\n", r.Tag)
+	return nil
+}
+
+func run(ctx context.Context, opts options, g github, out io.Writer) error {
+	u := updateRun{options: opts}
+	defer u.close()
+	if u.docker == nil {
+		u.docker = runDocker
+	}
+	if err := u.openDatabase(); err != nil {
+		return err
+	}
+	if u.databaseOnly {
+		return u.migrateOnly(out)
+	}
+	proceed, err := u.plan(ctx, g, out)
+	if err != nil || !proceed {
+		return err
+	}
+	o, r := u.options, u.release
+	if o.bootstrap {
+		return bootstrapRelease(ctx, o, r, g, out)
+	}
+	if err := u.stageRelease(ctx, g); err != nil {
+		return err
+	}
+	if err := u.checkUpdater(); err != nil {
+		return err
+	}
+	configured := u.configured
+	updaterLock, err := configured.lock(o.binDir)
+	if err != nil {
+		return err
+	}
+	if updaterLock != nil {
+		defer updaterLock.Close()
+	}
+	if err := u.planServices(ctx, out); err != nil {
+		return err
+	}
+	containers := u.containers
+	if o.servicesOnly && len(containers.Updates) == 0 {
+		fmt.Fprintln(out, "服务容器已同步，无需停服或重建容器。")
+		return servicesCompleted(o.directory, r.Tag)
+	}
+	if o.prepare != nil {
+		return u.savePreparation(out)
+	}
+	db, lock, schema := u.db, u.lock, u.schema
 	backup := ""
 	if db != nil && !o.servicesOnly {
 		backup, err = backupDatabase(db, out)
@@ -553,10 +633,10 @@ func run(ctx context.Context, o options, g github, out io.Writer) error {
 		}
 		return err
 	}
-	if err = install(o.binDir, stage, files, backup, installCommit, out); err != nil {
+	if err = install(o.binDir, u.stage, u.files, backup, installCommit, out); err != nil {
 		return err
 	}
-	if o.role == "worker" || o.role == "control" {
+	if o.role == "worker" {
 		if err = servicesCompleted(o.directory, r.Tag); err != nil {
 			return fmt.Errorf("服务容器已更新，但保存同步结果失败：%w", err)
 		}

@@ -2,12 +2,57 @@
 const platform = {nodeID:(window.location?.pathname||'').match(/^\/nodes\/([a-f0-9]{32})\/$/)?.[1]||'',user:null,csrf:'',setup:false,page:'dashboard',active:null,jobs:[],history:[],historyExhausted:false,latest:null,loaded:null,followLatest:true,config:null,poll:null,generation:0,loadSequence:0,starting:false,resultLoad:null,changesLoad:null,changesError:null,skippedAutoLoad:null,expandStarting:null,expandError:null,expandDepth:3,deletedIDs:new Set(),deleteTarget:null,deleting:false};
 const statusNames = {queued:'等待启动',running:'扫描中',cancelling:'正在取消',cancelled:'已取消',completed:'已完成',failed:'失败',interrupted:'服务中断'};
 const phaseNames = {discovering:'发现容器与数据卷',preparing:'准备扫描环境',host:'扫描 host',container:'扫描容器',directory:'扫描目录',scanning:'扫描存储',summarizing:'汇总结果',saving:'保存结果',completed:'已完成'};
-const triggerNames = {scheduled:'定时',manual:'手动','agent-full':'Agent 全盘扫描',incremental:'目录扫描'};
-const actionNames = {'member.node_permissions':'修改使用者节点权限','bastion.key.sync':'补齐跳板用户公钥','bastion.key.clean':'清理 free 跳板公钥','bastion.account.init.start':'安装跳板开始','bastion.account.init.completed':'安装跳板完成','bastion.account.init.failed':'安装跳板失败','bastion.account.adopt.start':'接管跳板开始','bastion.account.adopt.completed':'接管跳板完成','bastion.account.adopt.failed':'接管跳板失败','bastion.account.release.start':'取消跳板接管开始','bastion.account.release.completed':'取消跳板接管完成','bastion.account.release.failed':'取消跳板接管失败','bastion.account.delete.start':'删除跳板账号开始','bastion.account.delete.completed':'删除跳板账号完成','bastion.account.delete.failed':'删除跳板账号失败','cluster.node.add':'添加节点','cluster.node.update':'修改节点连接','cluster.node.remove':'移除节点连接','member.schema':'修改使用者注册配置','member.register':'登记机器使用者','member.invitation.create':'生成注册邀请码','member.invitation.revoke':'作废注册邀请码','member.invitation.delete':'删除注册邀请码','container.create':'创建容器','container.adopt':'接管容器','container.start':'启动容器','container.stop':'停止容器','container.restart':'重启容器','container.delete':'删除容器','container.release':'解除容器接管','container.initialize':'初始化容器密码','container.settings':'修改容器配置','container.permissions.start':'开始修复节点权限','container.permissions.completed':'节点权限修复完成','container.permissions.failed':'节点权限修复失败','scan.expand':'补充扫描明细','scan.start':'启动扫描','scan.cancel':'取消扫描','scan.delete':'删除扫描记录','settings.update':'修改扫描配置','storage.cleanup.prepare':'读取报告清理条目','storage.cleanup.remove':'删除清理记录','storage.cleanup':'删除报告目录','agent.start':'启动 Agent 分析','agent.retry':'重试 Agent 失败请求','agent.settings':'修改模型配置','user.create':'创建账号','user.update':'修改账号权限','user.password':'修改登录密码','session.login':'登录','container.owner':'设置容器归属'};
+const triggerNames = {scheduled:'定时',manual:'手动',incremental:'目录扫描'};
+const actionNames = {
+  'member.node_permissions':'修改使用者节点权限',
+  'bastion.key.sync':'补齐跳板用户公钥',
+  'bastion.key.clean':'清理 free 跳板公钥',
+  'bastion.account.init.start':'安装跳板开始',
+  'bastion.account.init.completed':'安装跳板完成',
+  'bastion.account.init.failed':'安装跳板失败',
+  'bastion.account.adopt.start':'接管跳板开始',
+  'bastion.account.adopt.completed':'接管跳板完成',
+  'bastion.account.adopt.failed':'接管跳板失败',
+  'bastion.account.release.start':'取消跳板接管开始',
+  'bastion.account.release.completed':'取消跳板接管完成',
+  'bastion.account.release.failed':'取消跳板接管失败',
+  'bastion.account.delete.start':'删除跳板账号开始',
+  'bastion.account.delete.completed':'删除跳板账号完成',
+  'bastion.account.delete.failed':'删除跳板账号失败',
+  'cluster.node.add':'添加节点',
+  'cluster.node.update':'修改节点连接',
+  'cluster.node.remove':'移除节点连接',
+  'member.schema':'修改使用者注册配置',
+  'member.register':'登记机器使用者',
+  'member.invitation.create':'生成注册邀请码',
+  'member.invitation.revoke':'作废注册邀请码',
+  'member.invitation.delete':'删除注册邀请码',
+  'container.create':'创建容器',
+  'container.adopt':'接管容器',
+  'container.start':'启动容器',
+  'container.stop':'停止容器',
+  'container.restart':'重启容器',
+  'container.delete':'删除容器',
+  'container.release':'解除容器接管',
+  'container.initialize':'初始化容器密码',
+  'container.settings':'修改容器配置',
+  'container.permissions.start':'开始修复节点权限',
+  'container.permissions.completed':'节点权限修复完成',
+  'container.permissions.failed':'节点权限修复失败',
+  'scan.expand':'补充扫描明细',
+  'scan.start':'启动扫描',
+  'scan.cancel':'取消扫描',
+  'scan.delete':'删除扫描记录',
+  'settings.update':'修改扫描配置',
+  'user.create':'创建账号',
+  'user.update':'修改账号权限',
+  'user.password':'修改登录密码',
+  'session.login':'登录',
+  'container.owner':'设置容器归属'
+};
 const dateTime = value => value ? new Date(value*1000).toLocaleString('zh-CN') : '—';
 function apiURL(path) {
-  if(path==='/api/agent/settings')return path;
-  return platform.nodeID && /^\/api\/(state|settings|jobs|owners|containers|process|gpu|agent|snapshot)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
+  return platform.nodeID && /^\/api\/(state|settings|jobs|owners|containers|process|gpu|snapshot)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
 }
 async function api(path,options={}) {
   const response=await fetch(apiURL(path),{credentials:'same-origin',cache:'no-store',...options,headers:{'Content-Type':'application/json','X-CSRF-Token':platform.csrf,...options.headers}});
@@ -18,24 +63,22 @@ async function api(path,options={}) {
   }
   return data;
 }
-function showAuth(setup,error='') {
+function pageModules() {
+  return {
+    settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
+    interconnect:window.InterconnectUI, processes:window.ProcessUI, gpus:window.GPUUI,
+    containers:window.ContainersUI, services:window.ServicesUI, members:window.MembersUI,
+    bastion:window.BastionUI, cluster:window.ClusterUI
+  };
+}
+function resetWorkspace() {
   stopSnapshotStream();
   if(platform.resultLoad)platform.resultLoad.controller.abort();
   if(platform.changesLoad)platform.changesLoad.controller.abort();
-  window.SettingsUI.reset();
-  window.UpdatesUI?.reset();
-  window.MihomoUI?.reset();
-  window.InterconnectUI?.reset();
-  window.AgentUI?.reset();
-  window.AssistantUI?.reset();
-  window.ProcessUI?.reset();
-  window.GPUUI?.reset();
-  window.ContainersUI?.reset();
-  window.ServicesUI?.reset();
-  window.MembersUI?.reset();
-  window.BastionUI?.reset();
-  window.ClusterUI?.reset();
-  window.CleanupUI?.reset();
+  for(const module of Object.values(pageModules())) module?.reset?.();
+}
+function showAuth(setup,error='') {
+  resetWorkspace();
   clearTimeout(platform.poll);platform.generation++;platform.user=null;platform.csrf='';platform.setup=setup;
   $('console').hidden=true;$('sessionControls').hidden=true;$('authPanel').hidden=false;
   for (const id of ['containerDialog','ownerDialog','passwordDialog','deleteJobDialog']) if ($(id).open) $(id).close();
@@ -50,24 +93,9 @@ function showAuth(setup,error='') {
 }
 async function enter(session,restorePage=false) {
 
-  stopSnapshotStream();
-  if(platform.resultLoad)platform.resultLoad.controller.abort();
-  if(platform.changesLoad)platform.changesLoad.controller.abort();
+  resetWorkspace();
   platform.changesError=null;
   platform.skippedAutoLoad=null;platform.expandStarting=null;platform.expandError=null;
-  window.SettingsUI.reset();
-  window.UpdatesUI?.reset();
-  window.MihomoUI?.reset();
-  window.AgentUI?.reset();
-  window.AssistantUI?.reset();
-  window.ProcessUI?.reset();
-  window.GPUUI?.reset();
-  window.ContainersUI?.reset();
-  window.ServicesUI?.reset();
-  window.MembersUI?.reset();
-  window.BastionUI?.reset();
-  window.ClusterUI?.reset();
-  window.CleanupUI?.reset();
   platform.deletedIDs=new Set();platform.deleteTarget=null;platform.deleting=false;platform.generation++;platform.user=session.user;platform.csrf=session.csrf;platform.config=null;platform.history=[];platform.jobs=[];platform.active=null;platform.latest=null;platform.interval=0;platform.schedule=null;platform.historyExhausted=false;platform.loaded=null;platform.followLatest=true;
   window.AuthUI?.hide();
   $('authPanel').hidden=true;$('console').hidden=false;$('sessionControls').hidden=false;
@@ -89,7 +117,6 @@ function schedulePoll() {
   if(platform.user) platform.poll=setTimeout(async()=>{try{await syncState();}catch(e){if(platform.user)message('状态更新失败：'+e.message);}finally{await window.UpdatesUI?.refreshHealth();schedulePoll();}},!platform.nodeID?10000:platform.active?1000:2000);
 }
 function controls() {
-  window.AgentUI?.controls();
   $('startScan').disabled=!!platform.active || platform.starting;
   $('startScan').textContent=platform.starting?'正在创建任务…':platform.active?'扫描进行中':'开始扫描';
   $('cancelScan').hidden=!platform.active || platform.user.role!=='admin';
@@ -350,19 +377,8 @@ function loadSnapshotChanges() {
 }
 $('cancelResultLoading').addEventListener('click',cancelResultLoading);
 $('resultLoadingDialog').addEventListener('cancel',e=>{e.preventDefault();cancelResultLoading();});
-function showPage(page,navigate=true) {
-  if(!platform.user || !['dashboard','overview','history','cleanup','scan-settings','processes','gpus','containers','services','bastion','interconnect','members','agent-settings','assistant','update-settings','mihomo','settings','cluster','allocations'].includes(page))return;
-  if(['services','scan-settings','agent-settings','assistant','update-settings','mihomo','cleanup','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
-  const central=['cluster','allocations','bastion','interconnect','members','agent-settings','assistant','update-settings','mihomo','settings'].includes(page);
-  if(platform.nodeID&&central){window.location.href='/#'+page;return;}
-  if(!platform.nodeID&&!central)return;
-  const changed=platform.page!==page;
-  platform.page=page;
-  $('console').dataset.page=page;
-  const storage=['overview','history','cleanup','scan-settings'].includes(page);
-  const headings={
+const headings={
     interconnect:['CLUSTER / NETWORK','容器互联','管理容器的专用 IPv4 地址和访问规则。'],
-    assistant:['AGENT / OPERATIONS','运维助理','查询节点状态，排查容器和进程问题。'],
     services:['NODE / SERVICES','节点服务','启停服务，设置采集参数和容器挂载。'],
     mihomo:['CLUSTER / PROXY','代理管理','配置订阅、模板和各节点的代理出口。'],
     gpus:['GPU / MONITORING','GPU 管理','查看 GPU 状态、进程归属和最近 72 小时的使用记录。'],
@@ -372,15 +388,23 @@ function showPage(page,navigate=true) {
     allocations:['CLUSTER / USER CONTAINERS','使用者容器','按使用者查看各节点的容器归属与数量。'],
     members:['CLUSTER / MEMBERS','集群使用者','管理注册表、邀请码和节点权限。'],
     containers:['CONTAINER MANAGEMENT','容器管理','创建、启停容器，查看 SSH 连接信息。'],
-    cleanup:['STORAGE / DIAGNOSTIC CLEANUP','诊断清理','按报告核对待删除的目录和文件。'],
     dashboard:['WORKSPACE OVERVIEW','总面板','查看当前节点的资源和运行状态。'],
     overview:['STORAGE / SPACE USAGE','空间用量','查看分区、目录和容器的磁盘占用。'],
     history:['STORAGE / SCAN HISTORY','扫描记录','查看过去的磁盘用量。'],
     'scan-settings':['STORAGE / CONFIGURATION','扫描配置','设置扫描目录、时间和记录保留数量。'],
     processes:['PROCESS MANAGEMENT','进程管理','查看进程树和所属容器。'],
-    'agent-settings':['AGENT / CONFIGURATION','Agent 设置','连接模型服务，供运维助理与空间分析使用。'],
-    settings:['WORKSPACE / SETTINGS','设置','配置总控访问地址，管理工作台账号与权限。']
+    settings:['WORKSPACE / SETTINGS','设置','管理工作台账号和权限。']
   };
+function showPage(page,navigate=true) {
+  if(!platform.user || !Object.hasOwn(headings,page))return;
+  if(['services','scan-settings','update-settings','mihomo','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
+  const central=['cluster','allocations','bastion','interconnect','members','update-settings','mihomo','settings'].includes(page);
+  if(platform.nodeID&&central){window.location.href='/#'+page;return;}
+  if(!platform.nodeID&&!central)return;
+  const changed=platform.page!==page;
+  platform.page=page;
+  $('console').dataset.page=page;
+  const storage=['overview','history','scan-settings'].includes(page);
   $('pageEyebrow').textContent=headings[page][0];$('pageTitle').textContent=headings[page][1];
   $('pageDescription').textContent=headings[page][2];$('moduleCrumb').textContent=storage?'存储':headings[page][1];
   document.title=`project alpha · ${headings[page][1]}`;
@@ -393,25 +417,27 @@ function showPage(page,navigate=true) {
   if(navigate && changed){window.history?.pushState(null,'',`#${page}`);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
   if(page==='overview' && changed)syncState().catch(e=>{if(platform.user)message(e.message);});
   if(page==='scan-settings' && !platform.config) loadSettings().catch(e=>message(e.message));
-  if(page==='settings')window.SettingsUI.open();
-  if(page==='update-settings')window.UpdatesUI?.open();
-  if(page==='mihomo')window.MihomoUI?.open();else window.MihomoUI?.leave();
-  if(page==='assistant')window.AssistantUI?.open();
-  if(page==='agent-settings')window.SettingsUI.openModel();
+  activatePage(page);
+}
+function activatePage(page) {
+  const modules=pageModules();
+  for(const [name,module] of Object.entries(modules)) {
+    if(name===page)module?.open?.();
+    else if(module?.leave)module.leave();
+    else if(name==='gpus'||name==='processes')module?.close?.();
+  }
   if(page==='dashboard')window.DashboardUI?.render();
-  if(page==='containers')window.ContainersUI?.open();
-  if(page==='services')window.ServicesUI?.open();
-  if(page==='members')window.MembersUI?.open();
-  if(page==='interconnect')window.InterconnectUI?.open();else window.InterconnectUI?.leave();
-  if(page==='bastion')window.BastionUI?.open();else window.BastionUI?.leave();
   if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
-  if(page==='gpus')window.GPUUI?.open();else window.GPUUI?.close();
-  if(page==='processes')window.ProcessUI?.open();else window.ProcessUI?.close();
-  if(page==='cleanup')window.CleanupUI?.open();else window.CleanupUI?.close();
 }
 window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));
 function renderHistory() {
-  $('jobsBody').innerHTML=platform.history.filter(j=>j.trigger!=='incremental').map(j=>`<tr class="${j.id===platform.loaded?'history-selected':''}"><td>${esc(dateTime(j.created_at))}<span class="sub">${esc(j.created_by)} · ${esc(triggerNames[j.trigger]||j.trigger)} · ${esc(j.id.slice(0,8))}${j.snapshot_revision ? ` · 明细版本 ${j.snapshot_revision}` : ''}</span></td><td><span class="pill status-${esc(j.status)}">${esc(statusNames[j.status]||j.status)}</span>${j.analysis_status&&j.status==='completed'?`<span class="sub">Agent · ${esc(({pending:'等待 / 分析中',completed:'报告与清理条目已生成',failed:'分析失败'})[j.analysis_status]||j.analysis_status)}</span>`:''}${j.warnings?`<span class="sub">${j.warnings} 条扫描提示</span>`:''}</td><td class="amount">${fmt(j.allocated)}</td><td>${j.status==='completed'?`<button data-open-job="${esc(j.id)}">查看结果</button> `:''}<button data-job-detail="${esc(j.id)}">详情</button>${platform.user && platform.user.role==='admin'?` <button class="danger" data-delete-job="${esc(j.id)}" ${['queued','running','cancelling'].includes(j.status)||(j.status==='completed'&&j.analysis_status==='pending')?'disabled title="扫描或自动分析结束后可删除"':''}>删除</button>`:''}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">还没有扫描记录。任务开始后会自动保存在这里。</td></tr>';
+  $('jobsBody').innerHTML=platform.history.filter(j=>j.trigger!=='incremental').map(j=>`<tr class="${j.id===platform.loaded?'history-selected':''}">
+      <td>${esc(dateTime(j.created_at))}<span class="sub">${esc(j.created_by)} · ${esc(triggerNames[j.trigger]||j.trigger)} · ${esc(j.id.slice(0,8))}${j.snapshot_revision ? ` · 明细版本 ${j.snapshot_revision}` : ''}</span></td>
+      <td>
+      <span class="pill status-${esc(j.status)}">${esc(statusNames[j.status]||j.status)}</span>${j.warnings?`<span class="sub">${j.warnings} 条扫描提示</span>`:''}</td>
+      <td class="amount">${fmt(j.allocated)}</td>
+      <td>${j.status==='completed'?`<button data-open-job="${esc(j.id)}">查看结果</button> `:''}<button data-job-detail="${esc(j.id)}">详情</button>${platform.user && platform.user.role==='admin'?` <button class="danger" data-delete-job="${esc(j.id)}" ${['queued','running','cancelling'].includes(j.status)?'disabled title="扫描结束后可删除"':''}>删除</button>`:''}</td></tr>`).join('') ||
+    '<tr><td colspan="4" class="empty">还没有扫描记录。任务开始后会自动保存在这里。</td></tr>';
   $('moreHistory').hidden=platform.historyExhausted || platform.history.length<50;
 }
 function openDeleteJob(id) {
@@ -468,7 +494,7 @@ async function jobDetails(id) {
   const generation=platform.generation;
   const j=await api(`/api/jobs/${encodeURIComponent(id)}`);
   if(generation!==platform.generation || platform.deletedIDs.has(id))return;
-  $('jobDetails').hidden=false;$('jobDetails').innerHTML=`<h2>任务 ${esc(j.id.slice(0,8))} · ${esc(statusNames[j.status])}</h2><p>开始：${esc(dateTime(j.started_at))} / 结束：${esc(dateTime(j.finished_at))}</p>${j.analysis_error?`<p class="error-text">自动 Agent 分析：${esc(j.analysis_error)}</p>`:''}${j.error?`<p class="error-text">${esc(j.error)}</p>`:''}<h3>任务创建时的配置</h3><pre>${esc(JSON.stringify(j.config,null,2))}</pre><h3>最后进度</h3><pre>${esc(JSON.stringify(j.progress,null,2))}</pre>`;
+  $('jobDetails').hidden=false;$('jobDetails').innerHTML=`<h2>任务 ${esc(j.id.slice(0,8))} · ${esc(statusNames[j.status])}</h2><p>开始：${esc(dateTime(j.started_at))} / 结束：${esc(dateTime(j.finished_at))}</p>${j.error?`<p class="error-text">${esc(j.error)}</p>`:''}<h3>任务创建时的配置</h3><pre>${esc(JSON.stringify(j.config,null,2))}</pre><h3>最后进度</h3><pre>${esc(JSON.stringify(j.progress,null,2))}</pre>`;
 }
 async function loadSettings() {
   const generation=platform.generation;
@@ -478,7 +504,7 @@ async function loadSettings() {
   $('cfgScanBackend').value=c.scan_backend;$('cfgDockerRoot').checked=c.include_docker_root;$('cfgDepth').value=c.max_depth;$('cfgNodes').value=c.max_nodes;
   $('cfgScanMode').value=c.scan_mode;
   $('cfgTimeout').value=c.docker_timeout;$('cfgOwnerLabel').value=c.owner_label;$('cfgInterval').value=c.interval_minutes;
-  $('cfgAutoAgentAnalyze').checked=c.auto_agent_analyze;$('cfgScheduleMode').value=c.schedule_mode;$('cfgRetainRecords').value=c.retain_records;
+  $('cfgScheduleMode').value=c.schedule_mode;$('cfgRetainRecords').value=c.retain_records;
   $('cfgScheduleTimes').value=c.schedule_times.join('\n');$('cfgScheduleTimezone').value=c.schedule_timezone;
   for(let day=0;day<7;day++)$('cfgWeekday'+day).checked=c.schedule_weekdays.includes(day);
   scanScheduleControls();
@@ -488,7 +514,13 @@ async function loadAccounts() {
   const generation=platform.generation;
   const [users,audit]=await Promise.all([api('/api/users'),api('/api/audit')]);
   if(generation!==platform.generation || !platform.user)return;
-  $('usersBody').innerHTML=users.users.map(u=>`<tr><td>${esc(u.username)}${u.id===platform.user.id?'<span class="sub">当前账号</span>':''}</td><td>${u.id===platform.user.id?'管理员':`<select aria-label="${esc(u.username)} 的角色" data-user-role="${esc(u.id)}" data-enabled="${u.enabled}"><option value="viewer" ${u.role==='viewer'?'selected':''}>只读</option><option value="admin" ${u.role==='admin'?'selected':''}>管理员</option></select>`}</td><td>${u.enabled?'已启用':'已禁用'}</td><td>${u.id!==platform.user.id?`<button data-user-id="${esc(u.id)}" data-user-enabled="${u.enabled?0:1}" data-role="${esc(u.role)}">${u.enabled?'禁用':'启用'}</button>`:'—'}</td></tr>`).join('');
+  $('usersBody').innerHTML=users.users.map(u=>`<tr>
+      <td>${esc(u.username)}${u.id===platform.user.id?'<span class="sub">当前账号</span>':''}</td>
+      <td>${u.id===platform.user.id?'管理员':`<select aria-label="${esc(u.username)} 的角色" data-user-role="${esc(u.id)}" data-enabled="${u.enabled}">
+      <option value="viewer" ${u.role==='viewer'?'selected':''}>只读</option>
+      <option value="admin" ${u.role==='admin'?'selected':''}>管理员</option></select>`}</td>
+      <td>${u.enabled?'已启用':'已禁用'}</td>
+      <td>${u.id!==platform.user.id?`<button data-user-id="${esc(u.id)}" data-user-enabled="${u.enabled?0:1}" data-role="${esc(u.role)}">${u.enabled?'禁用':'启用'}</button>`:'—'}</td></tr>`).join('');
   $('auditList').innerHTML=audit.events.map(e=>`<div class="audit-row"><span>${esc(dateTime(e.at))}</span><b>${esc(e.actor)}</b><span>${esc(actionNames[e.action]||e.action)}</span><span>${esc(e.detail)}</span></div>`).join('') || '<p>暂无操作记录</p>';
 }
 async function act(fn,button) {
@@ -530,7 +562,24 @@ $('reloadSettings').addEventListener('click',()=>act(()=>loadSettings(),$('reloa
 $('settingsForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
   if(!platform.config)throw Error('请先载入扫描配置');
   const lines=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
-  const value={auto_agent_analyze:$('cfgAutoAgentAnalyze').checked,scan_backend:$('cfgScanBackend').value,scan_mode:$('cfgScanMode').value,root:lines('cfgRoots'),exclude:lines('cfgExcludes'),no_docker:!$('cfgDocker').checked,include_docker_root:$('cfgDockerRoot').checked,max_depth:Number($('cfgDepth').value),max_nodes:Number($('cfgNodes').value),docker_timeout:Number($('cfgTimeout').value),owner_label:$('cfgOwnerLabel').value.trim(),interval_minutes:Number($('cfgInterval').value),schedule_mode:$('cfgScheduleMode').value,schedule_times:lines('cfgScheduleTimes'),schedule_weekdays:[0,1,2,3,4,5,6].filter(day=>$('cfgWeekday'+day).checked),schedule_timezone:$('cfgScheduleTimezone').value.trim(),retain_records:Number($('cfgRetainRecords').value)};
+  const value={
+    scan_backend:$('cfgScanBackend').value,
+    scan_mode:$('cfgScanMode').value,
+    root:lines('cfgRoots'),
+    exclude:lines('cfgExcludes'),
+    no_docker:!$('cfgDocker').checked,
+    include_docker_root:$('cfgDockerRoot').checked,
+    max_depth:Number($('cfgDepth').value),
+    max_nodes:Number($('cfgNodes').value),
+    docker_timeout:Number($('cfgTimeout').value),
+    owner_label:$('cfgOwnerLabel').value.trim(),
+    interval_minutes:Number($('cfgInterval').value),
+    schedule_mode:$('cfgScheduleMode').value,
+    schedule_times:lines('cfgScheduleTimes'),
+    schedule_weekdays:[0,1,2,3,4,5,6].filter(day=>$('cfgWeekday'+day).checked),
+    schedule_timezone:$('cfgScheduleTimezone').value.trim(),
+    retain_records:Number($('cfgRetainRecords').value)
+  };
   const generation=platform.generation;
   const result=await api('/api/settings',{method:'PUT',body:JSON.stringify({value,revision:platform.config.revision})});
   if(generation!==platform.generation)return;platform.config=result;

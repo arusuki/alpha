@@ -28,6 +28,7 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 	if err != nil || !strings.Contains(string(help), fmt.Sprintf("目标数据库版本：%d", platform.DatabaseVersion)) {
 		t.Fatalf("help schema: %v\n%s", err, help)
 	}
+	const oldest = 47
 	cases := []struct {
 		role       string
 		initialize func(*sql.Tx) error
@@ -36,16 +37,16 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 		tables     []string
 		conflict   bool
 	}{
-		{"control", cluster.Initialize, 45, "", []string{"members", "member_invitations"}, false},
-		{"worker", app.Initialize, 45, "", []string{"managed_containers", "owners", "member_container_slots"}, false},
-		{"registry", registry.Initialize, 45, "", []string{"registry_control", "registry_sessions"}, false},
-		{"control", cluster.Initialize, 45, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"members", "mihomo_runtime"}, true},
-		{"worker", app.Initialize, 45, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"managed_containers", "mihomo_runtime"}, true},
-		{"registry", registry.Initialize, 45, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"registry_sessions", "mihomo_runtime"}, true},
+		{"control", cluster.Initialize, oldest, "", []string{"members", "member_invitations"}, false},
+		{"worker", app.Initialize, oldest, "", []string{"managed_containers", "owners", "member_container_slots"}, false},
+		{"registry", registry.Initialize, oldest, "", []string{"registry_control", "registry_sessions"}, false},
+		{"control", cluster.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"members", "mihomo_runtime"}, true},
+		{"worker", app.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"managed_containers", "mihomo_runtime"}, true},
+		{"registry", registry.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"registry_sessions", "mihomo_runtime"}, true},
 	}
 	// Unsupported versions use ordinary data with a rejected version marker;
 	// no expired schema fixtures or migrations are retained.
-	for _, version := range []int{1, 39, 40, 41, 42, 43, 44, platform.DatabaseVersion + 1} {
+	for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, platform.DatabaseVersion + 1} {
 		for _, role := range []string{"control", "worker", "registry"} {
 			initialize := map[string]func(*sql.Tx) error{"control": cluster.Initialize, "worker": app.Initialize, "registry": registry.Initialize}[role]
 			cases = append(cases, struct {
@@ -88,7 +89,7 @@ INSERT INTO registry_sessions VALUES('token','invitation','csrf','resource','{}'
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.role == "worker" && tc.version >= 45 {
+				if tc.role == "worker" && tc.version >= oldest {
 					_, err = db.SQL.Exec(`UPDATE settings SET value=json_set(value,'$.interval_minutes',30,'$.schedule_mode','interval'),schedule_last_run=100;
 INSERT INTO jobs(id,status,trigger,created_by,created_at,finished_at,config) VALUES('saved-scan','completed','scheduled','scheduler',100,200,'{}');
 INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{}');`)
@@ -97,7 +98,7 @@ INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{}');`)
 					}
 				}
 
-				if tc.version >= 45 && tc.version < 50 {
+				if tc.version >= oldest && tc.version < 50 {
 					schema := map[string]string{"control": "DROP TRIGGER link_guard_node_ip; DROP TRIGGER link_guard_node_delete; DROP TABLE link_endpoints; DROP TABLE link_nodes; DROP TABLE link_connections; DROP TABLE link_settings", "worker": "DROP TRIGGER link_guard_owner; DROP TRIGGER link_guard_release; DROP TABLE link_claims; DROP TABLE link_operations; DROP TABLE link_local"}[tc.role]
 					if schema != "" {
 						if _, err = db.SQL.Exec(schema); err != nil {
@@ -105,26 +106,26 @@ INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{}');`)
 						}
 					}
 				}
-				if tc.role == "control" && tc.version >= 45 && tc.version < 49 {
+				if tc.role == "control" && tc.version >= oldest && tc.version < 49 {
 					if _, err = db.SQL.Exec("DROP TABLE member_node_permissions; DROP TABLE invitation_node_permissions"); err != nil {
 						t.Fatal(err)
 					}
 				}
-				if tc.version >= 45 && tc.version < 47 {
-					schema := map[string]string{"control": "DROP TABLE member_cli_sync; DROP TABLE chat_cli_settings", "worker": "DROP TABLE container_cli_installs; DROP TABLE member_cli_configs"}[tc.role]
-					if schema != "" {
-						if _, err = db.SQL.Exec(schema); err != nil {
-							t.Fatal(err)
-						}
+				if tc.version == oldest {
+					switch tc.role {
+					case "worker":
+						_, err = db.SQL.Exec(`DROP TABLE migration_archive;
+                        ALTER TABLE settings ADD COLUMN analysis_user_id TEXT NOT NULL DEFAULT '';
+                        ALTER TABLE jobs ADD COLUMN analysis_user_id TEXT NOT NULL DEFAULT '';
+                        ALTER TABLE jobs ADD COLUMN analysis_status TEXT NOT NULL DEFAULT '';
+                        ALTER TABLE jobs ADD COLUMN analysis_error TEXT NOT NULL DEFAULT '';`)
+					default:
+						_, err = db.SQL.Exec("DROP TABLE migration_archive")
 					}
-				}
-
-				if tc.role == "control" && tc.version >= 45 && tc.version < 46 {
-					if _, err = db.SQL.Exec("DROP TABLE member_assistant_sessions; DROP TABLE member_assistant_memories"); err != nil {
+					if err != nil {
 						t.Fatal(err)
 					}
 				}
-
 				if tc.downgrade != "" {
 					if _, err = db.SQL.Exec(tc.downgrade); err != nil {
 						t.Fatal(err)
@@ -142,7 +143,7 @@ INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{}');`)
 					return rows
 				}
 				tables := append([]string{"service_identity"}, tc.tables...)
-				unsupported := tc.version < 45 || tc.version > platform.DatabaseVersion
+				unsupported := tc.version < oldest || tc.version > platform.DatabaseVersion
 				if unsupported {
 					for _, row := range read("SELECT name FROM sqlite_master WHERE type='table'") {
 						tables = append(tables, row["name"].(string))
@@ -154,6 +155,13 @@ INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{}');`)
 				before := make(map[string][]map[string]any)
 				for _, table := range tables {
 					before[table] = read("SELECT * FROM " + table + " ORDER BY 1")
+					if table == "jobs" && !tc.conflict {
+						for _, job := range before[table] {
+							delete(job, "analysis_user_id")
+							delete(job, "analysis_status")
+							delete(job, "analysis_error")
+						}
+					}
 				}
 				const schemaQuery = "SELECT type,name,sql FROM sqlite_master ORDER BY type,name"
 				oldSchema := read(schemaQuery)

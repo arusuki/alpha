@@ -19,6 +19,27 @@ import (
 	"time"
 )
 
+func TestDaemonLockIsExclusiveUntilClose(t *testing.T) {
+	dir := t.TempDir()
+	first, err := lockDaemon(dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other, err := lockDaemon(dir, "test"); err == nil {
+		other.Close()
+		first.Close()
+		t.Fatal("accepted a second daemon")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lockDaemon(dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.Close()
+}
+
 func TestSupervisorStopsOnLeaseEOFAndSignals(t *testing.T) {
 	for _, event := range []string{"lease-eof", "signal", "timeout", "child-exit"} {
 		t.Run(event, func(t *testing.T) {

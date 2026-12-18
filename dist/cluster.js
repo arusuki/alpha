@@ -11,9 +11,7 @@ function configure(){
     const nodePage=['dashboard','overview','containers','services','processes','gpus'].includes(e.dataset.page);
     e.hidden=(e.hasAttribute('data-control-only')?!central:nodePage?central:!!platform.nodeID)||(e.hasAttribute('data-admin')&&!admin());
   });
-  document.querySelectorAll('[data-page="agent-settings"],[data-page="members"],[data-page="bastion"],[data-page="interconnect"]').forEach(e=>e.hidden=!!platform.nodeID||!admin());
-  $('agentGuideStorage').hidden=central;
-  $('agentGuideNodes').hidden=!central;
+  document.querySelectorAll('[data-page="members"],[data-page="bastion"],[data-page="interconnect"]').forEach(e=>e.hidden=!!platform.nodeID||!admin());
   $('nodeContext').hidden=!platform.nodeID;
   $('newContainerOwner').required=true;
   $('workspaceDate').textContent=new Date().toLocaleDateString('zh-CN',{year:'numeric',month:'long',day:'numeric',weekday:'long'});
@@ -26,10 +24,6 @@ function configure(){
 }
 function render(){
   const data=state.data;if(!data)return;
-  if($('clusterAssistantHealth')){
-    $('clusterAssistantHealth').textContent=state.refreshFailed?'总控刷新失败，Agno 状态待确认':window.AssistantUI?.healthText(data.assistant_health)||'Agno 状态未知';
-    $('clusterAssistantHealth').dataset.state=state.refreshFailed?'unknown':data.assistant_health?.status||'unknown';
-  }
   $('clusterOnline').textContent=`${data.online} / ${data.nodes.length}`;
   $('clusterContainers').textContent=data.container_count;
   const owners=data.members.filter(m=>m.count&&m.username).length;
@@ -58,7 +52,9 @@ function renderNodeDisks(inventory){
   return `<section class="node-disks" aria-label="最近扫描的磁盘占用"><div class="node-resource-heading"><span>磁盘占用</span><small>最近完整扫描</small></div>${disks.map(d=>{
     const known=Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
     const percent=known?100*d.used/d.total:0;
-    return `<div class="node-disk"><div class="node-disk-label"><span class="mono" title="${esc(d.mount)}">${esc(d.mount)}</span><strong>${known?percent.toFixed(1)+'%':'容量未知'}</strong></div>${known?`<div class="node-disk-track" role="meter" aria-label="${esc(d.mount)} 磁盘占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent.toFixed(1)}" aria-valuetext="${esc(fmt(d.used)+' / '+fmt(d.total))}"><i style="width:${percent}%"></i></div><small>已用 ${fmt(d.used)} / ${fmt(d.total)}</small>`:''}</div>`;
+    return `<div class="node-disk">
+      <div class="node-disk-label">
+      <span class="mono" title="${esc(d.mount)}">${esc(d.mount)}</span><strong>${known?percent.toFixed(1)+'%':'容量未知'}</strong></div>${known?`<div class="node-disk-track" role="meter" aria-label="${esc(d.mount)} 磁盘占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent.toFixed(1)}" aria-valuetext="${esc(fmt(d.used)+' / '+fmt(d.total))}"><i style="width:${percent}%"></i></div><small>已用 ${fmt(d.used)} / ${fmt(d.total)}</small>`:''}</div>`;
   }).join('')||'<p class="node-resource-note">扫描记录中暂无磁盘容量信息</p>'}</section>`;
 }
 function renderNodeGPUs(n){
@@ -93,7 +89,29 @@ function renderNodes(){
     const inventory=n.inventory;
     const owners=inventory?new Set(inventory.containers.map(c=>c.owner).filter(Boolean)).size:0;
     const scanned=inventory?.observed_at?new Date(inventory.observed_at).toLocaleString('zh-CN'):'';
-    return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}"><div class="node-card-heading"><span class="node-index">${String(data.nodes.indexOf(n)+1).padStart(2,'0')} / WORKER</span><span class="node-status"><i></i>${!n.online?'离线':!inventory?'详情不可用':'在线'}</span></div><h3>${esc(n.name)}</h3><p class="mono node-address">${esc(n.url)}</p><p class="mono node-address">内网 IP · ${esc(n.internal_ip)}</p><div class="node-metrics"><div><strong>${inventory?inventory.containers.length:'—'}</strong><span>容器记录</span></div><div><strong>${inventory?owners:'—'}</strong><span>有容器的使用者</span></div><svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></div>${renderNodeServices(n)}${inventory?`${renderNodeDisks(inventory)}${renderNodeGPUs(n)}<dl class="node-details"><div><dt>未归属容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div><div><dt>主机</dt><dd>${esc(inventory.host||'尚未获取')}</dd></div><div><dt>扫描任务</dt><dd ${inventory.active?'class="node-scanning"':''}>${inventory.active?'扫描进行中':'当前空闲'}</dd></div></dl><p class="node-observed">${scanned?'最近扫描 · '+esc(scanned):'尚无完成的扫描'}</p>`:`<div class="node-unavailable"><strong>${n.online?'节点在线，详情暂不可用':'暂时无法连接此节点'}</strong><p>${esc(state.reconnectErrors.get(n.id)||n.error)}</p></div>`}<div class="node-actions"><a class="node-open" data-open-node="${n.id}" href="/nodes/${n.id}/" aria-label="进入节点 ${esc(n.name)}">进入节点 <span aria-hidden="true">↗</span></a>${admin()?`<a data-open-node="${n.id}" href="/nodes/${n.id}/#scan-settings">扫盘计划</a><button data-page="update-settings">更新设置</button>`:''}${reconnectButton(n)}${admin()?`<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button><button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button>`:''}</div></article>`;
+    return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}">
+      <div class="node-card-heading">
+      <span class="node-index">${String(data.nodes.indexOf(n)+1).padStart(2,'0')} / WORKER</span>
+      <span class="node-status"><i></i>${!n.online?'离线':!inventory?'详情不可用':'在线'}</span></div>
+      <h3>${esc(n.name)}</h3>
+      <p class="mono node-address">${esc(n.url)}</p>
+      <p class="mono node-address">内网 IP · ${esc(n.internal_ip)}</p>
+      <div class="node-metrics">
+      <div><strong>
+      ${inventory?inventory.containers.length:'—'}</strong>
+      <span>容器记录</span></div>
+      <div><strong>
+      ${inventory?owners:'—'}</strong>
+      <span>有容器的使用者</span></div>
+      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></div>
+      ${renderNodeServices(n)}${inventory?`${renderNodeDisks(inventory)}${renderNodeGPUs(n)}<dl class="node-details">
+      <div><dt>未归属容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div>
+      <div><dt>主机</dt><dd>${esc(inventory.host||'尚未获取')}</dd></div>
+      <div><dt>扫描任务</dt><dd ${inventory.active?'class="node-scanning"':''}>${inventory.active?'扫描进行中':'当前空闲'}</dd></div></dl>
+      <p class="node-observed">${scanned?'最近扫描 · '+esc(scanned):'尚无完成的扫描'}</p>`:`<div class="node-unavailable"><strong>${n.online?'节点在线，详情暂不可用':'暂时无法连接此节点'}</strong><p>${esc(state.reconnectErrors.get(n.id)||n.error)}</p></div>`}<div class="node-actions">
+      <a class="node-open" data-open-node="${n.id}" href="/nodes/${n.id}/" aria-label="进入节点 ${esc(n.name)}">进入节点 <span aria-hidden="true">↗</span></a>${admin()?`<a data-open-node="${n.id}" href="/nodes/${n.id}/#scan-settings">扫盘计划</a>
+      <button data-page="update-settings">更新设置</button>`:''}${reconnectButton(n)}${admin()?`<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
+      <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button>`:''}</div></article>`;
   }).join('')||(!data.nodes.length?`<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:'<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
@@ -107,7 +125,20 @@ function renderRegistryNode(n,index){
   const connection=n.connection;
   const error=state.reconnectErrors.get(n.id)||n.error;
   const status=n.online?'已连接':({connecting:'连接中',reconnecting:'重连中',disconnected:'未连接'}[connection?.state]||'未连接');
-  return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}"><div class="node-card-heading"><span class="node-index">${String(index).padStart(2,'0')} / REGISTRY</span><span class="node-status"><i></i>${status}</span></div><h3>${esc(n.name)}</h3><p class="mono node-address">${esc(n.url)}</p><div class="node-metrics"><div><strong>注册入口</strong><span>由总控主动连接</span></div><svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-user"/></svg></div><dl class="node-details"><div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div><div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div></dl>${error?`<div class="node-unavailable"><p>${esc(error)}</p></div>`:''}<p class="node-observed">${connection?.last_seen?'最近通信 · '+esc(dateTime(connection.last_seen)):'正在等待连接确认'}</p>${admin()?`<div class="node-actions"><button class="node-open" data-share-registry="${n.id}" aria-label="生成 ${esc(n.name)} 的共享注册链接">共享链接 ↗</button>${reconnectButton(n)}<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button><button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button></div>`:''}</article>`;
+  return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}">
+      <div class="node-card-heading">
+      <span class="node-index">${String(index).padStart(2,'0')} / REGISTRY</span>
+      <span class="node-status"><i></i>${status}</span></div>
+      <h3>${esc(n.name)}</h3>
+      <p class="mono node-address">${esc(n.url)}</p>
+      <div class="node-metrics">
+      <div><strong>注册入口</strong>
+      <span>由总控主动连接</span></div>
+      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-user"/></svg></div><dl class="node-details">
+      <div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div>
+      <div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div></dl>${error?`<div class="node-unavailable"><p>${esc(error)}</p></div>`:''}<p class="node-observed">${connection?.last_seen?'最近通信 · '+esc(dateTime(connection.last_seen)):'正在等待连接确认'}</p>${admin()?`<div class="node-actions">
+      <button class="node-open" data-share-registry="${n.id}" aria-label="生成 ${esc(n.name)} 的共享注册链接">共享链接 ↗</button>${reconnectButton(n)}<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
+      <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button></div>`:''}</article>`;
 }
 function reconnectButton(n){
   if(!admin()||(nodeAvailable(n)&&!state.reconnecting.has(n.id)))return '';
@@ -181,8 +212,26 @@ function renderAllocations(){
   const regular=rows.filter(m=>m.username);
   const unassigned=rows.filter(m=>!m.username);
   const renderUser=m=>`<details class="allocation-user" data-owner="${esc(m.username)}" ${query||(expanded.get(m.username)??false)?'open':''}>
-    <summary><span class="allocation-avatar" aria-hidden="true">${esc(Array.from(m.username||'?')[0].toUpperCase())}</span><span class="allocation-identity"><strong>${esc(m.username||'未归属容器')}</strong>${!m.username?'<small>不计入使用者人数</small>':''}</span><span class="allocation-counts">${m.count} 个容器 · ${m.nodes.length} 个节点</span>${admin()&&m.registered&&m.id?`<span class="allocation-account-actions"><button data-reset-member="${esc(m.id)}">重置密码</button><button class="danger" data-delete-member="${esc(m.id)}">删除使用者</button></span>`:''}<span class="allocation-chevron" aria-hidden="true">›</span></summary>
-    <div class="allocation-content">${m.nodes.map(n=>`<section class="allocation-node"><h3><a data-open-node="${n.id}" href="/nodes/${n.id}/#containers"><svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>${esc(n.name)} <span aria-hidden="true">↗</span></a><small>${n.containers.length} 个容器</small></h3><div class="table-scroll"><table><thead><tr><th scope="col">容器 / ID</th><th scope="col">记录来源</th><th scope="col">扫描时状态</th></tr></thead><tbody>${n.containers.map(c=>`<tr><td><strong>${esc(c.name)}</strong><small class="sub mono">${esc(c.id)}</small></td><td><span class="resource-tag">${c.managed?'已接管':'扫描发现'}</span></td><td><span class="resource-tag" ${c.state==='running'?'data-tone="success"':''}>${esc(c.state||'尚无扫描状态')}</span><small class="sub">${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td></tr>`).join('')}</tbody></table></div></section>`).join('')||`<p class="empty">${data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}</div></details>`;
+    <summary>
+      <span class="allocation-avatar" aria-hidden="true">${esc(Array.from(m.username||'?')[0].toUpperCase())}</span>
+      <span class="allocation-identity"><strong>${esc(m.username||'未归属容器')}</strong>${!m.username?'<small>不计入使用者人数</small>':''}</span>
+      <span class="allocation-counts">${m.count} 个容器 · ${m.nodes.length} 个节点</span>${admin()&&m.registered&&m.id?`<span class="allocation-account-actions">
+      <button data-reset-member="${esc(m.id)}">重置密码</button>
+      <button class="danger" data-delete-member="${esc(m.id)}">删除使用者</button></span>`:''}<span class="allocation-chevron" aria-hidden="true">›</span></summary>
+    <div class="allocation-content">${m.nodes.map(n=>`<section class="allocation-node">
+      <h3>
+      <a data-open-node="${n.id}" href="/nodes/${n.id}/#containers">
+      <svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>${esc(n.name)} <span aria-hidden="true">↗</span></a><small>${n.containers.length} 个容器</small></h3>
+      <div class="table-scroll">
+      <table>
+      <thead>
+      <tr><th scope="col">容器 / ID</th><th scope="col">记录来源</th><th scope="col">扫描时状态</th></tr></thead>
+      <tbody>${n.containers.map(c=>`<tr>
+      <td><strong>${esc(c.name)}</strong><small class="sub mono">${esc(c.id)}</small></td>
+      <td>
+      <span class="resource-tag">${c.managed?'已接管':'扫描发现'}</span></td>
+      <td>
+      <span class="resource-tag" ${c.state==='running'?'data-tone="success"':''}>${esc(c.state||'尚无扫描状态')}</span><small class="sub">${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td></tr>`).join('')}</tbody></table></div></section>`).join('')||`<p class="empty">${data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}</div></details>`;
   $('allocationRows').innerHTML=[...regular,...unassigned].map(renderUser).join('')||`<div class="cluster-empty"><h3>${query?'没有匹配的使用者或容器':'暂无使用者容器记录'}</h3><p>${query?'试试其他使用者、节点名称或容器 ID。':'节点接入并分配容器后，可在这里查看归属。'}</p></div>`;
 }
 async function refresh(){
@@ -192,7 +241,16 @@ async function refresh(){
   const pending=(async()=>{try{
     const data=await api('/api/cluster/overview',{signal:AbortSignal.timeout(12000)});if(epoch!==state.epoch)return;
     state.data=data;state.refreshFailed=false;$('clusterError').textContent='';render();
-  }catch(e){if(epoch===state.epoch){state.refreshFailed=true;renderNodes();$('clusterError').textContent=(state.data?'刷新失败，以下保留上次结果：':'无法读取节点：')+e.message;$('clusterHealth').textContent='集群状态更新失败';$('clusterHealth').parentElement.dataset.state='partial';if(!state.data)$('clusterNodes').innerHTML='<div class="cluster-empty"><h3>暂时无法读取节点</h3><p>请使用「刷新状态」重新连接。</p></div>';$('allocationStatus').dataset.state='partial';$('allocationStatus').textContent=(state.data?'刷新失败，以下为上次结果：':'无法读取统计：')+e.message;}}
+  }catch(e){if(epoch===state.epoch){
+    state.refreshFailed=true;
+    renderNodes();
+    $('clusterError').textContent=(state.data?'刷新失败，以下保留上次结果：':'无法读取节点：')+e.message;
+    $('clusterHealth').textContent='集群状态更新失败';
+    $('clusterHealth').parentElement.dataset.state='partial';
+    if(!state.data)$('clusterNodes').innerHTML='<div class="cluster-empty"><h3>暂时无法读取节点</h3><p>请使用「刷新状态」重新连接。</p></div>';
+    $('allocationStatus').dataset.state='partial';
+    $('allocationStatus').textContent=(state.data?'刷新失败，以下为上次结果：':'无法读取统计：')+e.message;
+  }}
   finally{if(epoch===state.epoch){state.pending=null;$('clusterNodes').setAttribute('aria-busy','false');$('clusterRefresh').disabled=false;$('allocationsRefresh').disabled=false;}}})();
   state.pending=pending;$('clusterNodes').setAttribute('aria-busy','true');$('clusterRefresh').disabled=true;$('allocationsRefresh').disabled=true;return pending;
 }

@@ -51,7 +51,7 @@ The guides are in Chinese. Start with the [full index](docs/README_cn.md#文档)
 | Operate a cluster | [Deployment and backup](docs/operations.md), [node connections](docs/cluster.md), [upgrades](docs/updater.md) |
 | Share servers | [Invitations](docs/members.md), [SSH access](docs/share-node.md), [resource recovery](docs/bastion.md) |
 | Manage workloads | [Containers](docs/containers.md), [GPU usage](docs/gpu.md), [node services](docs/node-services.md) |
-| Investigate disk use | [Space accounting](docs/accounting.md), [scan records](docs/records.md), [reports and cleanup](docs/agent.md) |
+| Investigate disk use | [Space accounting](docs/accounting.md), [scan records](docs/records.md) |
 | Develop and release | [Builds and tests](docs/development.md), [code checks](docs/architecture-check.md) |
 
 Before 1.0, formats can change. Back up each data directory before upgrading. Check `alpha-updater --help` for supported database upgrades. Use a new directory for incompatible non-database formats.

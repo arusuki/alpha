@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"project-alpha/internal/containerorigin"
-	"project-alpha/internal/httpapi"
 )
 
 type rootlessSocketKey struct{}
@@ -124,16 +123,4 @@ func ApplyContainerOwners(rows []Container, owners map[string]string) {
 			c.Owner = owner
 		}
 	}
-}
-
-func snapshotDockerRoots(s *Snapshot) []string {
-	roots := []string{}
-	for _, engine := range dockerEngines(s.Docker) {
-		for _, key := range []string{"root", "root_canonical"} {
-			if p := httpapi.String(engine[key]); p != "" {
-				roots = appendUnique(roots, p)
-			}
-		}
-	}
-	return roots
 }

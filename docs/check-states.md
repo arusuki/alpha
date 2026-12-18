@@ -1,6 +1,6 @@
 # 状态转换检查
 
-`make check` 按[状态契约](../scripts/archcheck/state_contracts.json)逐列核对 SQLite 写入。`jobs.status` 管扫描，`jobs.analysis_status` 管扫描后的分析，二者独立校验。
+`make check` 按[状态契约](../scripts/archcheck/state_contracts.json)逐列核对 SQLite 写入。
 
 ## 读报告
 
@@ -23,8 +23,6 @@
 2. 用 `表名.列名` 登记 `initial` 和 `transitions`。所有值都写成字符串，终态也要列出空后继。未定义和不可达的状态会被拒绝。
 3. 在 `writers` 中按完整函数名授权。独立回调单列，事务闭包沿用所属函数。用 `required` 的 `[函数, 目标, 前态列表]` 要求每个前态都有直接证据。
 4. 在 `preserve` 中列出各函数不得覆盖的状态。补正常、拒绝、取消或恢复测试，运行 `make check-test`。
-
-例如，等待概览时用户可能取消分析。`agent.Manager.run` 只能从 `queued` 或 `running` 写入 `running`，否则会覆盖 `stop` 写入的 `cancelling`。见[取消回归测试](../internal/agent/cancel_state_test.go)。
 
 ## 运行期交叉验证
 

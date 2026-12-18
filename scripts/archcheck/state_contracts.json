@@ -27,93 +27,6 @@
       ["storage.NewManager", "interrupted", ["queued", "running", "cancelling"]]
     ]
   },
-  "jobs.analysis_status": {
-    "initial": [""],
-    "transitions": {
-      "": ["pending"],
-      "pending": ["failed", "completed"],
-      "completed": [],
-      "failed": []
-    },
-    "writers": {
-      "storage.Manager.startPlanLocked": ["", "pending"],
-      "storage.Handler.scheduledAnalysis": ["completed", "failed"]
-    }
-  },
-  "agent_sessions.status": {
-    "initial": ["queued"],
-    "transitions": {
-      "queued": ["running", "scanning", "cancelling", "cancelled", "failed", "interrupted"],
-      "running": ["running", "scanning", "cancelling", "cancelled", "failed", "completed", "interrupted"],
-      "scanning": ["running", "cancelling", "cancelled", "failed", "interrupted"],
-      "cancelling": ["cancelling", "cancelled", "interrupted"],
-      "completed": ["queued", "running"],
-      "cancelled": ["queued", "running"],
-      "failed": ["queued", "running"],
-      "interrupted": ["queued", "running"]
-    },
-    "writers": {
-      "agent.Manager.start": ["queued"],
-      "agent.Manager.run": ["running"],
-      "agent.Manager.retryGroups": ["running"],
-      "agent.Manager.stop": ["cancelling"],
-      "agent.Manager.scan": ["running", "scanning"],
-      "agent.Manager.flushCompletionLocked": ["cancelled", "failed", "completed"],
-      "agent.Recover": ["interrupted"]
-    },
-    "preserve": {
-      "agent.Manager.run": ["cancelling"],
-      "agent.Manager.scan": ["cancelling"]
-    },
-    "required": [
-      ["agent.Manager.start", "queued", ["INSERT"]],
-      ["agent.Manager.run", "running", ["queued"]],
-      ["agent.Recover", "interrupted", ["queued", "running", "cancelling", "scanning"]]
-    ]
-  },
-  "agent_cleanups.status": {
-    "initial": ["ready"],
-    "transitions": {
-      "ready": ["running"],
-      "running": ["cancelling", "cancelled", "failed", "completed", "interrupted"],
-      "cancelling": ["cancelling", "cancelled", "interrupted"],
-      "cancelled": ["running"],
-      "completed": ["running"],
-      "failed": ["running"],
-      "interrupted": ["running"]
-    },
-    "writers": {
-      "agent.Manager.prepareCleanup": ["ready"],
-      "agent.Manager.deleteCleanup": ["running"],
-      "agent.Manager.stopCleanup": ["cancelling"],
-      "agent.Manager.flushCompletionLocked": ["cancelled", "failed", "completed"],
-      "agent.Recover": ["interrupted"]
-    },
-    "required": [
-      ["agent.Manager.prepareCleanup", "ready", ["INSERT"]],
-      ["agent.Recover", "interrupted", ["running", "cancelling"]]
-    ]
-  },
-  "agent_cleanup_entries.status": {
-    "initial": ["pending"],
-    "transitions": {
-      "pending": ["deleting"],
-      "deleting": ["deleted", "failed", "uncertain"],
-      "deleted": [],
-      "failed": ["deleting"],
-      "uncertain": []
-    },
-    "writers": {
-      "agent.Manager.prepareCleanup": ["pending"],
-      "agent.Manager.deleteCleanup": ["deleting"],
-      "agent.Manager.deleteCleanup#agent.Manager.launchLocked.arg2": ["failed", "uncertain"],
-      "agent.Manager.deleteCleanup#agent.Manager.launchLocked.arg2#deletePaths.arg5": ["failed", "deleted"],
-      "agent.Recover": ["uncertain"]
-    },
-    "required": [
-      ["agent.Recover", "uncertain", ["deleting"]]
-    ]
-  },
   "member_node_resources.state": {
     "initial": ["pending"],
     "transitions": {
@@ -170,18 +83,6 @@
       "bastion.Handler.Apply": ["ready", "deleted"]
     }
   },
-  "member_cli_sync.state": {
-    "initial": ["pending"],
-    "transitions": {
-      "pending": ["pending", "ready", "failed"],
-      "ready": ["pending"],
-      "failed": ["pending"]
-    },
-    "writers": {
-      "cluster.queueChatCLI": ["pending"],
-      "cluster.Control.syncMemberCLI": ["ready", "failed"]
-    }
-  },
   "member_key_sync.state": {
     "initial": ["pending"],
     "transitions": {
@@ -198,11 +99,10 @@
     "initial": ["1"],
     "transitions": {"0": ["1"], "1": ["1", "0"]},
     "writers": {
-      "cluster.Control.initProvision#h.Members.Reserve": ["1"],
+      "cluster.queueMemberWork": ["1"],
       "cluster.Control.initProvision": ["1"],
-      "cluster.Control.changeMemberKeys#bastion.Handler.ChangeMemberKeys.arg2": ["1"],
-      "cluster.Control.dispatchMemberResource": ["1", "0"],
-      "cluster.Control.provisionLoop": ["0"]
+      "cluster.finishMemberDeletion": ["0"],
+      "cluster.processMemberWork": ["0"]
     }
   },
   "members.status": {
