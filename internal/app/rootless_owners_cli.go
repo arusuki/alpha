@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/gpu"
 	"project-alpha/internal/platform"
 )
@@ -78,12 +79,12 @@ func rootlessOwnersCLI(ctx context.Context, args []string) error {
 	}
 	ids := p.Args()
 	if *all {
-		ids, err = gpu.RootlessContainers(ctx, db)
+		ids, err = gpu.RootlessContainers(ctx, db, containers.RootlessControlSocket)
 		if err != nil {
 			return err
 		}
 	}
-	if err := gpu.SetRootlessOwners(ctx, db, ids, *owner, "cli:rootless-owner", *dryRun); err != nil {
+	if err := gpu.SetRootlessOwners(ctx, db, containers.RootlessControlSocket, ids, *owner, "cli:rootless-owner", *dryRun); err != nil {
 		return err
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{"containers": len(ids), "owner": *owner, "cleared": *clear, "dry_run": *dryRun})

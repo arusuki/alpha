@@ -173,7 +173,9 @@ func readProcess(root string, p *Process, boot float64) {
 
 type ContainerLookup func(context.Context, *platform.Database) (map[string]string, map[string]string, error)
 
-func collect(ctx context.Context, db *platform.Database, lookup ContainerLookup) ([]Device, string, error) {
+type RootlessSocket func(*platform.Database) (string, error)
+
+func collect(ctx context.Context, db *platform.Database, lookup ContainerLookup, rootlessSocket RootlessSocket) ([]Device, string, error) {
 	raw, err := command(ctx, "nvidia-smi", "-q", "-x")
 	if err != nil {
 		return nil, "", fmt.Errorf("无法读取 NVIDIA GPU，请检查节点驱动和 nvidia-smi: %w", err)
@@ -202,7 +204,7 @@ func collect(ctx context.Context, db *platform.Database, lookup ContainerLookup)
 	}
 	warning := ""
 	if missingNames {
-		socket, err := platform.RootlessControlSocket(db.SQL)
+		socket, err := rootlessSocket(db)
 		if err != nil {
 			return nil, "", err
 		}

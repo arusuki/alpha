@@ -170,7 +170,7 @@ func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 	if code, _ := s.configure(t); code == 200 {
 		t.Fatal("failed removal succeeded")
 	}
-	cfg, err := s.handler.serviceConfig(rootlessService)
+	cfg, err := serviceConfig(s.handler.db, rootlessService)
 	if err != nil || !slices.Contains(cfg.Users, "alice") {
 		t.Fatal("lost prior desired config", cfg, err)
 	}
@@ -229,12 +229,12 @@ func TestServiceAttachFailurePersistsIntentAndRetriesAfterRestart(t *testing.T) 
 func TestServiceBoundaryAndImmutableIdentity(t *testing.T) {
 	s := newServiceFixture(t)
 	for _, method := range []string{"GET", "POST", "PUT"} {
-		if code, _ := call(s.handler, method, servicesPath, "{}", platform.User{Role: "viewer"}); code == 200 {
+		if code, _ := call(s.handler, method, servicesPath, "{}", platform.User{Role: "viewer"}); code != 403 {
 			t.Fatal("viewer permitted")
 		}
 	}
 	s.duplicate = true
-	if code, _ := call(s.handler, "POST", servicesPath+"/rootless-docker/restart", "{}", admin); code == 200 {
+	if code, _ := call(s.handler, "POST", servicesPath+"/rootless-docker/restart", "{}", admin); code != 409 {
 		t.Fatal("ambiguous service controlled")
 	}
 	if len(s.calls) != 0 {
@@ -242,7 +242,7 @@ func TestServiceBoundaryAndImmutableIdentity(t *testing.T) {
 	}
 	s.duplicate = false
 	s.service.Config.Labels["project-alpha.service"] = "other"
-	if code, _ := call(s.handler, "POST", servicesPath+"/rootless-docker/start", "{}", admin); code == 200 {
+	if code, _ := call(s.handler, "POST", servicesPath+"/rootless-docker/start", "{}", admin); code != 409 {
 		t.Fatal("label mismatch ignored")
 	}
 	if len(s.calls) != 0 {
@@ -251,7 +251,7 @@ func TestServiceBoundaryAndImmutableIdentity(t *testing.T) {
 	c := serviceConfigDefault("tetragon")
 	c.Users = []string{"alice"}
 	raw, _ := json.Marshal(c)
-	if code, _ := call(s.handler, "PUT", servicesPath+"/tetragon/settings", string(raw), admin); code == 200 {
+	if code, _ := call(s.handler, "PUT", servicesPath+"/tetragon/settings", string(raw), admin); code != 409 {
 		t.Fatal("exposed monitoring socket")
 	}
 }
@@ -310,7 +310,7 @@ func TestMonitoringServicesHaveIndependentSettingsAndControls(t *testing.T) {
 				t.Fatal(code, out)
 			}
 		}
-		saved, err := s.handler.serviceConfig(name)
+		saved, err := serviceConfig(s.handler.db, name)
 		if err != nil || saved.StopTimeout != 35 || saved.RestartPolicy != "on-failure" {
 			t.Fatal(saved, err)
 		}
@@ -320,7 +320,7 @@ func TestMonitoringServicesHaveIndependentSettingsAndControls(t *testing.T) {
 			t.Fatal("monitoring service touched rootless mounts", c)
 		}
 	}
-	rootless, err := s.handler.serviceConfig(rootlessService)
+	rootless, err := serviceConfig(s.handler.db, rootlessService)
 	if err != nil || rootless.StopTimeout != 120 {
 		t.Fatal("settings leaked across services", rootless, err)
 	}
@@ -341,6 +341,14 @@ func TestServiceDestinationChangeRevokesOldMountAndStopFailureIsRecoverable(t *t
 	if len(s.bindings) != 1 || s.bindings[0].SocketPath != "/run/custom.sock" {
 		t.Fatal("old socket retained", s.bindings)
 	}
+	cfg.ControlSocket = "/run/other/control.sock"
+	raw, _ = json.Marshal(cfg)
+	if code, out := call(s.handler, "PUT", servicesPath+"/rootless-docker/settings", string(raw), admin); code != 409 || !strings.Contains(out, "更换管理 socket") {
+		t.Fatal(code, out)
+	}
+	if got, err := RootlessControlSocket(s.handler.db); err != nil || got == cfg.ControlSocket || len(s.bindings) != 1 {
+		t.Fatal("refused socket change altered active mounts", got, s.bindings, err)
+	}
 	s.fail = "restart"
 	if code, _ := call(s.handler, "POST", servicesPath+"/rootless-docker/restart", "{}", admin); code == 200 {
 		t.Fatal("failed restart succeeded")
@@ -348,7 +356,7 @@ func TestServiceDestinationChangeRevokesOldMountAndStopFailureIsRecoverable(t *t
 	if len(s.bindings) != 0 {
 		t.Fatal("restarted before revocation")
 	}
-	saved, err := s.handler.serviceConfig(rootlessService)
+	saved, err := serviceConfig(s.handler.db, rootlessService)
 	if err != nil || len(saved.Users) != 1 {
 		t.Fatal("restart failure lost selection", saved, err)
 	}
@@ -452,7 +460,7 @@ func TestContainerCredentialsSurviveServiceMountFailure(t *testing.T) {
 			s := newServiceFixture(t)
 			c := serviceConfigDefault(rootlessService)
 			c.Users = []string{"alice"}
-			if err := s.handler.saveServiceConfig(rootlessService, c, "admin"); err != nil {
+			if err := c.save(s.handler.db, rootlessService, "admin"); err != nil {
 				t.Fatal(err)
 			}
 			path, body, wantStatus := "/api/containers/"+s.docker.c.ID+"/initialize", "{}", 200
@@ -503,7 +511,7 @@ func TestContainerMountSynchronizationIsScoped(t *testing.T) {
 	s := newServiceFixture(t)
 	c := serviceConfigDefault(rootlessService)
 	c.Users = []string{"alice", "bob"}
-	if err := s.handler.saveServiceConfig(rootlessService, c, "admin"); err != nil {
+	if err := c.save(s.handler.db, rootlessService, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	// An unrelated stale container must not be inspected or attached on Alice's start.

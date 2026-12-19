@@ -5,10 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
 
@@ -285,20 +282,6 @@ func TestPermissionAPIAdminScopeAndSecret(t *testing.T) {
 	h, docker, cfg := fixture(t)
 	docker.failAction = "info" // Inspection and sudo repair must work without Docker access.
 	h.permissionCommand = permissionTestCommand(t, "password")
-	call := func(h *Handler, method, path, body string, actor platform.User) (int, string) {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
-		r.Header.Set("Content-Type", "application/json")
-		status, value, err := h.Dispatch(httptest.NewRecorder(), r, actor)
-		if err != nil {
-			var apiErr *httpapi.Error
-			if errors.As(err, &apiErr) {
-				return apiErr.Status, apiErr.Message
-			}
-			return 500, err.Error()
-		}
-		raw, _ := json.Marshal(value)
-		return status, string(raw)
-	}
 	for _, method := range []string{"GET", "POST"} {
 		if status, _ := call(h, method, "/api/containers/permissions", `{}`, platform.User{Role: "viewer"}); status != 403 {
 			t.Fatal(status)

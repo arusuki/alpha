@@ -9,6 +9,29 @@ import (
 	"testing"
 )
 
+func TestRootlessControlSocketUsesServiceConfig(t *testing.T) {
+	db := newServiceFixture(t).handler.db
+	cfg := serviceConfigDefault(rootlessService)
+	if got, err := RootlessControlSocket(db); err != nil || got != cfg.ControlSocket {
+		t.Fatal(got, err)
+	}
+	cfg.ControlSocket = "/run/custom/control.sock"
+	if err := cfg.save(db, rootlessService, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := RootlessControlSocket(db); err != nil || got != cfg.ControlSocket {
+		t.Fatal(got, err)
+	}
+	for _, stmt := range []string{"UPDATE node_service_settings SET config='{}'", "DROP TABLE node_service_settings"} {
+		if _, err := db.SQL.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := RootlessControlSocket(db); err == nil || got != "" {
+			t.Fatal("invalid service configuration selected a socket", got, err)
+		}
+	}
+}
+
 func TestRootlessUnsupportedCommand(t *testing.T) {
 	s := newServiceFixture(t)
 	if code, out := s.configure(t, "alice"); code != 200 {
@@ -41,7 +64,7 @@ func TestRootlessUnsupportedCommand(t *testing.T) {
 	if code, out = s.configure(t); code == 200 || !strings.Contains(out, "重新构建并部署") {
 		t.Fatal(code, out)
 	}
-	c, err := s.handler.serviceConfig(rootlessService)
+	c, err := serviceConfig(s.handler.db, rootlessService)
 	if err != nil || len(c.Users) != 1 || c.Users[0] != "alice" {
 		t.Fatal(c, err)
 	}

@@ -27,7 +27,7 @@ func TestLiveNVIDIA(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	devices, warning, err := collect(ctx, db, containers.Inventory)
+	devices, warning, err := collect(ctx, db, containers.Inventory, containers.RootlessControlSocket)
 	if err != nil {
 		t.Fatal(err)
 	}

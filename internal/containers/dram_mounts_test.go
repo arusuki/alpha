@@ -47,7 +47,7 @@ func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 	if code, _ := configure("dram-bw", dram); code == 200 {
 		t.Fatal("failed revocation succeeded")
 	}
-	saved, err := s.handler.serviceConfig("dram-bw")
+	saved, err := serviceConfig(s.handler.db, "dram-bw")
 	if err != nil || len(saved.Users) != 1 {
 		t.Fatal(saved, err)
 	}

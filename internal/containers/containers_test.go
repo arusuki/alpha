@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
 
@@ -169,7 +171,11 @@ func call(h *Handler, method, path, body string, user platform.User) (int, strin
 	r.Header.Set("Content-Type", "application/json")
 	status, value, err := h.Dispatch(httptest.NewRecorder(), r, user)
 	if err != nil {
-		return status, err.Error()
+		var apiErr *httpapi.Error
+		if errors.As(err, &apiErr) {
+			return apiErr.Status, apiErr.Message
+		}
+		return http.StatusInternalServerError, err.Error()
 	}
 	raw, _ := json.Marshal(value)
 	return status, string(raw)

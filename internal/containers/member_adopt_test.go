@@ -228,7 +228,7 @@ func TestCreateRejectsOwnerOfUnimportedLiveContainer(t *testing.T) {
 	h, f, cfg := fixture(t)
 	_, err := h.create(context.Background(), cfg, CreateRequest{Name: "new-alice", Owner: "alice"}, "admin")
 	if err == nil || !strings.Contains(err.Error(), "已有容器") {
-		t.Fatalf("created a second unscanned container: %v", err)
+		t.Fatalf("created a second container for the same owner: %v", err)
 	}
 	for _, args := range f.calls {
 		if args[0] == "create" {

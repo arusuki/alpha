@@ -260,7 +260,7 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 		watcher = process.NewWatcher(ctx, source)
 		defer watcher.Close()
 	}
-	gpuMonitor := gpu.NewMonitor(ctx, db, containers.Inventory)
+	gpuMonitor := gpu.NewMonitor(ctx, db, containers.Inventory, containers.RootlessControlSocket)
 	defer gpuMonitor.Close()
 	node := &cluster.Worker{Mihomo: proxy, Updates: updateManager, ID: identity, Token: cfg.token, Inventory: func(ctx context.Context) (cluster.Inventory, error) {
 		value, err := inventory(ctx, db)

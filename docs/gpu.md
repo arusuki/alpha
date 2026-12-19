@@ -12,7 +12,7 @@ rootless 子容器可手动关联主容器。手动关联优先于[创建来源�
 
 ### 在 worker 登记关联
 
-使用已初始化的 worker 目录，无需停服。先预览。`--all` 包括已停止的容器。只关联部分容器时，在选项后列出完整 ID。
+使用已初始化的 worker 目录，无需停服。先预览。`--all` 包括已停止的容器。只关联部分容器时，在选项后列出完整 ID。每批最多 1000 个容器。
 
 ```bash
 project-alpha containers rootless-owner --data-dir ./node-data --owner alice --all --dry-run
@@ -33,13 +33,6 @@ project-alpha containers rootless-owner --data-dir ./node-data --clear "$contain
 
 ## 接口与验证
 
-通过节点代理访问。关联写入需要管理员权限和 CSRF，每批最多 1000 个容器。
-
-| 请求 | 参数或返回值 |
-| --- | --- |
-| `GET /api/gpu/overview?hours=6&step=60` | 设备、进程、曲线和总时长。`hours` 为 0.25 至 72，`step` 为 15 至 3600 秒，`end` 为 Unix 秒。每卡最多 864 个时间段 |
-| `GET /api/gpu/rootless-owners` | 手动关联和当前归属 |
-| `PUT /api/gpu/rootless-owners` | `{"container_ids":["完整ID"],"owner":"alice"}` |
-| `DELETE /api/gpu/rootless-owners` | `{"container_ids":["完整ID"]}` |
+通过节点代理请求 `GET /api/gpu/overview?hours=6&step=60`，返回设备、进程、曲线和总时长。`hours` 为 0.25 至 72，`step` 为 15 至 3600 秒，`end` 为 Unix 秒。每卡最多 864 个时间段。
 
 `python3 tests/test_gpu_browser.py` 用模拟数据验证页面。真机运行 `PROJECT_ALPHA_TEST_GPU=1 go test ./internal/gpu -run TestLiveNVIDIA -v`。可用 `PROJECT_ALPHA_GPU_TEST_DATA_DIR` 指定只读检查目录。测试不启动 GPU 负载。

@@ -34,10 +34,10 @@ type Monitor struct {
 	collect  func(context.Context, *platform.Database) ([]Device, string, error)
 }
 
-func NewMonitor(parent context.Context, db *platform.Database, lookup ContainerLookup) *Monitor {
+func NewMonitor(parent context.Context, db *platform.Database, lookup ContainerLookup, rootlessSocket RootlessSocket) *Monitor {
 	ctx, cancel := context.WithCancel(parent)
 	m := &Monitor{db: db, cancel: cancel, done: make(chan struct{}), collect: func(ctx context.Context, db *platform.Database) ([]Device, string, error) {
-		return collect(ctx, db, lookup)
+		return collect(ctx, db, lookup, rootlessSocket)
 	}, current: Snapshot{Devices: []Device{}, Error: "正在检测 GPU…"}}
 	go func() {
 		defer close(m.done)

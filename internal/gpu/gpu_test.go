@@ -261,7 +261,7 @@ func TestMonitorStops(t *testing.T) {
 	m := testMonitor(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	live := NewMonitor(ctx, m.db, containers.Inventory)
+	live := NewMonitor(ctx, m.db, containers.Inventory, containers.RootlessControlSocket)
 	done := make(chan struct{})
 	go func() {
 		live.Close()

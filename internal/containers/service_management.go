@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"project-alpha/internal/containerorigin"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
@@ -50,7 +51,7 @@ func serviceConfigDefault(name string) ServiceConfig {
 	}
 	if name == rootlessService {
 		c.StopTimeout = 120
-		c.ControlSocket = "/run/rootless-docker/control.sock"
+		c.ControlSocket = containerorigin.DefaultSocket
 		c.SocketPath = "/var/run/docker.sock"
 	}
 	return c
@@ -116,10 +117,18 @@ func (c ServiceConfig) validate(name string) error {
 	return nil
 }
 
-func (h *Handler) serviceConfig(name string) (ServiceConfig, error) {
+func RootlessControlSocket(db *platform.Database) (string, error) {
+	c, err := serviceConfig(db, rootlessService)
+	if err != nil {
+		return "", fmt.Errorf("读取 rootless Docker 配置: %w", err)
+	}
+	return c.ControlSocket, nil
+}
+
+func serviceConfig(db *platform.Database, name string) (ServiceConfig, error) {
 	c := serviceConfigDefault(name)
 	var raw string
-	err := h.db.SQL.QueryRow("SELECT config FROM node_service_settings WHERE name=?", name).Scan(&raw)
+	err := db.SQL.QueryRow("SELECT config FROM node_service_settings WHERE name=?", name).Scan(&raw)
 	if err == sql.ErrNoRows {
 		return c, nil
 	}
@@ -135,12 +144,12 @@ func (h *Handler) serviceConfig(name string) (ServiceConfig, error) {
 	return c, c.validate(name)
 }
 
-func (h *Handler) saveServiceConfig(name string, c ServiceConfig, actor string) error {
+func (c ServiceConfig) save(db *platform.Database, name, actor string) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	return h.db.Transaction(func(tx *sql.Tx) error {
+	return db.Transaction(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("INSERT INTO node_service_settings(name,config) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET config=excluded.config", name, string(raw)); err != nil {
 			return err
 		}
@@ -312,8 +321,54 @@ func (h *Handler) applyServiceConfig(ctx context.Context, endpoint, name string,
 	return nil
 }
 
+func (h *Handler) runService(ctx context.Context, endpoint, name, action string, cfg ServiceConfig) error {
+	c, err := h.resolveService(ctx, endpoint, name)
+	if err != nil {
+		return err
+	}
+	if err := serviceStateError(c, name); err != nil {
+		return err
+	}
+	// DRAM restores its own mounts on restart.
+	if mountService(name) && (action == "stop" || name == rootlessService && action == "restart") {
+		if err := h.revokeServiceMounts(ctx, cfg, cfg, true); err != nil {
+			return fmt.Errorf("未能撤销挂载，尚未停止服务：%w", err)
+		}
+	}
+	if action == "stop" {
+		return h.serviceAction(ctx, endpoint, name, action, c.ID, cfg.StopTimeout)
+	}
+	if err := h.applyServiceConfig(ctx, endpoint, name, c, cfg); err != nil {
+		return err
+	}
+	if action == "settings" {
+		if !c.State.Running && !c.State.Restarting {
+			return nil
+		}
+		if name == "dram-bw" {
+			action = "restart"
+		}
+	}
+	if action != "settings" && action != "apply" {
+		if err := h.serviceAction(ctx, endpoint, name, action, c.ID, cfg.StopTimeout); err != nil {
+			return err
+		}
+	}
+	if !mountService(name) {
+		return nil
+	}
+	if action != "settings" {
+		if err := h.waitServiceSocket(ctx, cfg); err != nil {
+			return err
+		}
+	}
+	if err := h.reconcileServiceMounts(ctx, cfg); err != nil {
+		return fmt.Errorf("服务已就绪，部分挂载未完成：%w", err)
+	}
+	return nil
+}
+
 func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
-	fail := func(err error) (int, any, error) { return 0, nil, httpapi.NewError(409, err.Error()) }
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "节点服务管理需要管理员权限")
 	}
@@ -322,12 +377,12 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
 	cfg, err := h.config()
 	if err != nil {
-		return fail(err)
+		return containerConflict(err)
 	}
 	if r.URL.Path == servicesPath && r.Method == "GET" {
-		v, e := h.servicesView(ctx)
-		if e != nil {
-			return fail(e)
+		v, err := h.servicesView(ctx)
+		if err != nil {
+			return containerConflict(err)
 		}
 		return 200, v, nil
 	}
@@ -341,87 +396,39 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 		return 0, nil, httpapi.NewError(405, "不支持该服务操作")
 	}
 	if action == "apply" && !mountService(name) {
-		return fail(errors.New("此服务不提供使用者挂载"))
+		return 0, nil, httpapi.NewError(409, "此服务不提供使用者挂载")
 	}
-	current, err := h.serviceConfig(name)
+	current, err := serviceConfig(h.db, name)
 	if err != nil {
-		return fail(err)
+		return containerConflict(err)
 	}
 	if saving {
 		var next ServiceConfig
-		if err = httpapi.DecodeBody(w, r, &next); err != nil {
+		if err := httpapi.DecodeBody(w, r, &next); err != nil {
 			return 0, nil, err
 		}
-		if err = next.validate(name); err != nil {
-			return fail(err)
+		if err := next.validate(name); err != nil {
+			return containerConflict(err)
 		}
 		if mountService(name) {
-			mounts, e := h.serviceMounts()
-			if e != nil {
-				return fail(e)
-			}
-			if current.ControlSocket != next.ControlSocket && slices.ContainsFunc(mounts, func(m ServiceMount) bool { return m.Service == name }) {
-				return fail(errors.New("请先取消所有受管理挂载，再更换管理 socket"))
-			}
-			// Revoke access before committing the new selection. Failed removals stay
-			// journaled and block owner reassignment until a retry succeeds.
-			if err = h.revokeServiceMounts(ctx, current, next, false); err != nil {
-				return fail(err)
+			if err := h.revokeServiceMounts(ctx, current, next, false); err != nil {
+				return containerConflict(err)
 			}
 		}
-		if err = h.saveServiceConfig(name, next, user.Username); err != nil {
-			return fail(err)
+		if err := next.save(h.db, name, user.Username); err != nil {
+			return containerConflict(err)
 		}
 		current = next
-		fail = func(err error) (int, any, error) {
-			return 0, nil, httpapi.NewError(409, "配置已保存，应用未完成："+err.Error())
-		}
 	}
-	c, err := h.resolveService(ctx, cfg.Endpoint, name)
-	if err != nil {
-		return fail(err)
-	}
-	if err = serviceStateError(c, name); err != nil {
-		return fail(err)
-	}
-	// DRAM restart retains daemon associations: its shutdown/startup journal owns
-	// detach/restore. This also lets saved sampling parameters repair a crashed
-	// collector when its management socket is temporarily unavailable.
-	if mountService(name) && (action == "stop" || name == rootlessService && action == "restart") {
-		if err = h.revokeServiceMounts(ctx, current, current, true); err != nil {
-			return fail(fmt.Errorf("未能撤销挂载，尚未停止服务：%w", err))
+	if err := h.runService(ctx, cfg.Endpoint, name, action, current); err != nil {
+		if saving {
+			err = fmt.Errorf("配置已保存，应用未完成：%w", err)
 		}
-	}
-	if action != "stop" {
-		if err = h.applyServiceConfig(ctx, cfg.Endpoint, name, c, current); err != nil {
-			return fail(err)
-		}
-	}
-	runAction := action
-	if saving {
-		runAction = ""
-		if name == "dram-bw" && (c.State.Running || c.State.Restarting) {
-			runAction = "restart"
-		}
-	}
-	if runAction != "" && runAction != "apply" {
-		if err = h.serviceAction(ctx, cfg.Endpoint, name, runAction, c.ID, current.StopTimeout); err != nil {
-			return fail(err)
-		}
-	}
-	if mountService(name) && action != "stop" && (!saving || c.State.Running || c.State.Restarting) {
-		if !saving || name == "dram-bw" {
-			if err = h.waitServiceSocket(ctx, current); err != nil {
-				return fail(err)
-			}
-		}
-		if err = h.reconcileServiceMounts(ctx, current); err != nil {
-			return fail(fmt.Errorf("服务已就绪，部分挂载未完成：%w", err))
-		}
+		return containerConflict(err)
 	}
 	if !saving {
-		if err = platform.Audit(h.db.SQL, user.Username, "service."+action, name); err != nil {
-			return fail(fmt.Errorf("服务操作已完成，审计写入失败：%w", err))
+		if err := platform.Audit(h.db.SQL, user.Username, "service."+action, name); err != nil {
+			return containerConflict(fmt.Errorf("服务操作已完成，审计写入失败：%w", err))
 		}
 	}
 	return 200, map[string]bool{"ok": true}, nil

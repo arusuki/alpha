@@ -94,6 +94,9 @@ func (h *Handler) revokeServiceMounts(ctx context.Context, current, next Service
 		if m.Service != current.mountService() {
 			continue
 		}
+		if current.ControlSocket != next.ControlSocket {
+			return errors.New("请先取消所有受管理挂载，再更换管理 socket")
+		}
 		if all || !slices.Contains(next.Users, m.Owner) || next.SocketPath != m.SocketPath {
 			revoked = append(revoked, m)
 		}
@@ -213,7 +216,7 @@ func (h *Handler) reconcileRunningService(ctx context.Context, id string) error 
 }
 
 func (h *Handler) reconcileNamedService(ctx context.Context, name, id string) error {
-	c, err := h.serviceConfig(name)
+	c, err := serviceConfig(h.db, name)
 	if err != nil {
 		return err
 	}
@@ -265,14 +268,12 @@ func (h *Handler) servicesView(ctx context.Context) (any, error) {
 		Config ServiceConfig `json:"config"`
 	}
 	services := []view{}
-	running := map[string]bool{}
 	for _, status := range h.ServiceStatuses(ctx) {
-		c, err := h.serviceConfig(status.Name)
+		c, err := serviceConfig(h.db, status.Name)
 		if err != nil {
 			return nil, err
 		}
 		services = append(services, view{status, c})
-		running[status.Name] = status.State == "running"
 	}
 	mounts, err := h.serviceMounts()
 	if err != nil {
@@ -290,17 +291,17 @@ func (h *Handler) servicesView(ctx context.Context) (any, error) {
 	}
 	external := []rootlessBinding{}
 	errorsByService := map[string]string{}
-	for _, name := range []string{rootlessService, "dram-bw"} {
-		if !running[name] {
+	for _, service := range services {
+		name := service.Name
+		if !mountService(name) {
+			continue
+		}
+		if service.State != "running" {
 			errorsByService[name] = "服务未运行，无法核实实时挂载；以下保留操作记录。"
 			continue
 		}
-		c, err := h.serviceConfig(name)
-		if err != nil {
-			return nil, err
-		}
 		query, stop := context.WithTimeout(ctx, 10*time.Second)
-		bindings, e := h.serviceBindings(query, c)
+		bindings, e := h.serviceBindings(query, service.Config)
 		stop()
 		if e != nil {
 			errorsByService[name] = e.Error()

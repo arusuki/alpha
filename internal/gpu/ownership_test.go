@@ -2,7 +2,6 @@ package gpu
 
 import (
 	"context"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -35,14 +34,14 @@ func TestRootlessManualOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := SetRootlessOwners(ctx, m.db, []string{a, b}, "alice", "admin", true); err != nil {
+	if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", true); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 	for range 2 {
-		if err := SetRootlessOwners(ctx, m.db, []string{a, b}, "alice", "admin", false); err != nil {
+		if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -89,7 +88,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 	}
 	// Removal works for containers already deleted or while Docker is unavailable.
 	t.Setenv("PATH", t.TempDir())
-	if err := SetRootlessOwners(ctx, m.db, []string{a}, "", "admin", false); err != nil {
+	if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a}, "", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 1 {
@@ -110,14 +109,14 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 	}{
 		{nil, "alice"}, {[]string{"short"}, "alice"}, {[]string{a}, "missing"}, {[]string{parent}, "alice"}, {[]string{a, strings.Repeat("d", 64)}, "alice"},
 	} {
-		if err := SetRootlessOwners(context.Background(), m.db, tc.ids, tc.owner, "admin", false); err == nil {
+		if err := SetRootlessOwners(context.Background(), m.db, containers.RootlessControlSocket, tc.ids, tc.owner, "admin", false); err == nil {
 			t.Fatal("invalid accepted", tc)
 		}
 	}
 	if _, err := m.db.SQL.Exec("CREATE TRIGGER reject_owner_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT,'failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetRootlessOwners(context.Background(), m.db, []string{a, b}, "alice", "admin", false); err == nil {
+	if err := SetRootlessOwners(context.Background(), m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", false); err == nil {
 		t.Fatal("expected rollback")
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
@@ -128,39 +127,7 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if _, err := RootlessContainers(context.Background(), m.db); err == nil {
+	if _, err := RootlessContainers(context.Background(), m.db, containers.RootlessControlSocket); err == nil {
 		t.Fatal("rootful engine accepted")
-	}
-}
-
-func TestRootlessOwnershipAPIAuthorization(t *testing.T) {
-	m := testMonitor(t)
-	for _, method := range []string{"PUT", "DELETE"} {
-		_, _, err := m.Dispatch(httptest.NewRecorder(), httptest.NewRequest(method, "/api/gpu/rootless-owners", strings.NewReader(`{}`)), platform.User{Role: "viewer"})
-		if err == nil {
-			t.Fatal("viewer may edit")
-		}
-	}
-	status, _, err := m.Dispatch(httptest.NewRecorder(), httptest.NewRequest("GET", "/api/gpu/rootless-owners", nil), platform.User{Role: "viewer"})
-	if err != nil || status != 200 {
-		t.Fatal(status, err)
-	}
-	parent, a := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	mockRootlessDocker(t, a)
-	if _, err := m.db.SQL.Exec("INSERT INTO owners VALUES(?,'alice')", parent); err != nil {
-		t.Fatal(err)
-	}
-	for _, method := range []string{"PUT", "DELETE"} {
-		body := `{"container_ids":["` + a + `"],"owner":"alice"}`
-		request := httptest.NewRequest(method, "/api/gpu/rootless-owners", strings.NewReader(body))
-		request.Header.Set("Content-Type", "application/json")
-		status, _, err = m.Dispatch(httptest.NewRecorder(), request, platform.User{Role: "admin", Username: "admin"})
-		if err != nil || status != 200 {
-			t.Fatal(status, err)
-		}
-		rows, err := m.db.RootlessOwnerships()
-		if err != nil || len(rows) != map[string]int{"PUT": 1, "DELETE": 0}[method] {
-			t.Fatal(rows, err)
-		}
 	}
 }

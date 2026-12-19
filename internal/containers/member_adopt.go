@@ -29,8 +29,7 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 	if record.ID == "" {
 		return fail(fmt.Errorf("容器未接管，请先通过 CLI 导入"))
 	}
-	// Include live containers not yet imported or scanned, so choosing adoption
-	// cannot bypass the per-node limit through an incomplete inventory.
+	// Unimported containers also count toward the per-node limit.
 	refs, err := h.run(ctx, cfg.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
 	if err != nil {
 		return fail(err)
