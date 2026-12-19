@@ -98,6 +98,18 @@ def check_chart_updates(page):
     assert frame['focused']=='5 B',frame
 
 
+def check_guide(page):
+    page.wait_for_function("""() => {
+        const line=document.querySelector('.usage-guide.active path');
+        if(!line)return false;
+        const marker=document.querySelector('.usage-key.linked i').getBoundingClientRect();
+        const point=s=>line.getPointAtLength(s).matrixTransform(line.getScreenCTM());
+        const start=point(0),end=point(line.getTotalLength());
+        return document.elementFromPoint(start.x,start.y)?.matches('[data-arc].linked') &&
+            Math.abs(end.x-marker.left+4)<1 && Math.abs(end.y-marker.top-marker.height/2)<1;
+    }""",timeout=3500)
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -123,19 +135,23 @@ try:
         page.emulate_media(reduced_motion='reduce')
         page.set_viewport_size(dict(width=1160,height=820))
         ring=page.locator('.usage-ring').bounding_box()
-        page.mouse.move(ring['x']+ring['width']*.916,ring['y']+ring['height']*.5)
+        page.mouse.move(ring['x']+ring['width']*.084,ring['y']+ring['height']*.5)
         center=page.locator('.usage-focus')
         expect(center).to_have_css('opacity','1')
         expect(center).to_contain_text('60%')
         expect(page.locator('.usage-key.linked')).to_contain_text(long_name)
+        check_guide(page)
         page.mouse.move(1,1)
+        expect(page.locator('.usage-guide.active')).to_have_count(0)
         expect(page.locator('.usage-total')).to_have_css('opacity','1')
         page.locator('.usage-key[data-dir=models]').focus()
         expect(page.locator('[data-arc="1"]')).to_have_class('linked')
         expect(center).to_contain_text('models')
         expect(center).to_contain_text('8 KiB')
+        check_guide(page)
         page.locator('.usage-key[data-dir=models]').blur()
         expect(page.locator('.linked')).to_have_count(0)
+        expect(page.locator('.usage-guide.active')).to_have_count(0)
         assert page.locator('.usage-ring svg').evaluate('el=>getComputedStyle(el).animationName')=='none'
         page.locator('.usage-key[data-dir="'+long_name+'"]').click()
         expect(page.locator('.live-list')).to_contain_text('model.bin')
@@ -162,7 +178,15 @@ try:
         page.reload()
         expect(page.locator('.usage-key')).to_have_count(8)
         expect(page.locator('.usage-rank')).to_have_count(0)
+        for width in (1220,390,320,950):
+            page.set_viewport_size(dict(width=width,height=1300))
+            for index in (0,3,7):
+                key=page.locator('.usage-key').nth(index)
+                key.focus()
+                check_guide(page)
+            assert page.locator('[data-slot=distribution]').evaluate('e=>e.scrollWidth<=e.clientWidth+1'),width
         page.locator('.usage-key[data-pick=more]').click()
+        expect(page.locator('.usage-guide.active')).to_have_count(0)
         ranks=page.locator('.usage-rank')
         search=page.get_by_role('searchbox',name='搜索用量排行')
         expect(ranks).to_have_count(8)

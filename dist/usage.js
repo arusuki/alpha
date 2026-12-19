@@ -70,10 +70,11 @@ const Usage = (() => {
     const items=chart(usage);
     if(!figure.querySelector('.usage-ring')){
       figure.innerHTML=`<div class="usage-ring"><svg viewBox="0 0 120 120" aria-hidden="true" fill="none" stroke-width="13">
-        <circle cx="60" cy="60" r="50" stroke="#eeeae1"/><g transform="rotate(-90 60 60)"></g></svg>
+        <circle cx="60" cy="60" r="50" stroke="#eeeae1"/><g></g></svg>
         <div class="usage-total"><small></small><strong></strong></div>
         <div class="usage-focus" aria-hidden="true"><small></small><strong></strong><span></span></div></div>
-        <div class="usage-keys"></div><span class="usage-empty">目录为空</span>`;
+        <div class="usage-keys"></div><span class="usage-empty">目录为空</span>
+        <svg class="usage-guide" aria-hidden="true"><path/><circle r="3.5"/></svg>`;
     }
     const caption=usage.caption||(usage.gaps?'最近统计':usage.pending||usage.errors?'已索引占用':'目录占用');
     text(figure.querySelector('.usage-total small'),caption);
@@ -81,8 +82,11 @@ const Usage = (() => {
     const keys=figure.querySelector('.usage-keys');
     keys.hidden=!items.length;
     figure.querySelector('.usage-empty').hidden=!!items.length;
-    // Adjacent arcs share a moving boundary even when two items swap ranks.
-    sync(figure.querySelector('svg g'),items,arc,(el,item,i)=>{
+    // Balance the first and last rows around the far side of the ring.
+    const slices=figure.querySelector('.usage-ring g');
+    const balance=items.length?items[0].width-items.at(-1).width:0;
+    slices.style.transform=`rotate(${180-balance*1.8}deg)`;
+    sync(slices,items,arc,(el,item,i)=>{
       el.dataset.arc=i;
       el.classList.remove('linked');
       action(el,item);
@@ -101,6 +105,66 @@ const Usage = (() => {
     });
     const active=keys.querySelector('.linked');
     if(active)showFocus(figure,active);
+    else figure.querySelector('.usage-guide').classList.remove('active');
+  }
+  // Work in ring-centred coordinates, with positive x towards the legend.
+  function guidePath(angle,r,x,y,stacked){
+    const side=angle<0?-1:1,a=Math.abs(angle);
+    const dot=r*.93,outer=r+12;
+    const start=[dot*Math.cos(a),side*dot*Math.sin(a)];
+    const endY=stacked?Math.min(y-13,r+34):y;
+    const bx=stacked?x:x-(x-outer)*.53;
+    const by=stacked?Math.max(r*.2,side*outer*Math.sin(Math.min(a,Math.PI/2))):y;
+    const tangent=Math.atan2(side*by,bx)+Math.acos(Math.min(1,outer/Math.hypot(bx,by)));
+    const b=Math.min(a,tangent),px=outer*Math.cos(b),py=side*outer*Math.sin(b);
+    let path='M'+start;
+    // The far side joins the outgoing curve tangentially, without an elbow.
+    if(a>b){
+      const k=4/3*outer*Math.tan((a-b)/4);
+      const reach=k+.2*Math.hypot(bx-px,by-py);
+      const out=[outer*Math.cos(a)+reach*Math.sin(a),side*(outer*Math.sin(a)-reach*Math.cos(a))];
+      const join=[px+(bx-px)*.24-k*Math.sin(b),py+(by-py)*.24+side*k*Math.cos(b)];
+      path+=` C${out} ${join} ${(px+bx)/2},${(py+by)/2}`;
+    }
+    const pull=a>b ? .76 : .34;
+    path+=` C${px+(bx-px)*pull},${py+(by-py)*pull} ${bx},${by} ${x},${endY}`;
+    if(stacked)path+=` V${y-13} Q${x},${y} ${x-13},${y}`;
+    return {path,start};
+  }
+  function positionGuide(figure){
+    const guide=figure.querySelector('.usage-guide'),arc=figure.querySelector('[data-arc].linked');
+    const marker=figure.querySelector('.usage-key.linked i');
+    if(!guide||!marker||!arc)return;
+    if(arc.getAnimations().length||arc.parentNode.getAnimations().length)scheduleGuide(figure);
+    const style=getComputedStyle(arc);
+    const width=parseFloat(style.strokeDasharray)*Math.PI/50;
+    guide.classList.toggle('active',width>0);
+    if(!width)return;
+    const ring=arc.ownerSVGElement.getBoundingClientRect(),end=marker.getBoundingClientRect();
+    if(!ring.width)return;
+    const box=guide.getBoundingClientRect(),r=ring.width/2,cx=ring.left+r,cy=ring.top+r;
+    const stacked=end.left<ring.right;
+    const x=stacked?cx-end.left+17:end.left-cx-4,y=end.top+end.height/2-cy;
+    const rotation=new DOMMatrix(getComputedStyle(arc.parentNode).transform);
+    const mid=Math.atan2(rotation.b,rotation.a)-parseFloat(style.strokeDashoffset)*Math.PI/50+width/2;
+    const aim=stacked?0:Math.atan2(y,x);
+    const delta=Math.atan2(Math.sin(aim-mid),Math.cos(aim-mid));
+    const range=Math.max(0,width/2-.12);
+    const angle=mid+Math.max(-range,Math.min(delta,range));
+    const {path,start}=guidePath(Math.atan2(Math.sin(angle),Math.cos(angle)),r,x,y,stacked);
+    guide.style.color=style.stroke;
+    guide.setAttribute('viewBox',`${box.left-cx} ${box.top-cy} ${box.width} ${box.height}`);
+    guide.style.transform=stacked?'scaleX(-1)':'';
+    guide.querySelector('path').setAttribute('d',path);
+    guide.querySelector('circle').setAttribute('cx',start[0]);
+    guide.querySelector('circle').setAttribute('cy',start[1]);
+  }
+  function scheduleGuide(figure){
+    if(figure.guideFrame)return;
+    figure.guideFrame=requestAnimationFrame(()=>{
+      figure.guideFrame=0;
+      positionGuide(figure);
+    });
   }
   function showFocus(figure,key){
     const center=figure.querySelector('.usage-focus');
@@ -109,12 +173,13 @@ const Usage = (() => {
     text(center.querySelector('span'),key.querySelector('small').textContent);
     figure.querySelector(`[data-arc="${key.dataset.item}"]`)?.classList.add('linked');
     key.classList.add('linked');
+    scheduleGuide(figure);
   }
   function interactions(root){
     function highlight(el){
       const hit=el?.closest?.('[data-arc],[data-item]');
       if(hit?.classList.contains('linked'))return;
-      root.querySelectorAll('.usage-figure .linked').forEach(e=>e.classList.remove('linked'));
+      root.querySelectorAll('.usage-figure .linked,.usage-guide.active').forEach(e=>e.classList.remove('linked','active'));
       if(!hit||!root.contains(hit))return;
       const figure=hit.closest('.usage-figure'),id=hit.dataset.arc??hit.dataset.item;
       const key=figure.querySelector(`[data-item="${id}"]`);
@@ -122,6 +187,10 @@ const Usage = (() => {
     }
     for(const type of ['pointerover','focusin'])root.addEventListener(type,e=>highlight(e.target));
     for(const type of ['pointerout','focusout'])root.addEventListener(type,e=>highlight(e.relatedTarget));
+    const resize=new ResizeObserver(entries=>{
+      for(const {target} of entries)if(target.querySelector('.linked'))scheduleGuide(target);
+    });
+    root.querySelectorAll('.usage-figure').forEach(figure=>resize.observe(figure));
   }
   function files(rows,usage) {
     const known=new Map(usage?.entries.map(e=>[e.name,e]));
