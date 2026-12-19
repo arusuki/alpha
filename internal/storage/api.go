@@ -9,12 +9,12 @@ import (
 )
 
 type Handler struct {
-	DB            *Store
+	db            *platform.Database
 	workspaceNode nodeWorkspace
 }
 
-func NewHandler(db *Store) *Handler {
-	return &Handler{DB: db, workspaceNode: nodeWorkspace{run: runDocker}}
+func NewHandler(db *platform.Database) *Handler {
+	return &Handler{db: db, workspaceNode: nodeWorkspace{run: runDocker}}
 }
 
 func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -27,7 +27,7 @@ func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		}
 	case "/api/state":
 		if r.Method == "GET" {
-			return 200, object{"filesystems": Filesystems(), "observed_at": platform.Now()}, nil
+			return 200, object{"filesystems": Filesystems()}, nil
 		}
 	case httpapi.OwnersPath:
 		if r.Method == "PUT" && user.Role == "admin" {
@@ -38,16 +38,15 @@ func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 }
 
 func (s *Handler) assignOwner(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
-	db := s.DB
 	value, err := httpapi.RequestBody(w, r)
 	if err != nil {
 		return 0, nil, err
 	}
-	var owner string
-	if json.Unmarshal(value["owner"], &owner) != nil || string(value["owner"]) == "null" {
+	var owner *string
+	if len(value) != 2 || json.Unmarshal(value["owner"], &owner) != nil || owner == nil {
 		return 0, nil, httpapi.NewError(400, "容器标识或所属用户无效")
 	}
-	if err = db.setOwner(httpapi.FieldString(value, "container_id"), owner, user.Username); err != nil {
+	if err := setOwner(s.db, httpapi.FieldString(value, "container_id"), *owner, user.Username); err != nil {
 		return 0, nil, err
 	}
 	return 200, object{"ok": true}, nil

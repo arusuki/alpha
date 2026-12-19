@@ -6,18 +6,19 @@ from playwright.sync_api import sync_playwright, expect
 calls = []
 long_name = 'checkpoint-' + 'a'*180
 volume = dict(mount='/data', fs='ext4', total=10000, used=6800, available=3000)
-targets = [dict(id=name, name=name, owner='owner-'+name[-14:], sources=[dict(destination='/'), dict(destination='/workspace')])
+usage = dict(revision='1', disks=[dict(volume, groups=[], difference=volume['used'])])
+targets = [dict(id=name, owner='owner-'+name[-14:], sources=[dict(destination='/', alias='/mnt/rootfs'), dict(destination='/workspace', alias='/mnt/workspace')])
            for name in ['training-'+'a'*100, 'other']]
 
 
 class Handler(NodeHandler):
+    filesystems = [volume]
+
     def do_GET(self):
         if self.control_request():
             return
         if self.path == '/api/session':
             return self.respond(dict(user=dict(id='admin', username='admin', role='admin'), csrf='test'))
-        if self.path == '/api/state':
-            return self.respond(dict(filesystems=[volume]))
         return self.serve_asset()
 
     def do_POST(self):
@@ -25,8 +26,11 @@ class Handler(NodeHandler):
             return self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         calls.append(body)
-        if body['action'] == 'open':
-            return self.respond(dict(targets=targets, session='live'))
+        if body['action'] in ('open', 'sync'):
+            return self.respond(dict(targets=targets, session='live', changed=False, usage=usage))
+        if body['action'] == 'usage':
+            assert body == dict(action='usage', session='live', after='1')
+            return self.respond(usage)
         assert body['action'] == 'list'
         if body.get('after'):
             return self.respond(dict(changed=True))
@@ -36,8 +40,8 @@ class Handler(NodeHandler):
             return self.respond(dict(entries=[dict(name='last.bin',kind='file')], observed_at=1800000000, more=False))
         if body['source'] or body['path']:
             return self.respond(dict(entries=[dict(name='model.bin',kind='file',allocated=64)], observed_at=1800000000))
-        result = dict(measurement=dict(entries=rows, allocated=40960, observed_at=4102444700))
-        result.update(entries=rows, more=True, available=3000, observed_at=1800000000,can_expand=True)
+        result = dict(measurement=dict(entries=rows, allocated=40960))
+        result.update(entries=rows, more=True, observed_at=1800000000, can_expand=True)
         self.respond(result)
 
 
@@ -53,6 +57,10 @@ try:
         page.on('pageerror',lambda err:errors.append(str(err)))
         page.on('request',lambda req:requests.append(req.url))
         page.goto('http://127.0.0.1:'+str(server.server_port)+NODE_PATH+'#overview')
+        expect(page.locator('[data-slot=partitions]')).to_contain_text('68% 已用')
+        expect(page.locator('[data-slot=browser]')).to_be_hidden()
+        assert not any(q['action']=='list' for q in calls)
+        page.locator('[data-slot=target]').select_option(targets[0]['id'])
         expect(page.locator('.usage-ring')).to_contain_text('40 KiB')
         expect(page.locator('.usage-keys')).to_contain_text('60%')
         assert not page.locator('dialog[open]').count()
@@ -87,12 +95,18 @@ try:
         page.locator('[data-action=expand]').click()
         expect(page.locator('[data-slot=progress]')).to_contain_text('正在建立')
         expect(page.locator('[data-slot=progress]')).to_contain_text('变化时自动更新',timeout=6500)
-        assert any(q.get('after') for q in calls)
+        assert any(q['action']=='list' and q.get('after')=='building' for q in calls)
         page.locator('[data-source="1"]').click()
         expect(page.locator('.live-list')).to_contain_text('model.bin')
         assert not page.locator('.usage-ring').count()
         page.locator('[data-slot=target]').select_option('other')
         expect(page.locator('.usage-ring')).to_be_visible()
+        assert calls[-1]['container']=='other'
+        page.locator('[data-slot=actions] summary').click()
+        page.once('dialog',lambda dialog:dialog.accept())
+        page.locator('[data-sync]').click()
+        expect(page.locator('[data-slot=chart] .usage-ring')).to_be_visible()
+        assert [q['action'] for q in calls[-2:]]==['sync','list']
         assert calls[-1]['container']=='other'
         assert not errors, errors
         browser.close()

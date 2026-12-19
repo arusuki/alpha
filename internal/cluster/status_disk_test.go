@@ -23,7 +23,7 @@ func TestMemberDiskProxyAccessBoundary(t *testing.T) {
 	requireStatus(t, selfCall(f, "GET", "/api/status/bob/disk", token, nil), 403)
 	requireStatus(t, selfCall(f, "POST", path, token, nil), 404)
 	requireStatus(t, selfCall(f, "GET", path+"/extra", token, nil), 404)
-	for _, route := range []string{"/api/member-disk", "/api/snapshot", "/api/jobs", "/api/cluster/nodes/" + strings.Repeat("1", 32) + "/api/member-disk"} {
+	for _, route := range []string{"/api/member-disk", "/api/state", "/api/cluster/nodes/" + strings.Repeat("1", 32) + "/api/member-disk"} {
 		requireStatus(t, selfCall(f, "GET", route, token, nil), 401)
 	}
 	calls := 0

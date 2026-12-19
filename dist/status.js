@@ -230,7 +230,7 @@
   $('toggleDisk').addEventListener('click',()=>{
     state.diskOpen=!state.diskOpen;$('diskPanel').hidden=!state.diskOpen;$('toggleDisk').setAttribute('aria-expanded',String(state.diskOpen));
     $('toggleDisk').innerHTML=state.diskOpen?'收起磁盘空间用量 <span aria-hidden="true">↑</span>':'查看磁盘空间用量 <span aria-hidden="true">→</span>';
-    if(state.diskOpen){$('diskTitle').focus({preventScroll:true});diskUI.open();}else diskUI.close();
+    if(state.diskOpen){$('diskTitle').focus({preventScroll:true});diskUI.open();}else diskUI.reset();
   });
   $('diskNode').addEventListener('change',()=>{state.diskNode=$('diskNode').value;diskUI.reset();diskUI.open();});
   $('copySSHConfig').addEventListener('click',async()=>{
@@ -244,7 +244,7 @@
   });
   $('statusNodes').addEventListener('click',event=>{const button=event.target.closest('[data-apply]');if(button&&!button.disabled)apply(button.dataset.apply);});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.pause();}else{refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.resume();}});
-  window.addEventListener('pagehide',()=>{state.epoch++;clearTimeout(state.timer);gpuUI.close();diskUI.close();state.request?.abort();});
+  window.addEventListener('pagehide',()=>{state.epoch++;clearTimeout(state.timer);gpuUI.close();diskUI.reset();state.request?.abort();});
   window.addEventListener('pageshow',event=>{if(event.persisted){state.busy=false;state.applying=null;refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.open();}});
   $('memberIdentity').textContent='使用者 · '+username;
   state.token=stored();if(state.token)refresh();

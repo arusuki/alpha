@@ -38,7 +38,7 @@
       "internal/containers": ["LinkCandidate", "PasswordResetResult", "ServiceStatus"],
       "internal/gpu": ["Summary"],
       "internal/process": ["Container", "Forest"],
-      "internal/storage": ["ParseSchedule", "Schedule", "Settings"]
+      "internal/storage": []
     },
     "internal/bastion": {"internal/members": ["Member"]}
   },

@@ -32,12 +32,8 @@ window.StorageWorkspace=(()=>{
     }
     area.querySelector('[data-sync]').onclick=()=>sync(session);
   }
-  async function sync(session){
-    if(!confirm('挂载有变化时会重建共享容器并断开交互终端，继续吗？'))return;
-    try{
-      await request({action:'sync',session:session.session});
-      if(active())return disk.open();
-    }catch(error){message(error.message);}
+  function sync(session){
+    if(confirm('挂载有变化时会重建共享容器并断开交互终端，继续吗？'))return disk.open({action:'sync',session:session.session});
   }
   const disk=OnlineDisk.create(root,{active,request,admin:{render}});
   document.addEventListener('visibilitychange',()=>{

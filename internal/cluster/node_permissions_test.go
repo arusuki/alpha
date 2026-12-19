@@ -92,7 +92,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 		requireStatus(t, f.request(t, "POST", "/api/members/"+m.ID+"/containers", body), 403)
 	}
 	requireStatus(t, f.request(t, "POST", "/api/cluster/nodes/"+b.ID+"/api/containers", map[string]string{"owner": "alice"}), 403)
-	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+b.ID+"/api/owners", map[string]string{"owner": "alice", "id": strings.Repeat("d", 64)}), 403)
+	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+b.ID+"/api/owners", map[string]string{"owner": "alice", "container_id": strings.Repeat("d", 64)}), 403)
 	requireStatus(t, selfCall(f, "POST", "/api/members/me/containers", token, map[string]string{"node_id": a.ID, "mode": "create"}), 200)
 	awaitIdle(t, f, m.ID)
 	if allocations.Load() != 1 {

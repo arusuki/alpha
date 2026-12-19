@@ -24,14 +24,23 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 		}
 		return data
 	}
-	call("", 200)
-	if d.starts != 0 {
+	unassigned := call("", 200).(object)
+	if d.starts != 0 || unassigned["filesystems"] == nil || unassigned["session"] != nil {
 		t.Fatal("unassigned member opened node workspace")
 	}
-	if err := p.db.setOwner(d.ids[0], "alice", "admin"); err != nil {
-		t.Fatal(err)
+	p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": d.ids[0], "owner": "alice"}, nil)
+	for _, invalid := range []object{
+		{"container_id": d.ids[0]},
+		{"container_id": d.ids[0], "owner": nil},
+		{"container_id": d.ids[0], "owner": "", "snapshot_id": "old"},
+		{"container_id": d.ids[0], "Owner": "bob"},
+	} {
+		p.Expect(400, "PUT", httpapi.OwnersPath, invalid, nil)
 	}
-	response := call("", 200)
+	response := call("", 200).(object)
+	if response["usage"] == nil || response["filesystems"] != nil {
+		t.Fatal("expected one capacity source", response)
+	}
 	raw := httpapi.JSONText(response)
 	if strings.Contains(raw, d.ids[1]) || strings.Contains(raw, "alias") || strings.Contains(raw, "train") || !strings.Contains(raw, "alice") {
 		t.Fatal("workspace leaked or missing", raw)
@@ -51,9 +60,7 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	for _, invalid := range []string{"&source=-1", "&source=0&source=1", "&path=../etc", "&usage_only=true&refresh_usage=true", "&owner=bob", "&action=sync"} {
 		call(mine+invalid, 400)
 	}
-	if err := p.db.setOwner(d.ids[0], "bob", "admin"); err != nil {
-		t.Fatal(err)
-	}
+	p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": d.ids[0], "owner": "bob"}, nil)
 	call(mine+"&after=previous", 403)
 	call(mine, 403)
 }
@@ -64,9 +71,7 @@ func TestMemberDiskRevokedDuringRead(t *testing.T) {
 			p, d := workspacePlatform(t)
 			user := platform.User{Role: "viewer", Username: "member:alice"}
 			id := d.ids[0]
-			if err := p.db.setOwner(id, "alice", "admin"); err != nil {
-				t.Fatal(err)
-			}
+			p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": id, "owner": "alice"}, nil)
 			query := ""
 			if action == "list" {
 				if _, _, err := p.api.manageWorkspace(t.Context(), "admin", workspaceRequest{Action: "open"}); err != nil {
@@ -76,9 +81,7 @@ func TestMemberDiskRevokedDuringRead(t *testing.T) {
 			}
 			p.api.workspaceNode.run = func(ctx context.Context, args []string, timeout int) (string, error) {
 				if args[2] == "run" || args[2] == "exec" {
-					if err := p.db.setOwner(id, "bob", "admin"); err != nil {
-						t.Fatal(err)
-					}
+					p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": id, "owner": "bob"}, nil)
 				}
 				return d.run(ctx, args, timeout)
 			}
@@ -97,7 +100,7 @@ func TestRetiredStorageRoutes(t *testing.T) {
 		p.Expect(404, "GET", path, nil, nil)
 	}
 	state := p.Expect(200, "GET", "/api/state", nil, nil)
-	if state["filesystems"] == nil || len(state) != 2 {
+	if state["filesystems"] == nil || len(state) != 1 {
 		t.Fatal(state)
 	}
 }

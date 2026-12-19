@@ -53,6 +53,8 @@ class BrowserHandler(BaseHTTPRequestHandler):
 
 
 class NodeHandler(BrowserHandler):
+    filesystems = []
+
     def parse_request(self):
         if not super().parse_request():
             return False
@@ -66,6 +68,8 @@ class NodeHandler(BrowserHandler):
         path = urlsplit(self.path).path
         if path == PROXY_PATH:
             self.respond(dict(id=NODE_ID, name='Test node', kind='worker', online=True))
+        elif path == '/api/state':
+            self.respond(dict(filesystems=self.filesystems))
         elif path == '/api/members':
             self.respond(dict(members=[dict(username='bob')]))
         elif path == '/api/cluster/overview':

@@ -1,15 +1,13 @@
 """Workspace navigation and process regressions against deterministic local APIs."""
 import json
-from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
 from playwright.sync_api import sync_playwright
 
 
 user = None
-calls, writes = [], []
+calls = []
 unavailable = False
-
 
 
 def process(pid, binary, children=None, command=None):
@@ -19,6 +17,8 @@ def process(pid, binary, children=None, command=None):
 
 
 class Handler(NodeHandler):
+    filesystems = [dict(mount='/', fs='ext4', total=8192, used=4096, available=4096)]
+
     def do_GET(self):
         if self.control_request():
             return
@@ -26,8 +26,6 @@ class Handler(NodeHandler):
         calls.append(self.path)
         if path == '/api/session':
             return self.respond(dict(user=user, csrf='test', setup_required=False))
-        if path == '/api/state':
-            return self.respond(dict(filesystems=[dict(mount='/', fs='ext4', total=8192, used=4096, available=4096)]))
         if path == '/api/containers':
             return self.respond(dict(managed=[]))
         if path == '/api/containers/settings':
@@ -54,7 +52,11 @@ class Handler(NodeHandler):
         global user
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if self.path == '/api/storage/workspace':
-            return self.respond(dict(targets=[], expires=4102444800))
+            usage = dict(revision='1', disks=[dict(self.filesystems[0], groups=[], difference=4096)])
+            if body['action'] == 'usage':
+                return self.respond(usage)
+            assert body == dict(action='open')
+            return self.respond(dict(targets=[], session='live', changed=False, usage=usage))
         if self.path == '/api/containers':
             return self.respond(dict(id='d'*64, name=body['name'], port=2223, password='generated-test-secret'))
         if self.path == '/api/login':
@@ -64,8 +66,6 @@ class Handler(NodeHandler):
             user = None
             return self.respond(dict(ok=True))
         self.send_error(404)
-
-
 
 
 server = start_server(Handler)
@@ -157,7 +157,7 @@ try:
         page.locator('#processRefresh').click()
         page.wait_for_function('processView.error === ""')
         page.locator('.platform-nav [data-page=overview]').click()
-        page.wait_for_selector('#onlineStorage .live-panel')
+        page.wait_for_selector('#onlineStorage [data-slot=partitions] button')
         assert not page.locator('#storageNav, #startScan, #page-history').count()
         page.screenshot(path='/tmp/project-alpha-storage.png', full_page=True, animations='disabled')
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH)
@@ -168,7 +168,7 @@ try:
         for module in ['dashboard', 'overview', 'containers', 'processes']:
             page.locator('.platform-nav [data-page=' + module + ']').click()
             if module == 'overview':
-                page.wait_for_selector('#onlineStorage .live-panel')
+                page.wait_for_selector('#onlineStorage [data-slot=partitions] button')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), module
             page.screenshot(path='/tmp/project-alpha-' + module + '-mobile.png', full_page=True, animations='disabled')
         page.locator('.platform-nav [data-page=overview]').click()
@@ -201,7 +201,7 @@ try:
         page.wait_for_function('platform.user !== null')
         page.wait_for_selector('#dashboardDisks .volume')
         page.locator('.module-storage').click()
-        page.wait_for_selector('#onlineStorage .live-panel')
+        page.wait_for_selector('#onlineStorage [data-slot=partitions] button')
         assert not errors, errors
         browser.close()
     print('Workspace browser checks passed: login dashboard, online capacity, module navigation/history, CLI-only import entry, container creation/passwords, process search/tree/host/errors/polling, permissions and responsive layouts.')

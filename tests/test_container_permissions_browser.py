@@ -21,8 +21,6 @@ class Handler(NodeHandler):
         path = urlparse(self.path).path
         if path == '/api/session':
             return self.respond(dict(user=user, csrf='test', setup_required=False))
-        if path == '/api/state':
-            return self.respond(dict(recent=[], latest=None, active=None, interval_minutes=0))
         if path == '/api/containers':
             return self.respond(dict(managed=[], error='' if permissions['docker_available'] else 'socket permission denied'))
         if path == '/api/containers/settings':

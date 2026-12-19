@@ -11,14 +11,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-type Store struct{ *platform.Database }
-
-func NewStore(db *platform.Database) *Store { return &Store{Database: db} }
-
 //go:embed schema.sql
 var schema string
 
-// Initialize creates the storage module's tables and defaults in the platform transaction.
+// Initialize creates the worker's ownership tables.
 func Initialize(tx *sql.Tx) error {
 	if _, err := tx.Exec(schema); err != nil {
 		return err
@@ -30,7 +26,7 @@ type object = map[string]any
 
 var containerPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 
-func (d *Store) setOwner(cid, owner, actor string) error {
+func setOwner(d *platform.Database, cid, owner, actor string) error {
 	if !containerPattern.MatchString(cid) || utf8.RuneCountInString(owner) > 100 {
 		return httpapi.NewError(400, "容器标识或所属用户无效")
 	}

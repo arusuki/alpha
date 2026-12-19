@@ -98,7 +98,7 @@ func listWorkspace(dir *os.File, offset int, out io.Writer) error {
 			case syscall.S_IFDIR:
 				row["kind"] = "directory"
 			case syscall.S_IFREG:
-				row["kind"], row["size"], row["allocated"] = "file", st.Size, st.Blocks*512
+				row["kind"], row["allocated"] = "file", st.Blocks*512
 			case syscall.S_IFLNK:
 				row["kind"] = "symlink"
 			default:
@@ -107,10 +107,5 @@ func listWorkspace(dir *os.File, offset int, out io.Writer) error {
 		}
 		rows = append(rows, row)
 	}
-	var fs syscall.Statfs_t
-	if err := syscall.Fstatfs(int(dir.Fd()), &fs); err != nil {
-		return err
-	}
-	total, used, available := capacity(fs)
-	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100, "total": total, "used": used, "available": available})
+	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100})
 }

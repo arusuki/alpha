@@ -157,9 +157,6 @@ func TestClusterNodeLifecycleAndAggregate(t *testing.T) {
 	if _, err = f.db.CheckMode("worker"); err == nil {
 		t.Fatal("control data opened as worker")
 	}
-	if _, err = f.db.SQL.Exec("SELECT * FROM jobs"); err == nil {
-		t.Fatal("control must not initialize scan tables")
-	}
 }
 
 func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
@@ -173,14 +170,14 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("X-CSRF-Token") != "" || r.Header.Get("Forwarded") != "" {
 			t.Error("browser credentials crossed boundary")
 		}
-		if r.URL.RawQuery != "path=%2Fdata" || r.Header.Get("Accept") != "application/json" {
+		if r.URL.RawQuery != "host=%31" || r.Header.Get("Accept") != "application/json" {
 			t.Error("proxy lost request metadata")
 		}
 		return 200, map[string]bool{"ok": true}, nil
 	})
 	node, s := worker(t, strings.Repeat("c", 32), Inventory{Containers: []Container{}}, mod)
 	add(t, f, node, s, "worker")
-	path := "/api/cluster/nodes/" + node.ID + "/api/storage/workspace?path=%2Fdata"
+	path := "/api/cluster/nodes/" + node.ID + "/api/process/forest?host=%31"
 	r := httptest.NewRequest("GET", "http://127.0.0.1"+path, nil)
 	r.AddCookie(&http.Cookie{Name: "project_alpha_session", Value: f.token})
 	r.Header.Set("Authorization", "Bearer attacker")
@@ -207,12 +204,12 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	w := httptest.NewRecorder()
 	node.ServeHTTP(w, req)
 	requireStatus(t, w, 401)
-	req = httptest.NewRequest("POST", "/api/jobs", nil)
+	req = httptest.NewRequest("POST", httpapi.StorageWorkspacePath, nil)
 	authenticate(req, Node{ID: "wrong", Token: node.Token}, f.user)
 	w = httptest.NewRecorder()
 	node.ServeHTTP(w, req)
 	requireStatus(t, w, 409)
-	req = httptest.NewRequest("POST", "/api/jobs", nil)
+	req = httptest.NewRequest("POST", httpapi.StorageWorkspacePath, nil)
 	viewer := f.user
 	viewer.Role = "viewer"
 	authenticate(req, Node{ID: node.ID, Token: node.Token}, viewer)
@@ -222,7 +219,7 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	// Existing local guards still protect the proxy from CSRF and readonly writes.
 	oldCSRF := f.csrf
 	f.csrf = "wrong"
-	requireStatus(t, f.request(t, "POST", "/api/cluster/nodes/"+node.ID+"/api/jobs", map[string]any{}), 403)
+	requireStatus(t, f.request(t, "POST", "/api/cluster/nodes/"+node.ID+httpapi.StorageWorkspacePath, map[string]string{"action": "open"}), 403)
 	f.csrf = oldCSRF
 	_, err := f.db.SQL.Exec("UPDATE users SET role='viewer' WHERE id=?", f.user.ID)
 	if err != nil {
@@ -230,7 +227,7 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	}
 	requireStatus(t, f.request(t, "DELETE", "/api/cluster/nodes/"+node.ID, nil), 403)
 	requireStatus(t, f.request(t, "GET", "/api/members", nil), 403)
-	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+node.ID+"/api/settings", map[string]any{}), 403)
+	requireStatus(t, f.request(t, "PUT", "/api/cluster/nodes/"+node.ID+httpapi.OwnersPath, map[string]string{"container_id": strings.Repeat("a", 64), "owner": "alice"}), 403)
 }
 
 func TestProxyCancelsPendingRequestOnLogout(t *testing.T) {

@@ -73,7 +73,7 @@ func TestRegistryNodeLifecycleCredentialsAndRestart(t *testing.T) {
 	path := "/api/cluster/nodes/" + saved.ID
 	awaitRegistryState(t, f.control, saved.ID, "connected")
 	requireStatus(t, f.request(t, "POST", "/api/cluster/nodes", body), 409)
-	for _, suffix := range []string{"/api/state", "/api/jobs", "/api/containers"} {
+	for _, suffix := range []string{"/api/state", "/api/process/forest", "/api/containers"} {
 		requireStatus(t, f.request(t, "GET", path+suffix, nil), 404)
 	}
 	var overview struct {

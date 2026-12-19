@@ -236,17 +236,17 @@ func (a *tallyIndex) overview(s *workspaceSession, disks []Filesystem, owners ma
 	return result
 }
 
-func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, member string) (*usageOverview, error) {
+func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, member string) (*usageOverview, map[string]string, error) {
 	stale := httpapi.NewError(409, "节点挂载已更新，请重新连接")
 	if s == nil {
-		return nil, stale
+		return nil, nil, stale
 	}
 	pool := &h.workspaceNode.indexes
 	pool.mu.Lock()
 	link := pool.link
 	if link == nil || link.session != s.Session {
 		pool.mu.Unlock()
-		return nil, stale
+		return nil, nil, stale
 	}
 	pool.tracking = true
 	a := link.tally
@@ -256,24 +256,24 @@ func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, mem
 	if wait {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		case <-link.done:
-			return nil, stale
+			return nil, nil, stale
 		case <-changed:
 		case <-time.After(18 * time.Second):
 		}
 	}
-	owners, err := platform.ContainerOwners(h.DB.SQL)
+	owners, err := platform.ContainerOwners(h.db.SQL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	disks := Filesystems()
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	if link != pool.link {
-		return nil, stale
+		return nil, nil, stale
 	}
-	return a.overview(s, disks, owners, member), nil
+	return a.overview(s, disks, owners, member), owners, nil
 }
 
 func (h *Handler) usageQuery(ctx context.Context, q workspaceRequest, member string) (int, any, error) {
@@ -284,6 +284,6 @@ func (h *Handler) usageQuery(ctx context.Context, q workspaceRequest, member str
 	if s == nil || s.Session != q.Session {
 		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
 	}
-	v, err := h.diskUsage(ctx, s, q.After, member)
+	v, _, err := h.diskUsage(ctx, s, q.After, member)
 	return 200, v, err
 }

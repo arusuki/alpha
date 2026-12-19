@@ -56,7 +56,7 @@ func TestMemberStatusPageAndIsolation(t *testing.T) {
 	}
 	response := selfCall(f, "GET", path, token, nil)
 	requireStatus(t, response, 200)
-	for _, secret := range []string{token, w.Token, "bob-private", "bob-container", "private-scan-detail", bob} {
+	for _, secret := range []string{token, w.Token, "bob-private", "bob-container", bobToken, bob} {
 		if strings.Contains(response.Body.String(), secret) {
 			t.Fatalf("status leaked %q", secret)
 		}

@@ -31,7 +31,6 @@ type mountIndex struct {
 	alias      string
 	commands   chan<- indexRequest
 	pending    map[string]bool
-	available  uint64
 	building   []diskBatch
 	restore    []string
 }
@@ -84,7 +83,6 @@ func (idx *mountIndex) publish(batch diskBatch) bool {
 	idx.ready = true
 	idx.restore = nil
 	idx.missed = batch.Missed
-	idx.available = batch.Available
 	idx.tree.revision++
 	if batch.Response != "" {
 		path := batch.Response[1:]
@@ -187,7 +185,6 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	result["revision"] = version
 	result["unwatched"] = idx.missed
 	result["can_expand"] = n.hasFrontier()
-	result["available"] = idx.available
 	result["measuring"] = idx.pending[q.Path]
 	return result, version, ""
 }

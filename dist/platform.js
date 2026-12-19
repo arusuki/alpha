@@ -84,7 +84,7 @@ async function syncState(){
   const state=await window.DashboardUI.read();
   if(generation!==platform.generation || request!==stateRequest || document.hidden)return;
   window.ClusterUI?.connected();
-  window.DashboardUI?.render(state.filesystems||[]);
+  window.DashboardUI.render(state.filesystems);
 }
 async function act(fn,button) {
   if(button)button.disabled=true;

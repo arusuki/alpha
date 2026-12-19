@@ -353,11 +353,7 @@ func (w *diskWatcher) expandNew(ctx context.Context, d *watchedDirectory, fd int
 }
 
 func (w *diskWatcher) commit(response string) error {
-	var fs unix.Statfs_t
-	if err := unix.Statfs(w.root, &fs); err != nil {
-		return err
-	}
-	if err := w.emit(diskBatch{Commit: true, Missed: w.missed, Response: response, Available: fs.Bavail * uint64(fs.Bsize)}); err != nil {
+	if err := w.emit(diskBatch{Commit: true, Missed: w.missed, Response: response}); err != nil {
 		return err
 	}
 	return w.buffer.Flush()

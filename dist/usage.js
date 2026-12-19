@@ -81,14 +81,9 @@ const Usage = (() => {
     new ResizeObserver(()=>highlight(null)).observe(root);
   }
   function files(rows,usage) {
-    const known=new Map(usage?.entries.map(e=>[e.name,e]));
-    const bytes=r=>{
-      const item=known.get(r.name);
-      return item && item.kind===r.kind && !item.errors?item.allocated:r.allocated;
-    };
-    const sorted=rows.slice().sort((a,b)=>(bytes(b)??-1)-(bytes(a)??-1)||a.name.localeCompare(b.name));
+    const sorted=rows.slice().sort((a,b)=>(b.allocated??-1)-(a.allocated??-1)||a.name.localeCompare(b.name));
     return sorted.map(r=>{
-      const dir=r.kind==='directory',size=bytes(r);
+      const dir=r.kind==='directory',size=r.allocated;
       const icon=dir?'M2 5h7l2 2h11v13H2Z':'M6 2h8l5 5v15H6Z M14 2v6h5';
       const label=`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${icon}"/></svg><span>${esc(r.name)}${dir?'/':''}</span>`;
       const name=dir?`<button data-dir="${esc(r.name)}">${label}</button>`:`<span>${label}</span>`;
@@ -97,5 +92,5 @@ const Usage = (() => {
       return `<li><div>${name}</div><span>${size==null?'—':(r.gaps?'≈ ':r.pending||r.errors?'≥ ':'')+fmt(size)}</span><span>${share}</span><time>${date}</time></li>`;
     }).join('')||'<li class="usage-empty">此目录没有文件</li>';
   }
-  return {chart,files,segments,time,interactions};
+  return {chart,files,time,interactions};
 })();

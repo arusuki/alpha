@@ -250,7 +250,7 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 		return err
 	}
 	defer proxy.Close()
-	storageHandler := storage.NewHandler(storage.NewStore(db))
+	storageHandler := storage.NewHandler(db)
 	defer storageHandler.Close()
 	storageHandler.Start(ctx)
 	var watcher *process.Watcher

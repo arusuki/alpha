@@ -75,7 +75,7 @@ func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
 	}
 	defer db.SQL.Close()
 	id := strings.Repeat("a", 64)
-	m := Modules{Storage: storage.NewHandler(storage.NewStore(db)), Containers: unavailableServiceMounts{}}
+	m := Modules{Storage: storage.NewHandler(db), Containers: unavailableServiceMounts{}}
 	r := httptest.NewRequest("PUT", "/api/owners", strings.NewReader(`{"container_id":"`+id+`","owner":"alice"}`))
 	r.Header.Set("Content-Type", "application/json")
 	status, value, err := m.Dispatch(httptest.NewRecorder(), r, platform.User{Username: "admin", Role: "admin"})

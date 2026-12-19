@@ -25,7 +25,6 @@ func TestMain(m *testing.M) {
 
 type testPlatform struct {
 	*testutil.Client
-	db  *Store
 	api *Handler
 }
 
@@ -38,8 +37,8 @@ func newTestPlatform(t *testing.T) *testPlatform {
 	if _, err := db.SQL.Exec("INSERT INTO service_identity VALUES(1,'worker','node-1')"); err != nil {
 		t.Fatal(err)
 	}
-	handler := NewHandler(NewStore(db))
+	handler := NewHandler(db)
 	t.Cleanup(handler.Close)
 	var server http.Handler = platform.NewServer(db, handler, web.Assets, nil, false)
-	return &testPlatform{&testutil.Client{T: t, Handler: server}, handler.DB, handler}
+	return &testPlatform{&testutil.Client{T: t, Handler: server}, handler}
 }

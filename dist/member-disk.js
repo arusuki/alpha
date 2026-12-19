@@ -152,6 +152,7 @@ const OnlineDisk = (() => {
       view.browser.hidden=view.overview.hidden=action('home').hidden=true;
       if(admin)document.getElementById('nodeDisks').hidden=false;
       view.target.replaceChildren();
+      view.target.disabled=true;
       view.distribution.rendered=view.breakdown.rendered=null;
       for(const key of ['distribution','breakdown','heading','limits','partitions'])view[key].replaceChildren();
       view.target.removeAttribute("title");
@@ -162,7 +163,7 @@ const OnlineDisk = (() => {
       view.notice.classList.add('live-error');
       view.coverage.textContent='';
     }
-    async function open(){
+    async function open(command={action:'open'}){
       const previous=target?.id,previousSource=target&&current().destination,previousPath=path;
       reset(!!session);
       if(!active())return;
@@ -170,23 +171,22 @@ const OnlineDisk = (() => {
       view.notice.classList.remove('live-error');
       view.notice.textContent='正在连接只读目录…';
       try{
-        const data=await request({action:'open'},controller.signal);
+        const data=await request(command,controller.signal);
         if(controller.signal.aborted || !active())return;
-        if(!data.usage&&data.filesystems)view.volumes.innerHTML=DiskCapacity.cards(data.filesystems);
-        if(admin)document.getElementById('nodeDisks').hidden=!!data.usage;
-        session=data;
-        const choices=data.targets.filter(t=>t.sources.length);
-        view.target.replaceChildren(...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
-        if(data.usage)view.target.prepend(new Option('选择用户或实例…',''));
-        view.target.disabled=!choices.length;
-        const keep=choices.find(t=>t.id===previous);
-        if(data.usage&&!keep)return home();
-        if(!choices.length){
-          view.notice.textContent=data.changed?'节点挂载发生变化，请更新挂载。':'没有可浏览的运行中容器。';
-          admin?.render(view.actions,session,null);
+        if(!data.usage){
+          if(admin||data.targets.length||!Array.isArray(data.filesystems))throw Error('节点返回的磁盘信息无效，请检查节点版本。');
+          view.volumes.innerHTML=DiskCapacity.cards(data.filesystems);
+          view.notice.textContent='没有可浏览的运行中容器。';
           return;
         }
-        select(keep||choices[0],keep?previousSource:null,keep?previousPath:[]);
+        if(admin)document.getElementById('nodeDisks').hidden=true;
+        session=data;
+        const choices=data.targets.filter(t=>t.sources.length);
+        view.target.replaceChildren(new Option('选择用户或实例…',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
+        view.target.disabled=!choices.length;
+        const keep=choices.find(t=>t.id===previous);
+        if(keep)select(keep,previousSource,previousPath);
+        else home();
       }catch(error){if(!controller.signal.aborted)fail(error);}
     }
     function home(){
@@ -196,6 +196,7 @@ const OnlineDisk = (() => {
       view.chart.replaceChildren();
       view.overview.hidden=false;
       view.target.value='';
+      view.target.removeAttribute('title');
       view.fullName.textContent='';
       view.notice.textContent=session.changed?'容器已变化，请更新节点挂载。':'';
       admin?.render(view.actions,session,null);
@@ -225,7 +226,7 @@ const OnlineDisk = (() => {
       view.breakdown.replaceChildren();
       view.breakdown.rendered=null;
       view.distribution.rendered=null;
-      action('home').hidden=!session.usage;
+      action('home').hidden=false;
       target=t;
       view.target.value=t.id;
       const label=view.target.selectedOptions[0].text;
@@ -285,7 +286,7 @@ const OnlineDisk = (() => {
       view.coverage.textContent=[usage?.pending?usage.pending+' 个分支待统计':'',
         usage?.gaps?usage.gaps+' 处未覆盖，数值可能滞后':'',usage?.errors?'部分路径不可读':''].filter(Boolean).join(' · ');
       view.progress.textContent=data.measurement_error||(data.unwatched?'监听不完整，部分目录可能过期':
-        data.measuring?'正在建立索引…':'变化时自动更新 · '+Usage.time(usage?.observed_at));
+        data.measuring?'正在建立索引…':'变化时自动更新 · '+Usage.time(data.observed_at));
     }
     async function read(expand=false,page=offset,after=null){
       if(!active()||!target)return;
@@ -331,7 +332,7 @@ const OnlineDisk = (() => {
       if(!target)return open();
       return read();
     }
-    return {open,reset,leave:reset,close:reset,pause:stop,resume};
+    return {open,reset,leave:reset,pause:stop,resume};
   }
   return {create};
 })();

@@ -27,8 +27,6 @@ def mock_api(page, setup=False, authenticated=False):
                          csrf='test', setup_required=setup)
         elif path == 'cluster/overview':
             value = dict(nodes=[], members=[], online=0, container_count=0, checked_at=1, partial=False)
-        elif path == 'state':
-            value = dict(recent=[], latest=None, active=None, interval_minutes=0)
         elif path in ('login', 'setup'):
             value, status = dict(error='账号或密码不正确'), 401
         route.fulfill(status=status, content_type='application/json', body=json.dumps(value))

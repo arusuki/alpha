@@ -61,7 +61,7 @@ func (s *Handler) memberDisk(r *http.Request, user platform.User) (int, any, err
 	if err != nil {
 		return 0, nil, err
 	}
-	id, err := s.DB.OwnedContainer(r.Context(), owner)
+	id, err := s.db.OwnedContainer(r.Context(), owner)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -83,7 +83,7 @@ func (s *Handler) memberDisk(r *http.Request, user platform.User) (int, any, err
 			return 0, nil, err
 		}
 	}
-	current, err := s.DB.OwnedContainer(r.Context(), owner)
+	current, err := s.db.OwnedContainer(r.Context(), owner)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -100,14 +100,13 @@ func (s *Handler) memberView(r *http.Request, user platform.User, q workspaceReq
 	if q.Container == "" {
 		return s.memberTargets(r, user, id)
 	}
-	status, v, err := s.workspaceNode.readDirectory(r.Context(), q)
+	status, result, err := s.workspaceNode.readDirectory(r.Context(), q)
 	if err != nil {
 		if e, ok := err.(*httpapi.Error); ok && e.Status == 400 {
 			return 0, nil, e
 		}
 		return 0, nil, httpapi.NewError(409, "目录不可用或节点挂载已更新，请重新连接")
 	}
-	result := v.(object)
 	if result["measurement_error"] != nil {
 		result["measurement_error"] = "统计未完成，请重试或进入子目录"
 	}
@@ -127,11 +126,10 @@ func (node *nodeWorkspace) memberTarget(ctx context.Context, session, id string)
 }
 
 func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) (int, any, error) {
-	_, data, err := s.manageWorkspace(r.Context(), user.Username, workspaceRequest{Action: "open"})
+	_, session, err := s.manageWorkspace(r.Context(), user.Username, workspaceRequest{Action: "open"})
 	if err != nil {
 		return 0, nil, httpapi.NewError(503, "在线目录暂不可用，请联系管理员检查节点挂载")
 	}
-	session := data.(*workspaceSession)
 	target, err := s.workspaceNode.memberTarget(r.Context(), session.Session, id)
 	if err != nil {
 		return 0, nil, err
@@ -140,12 +138,12 @@ func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) 
 	for i, source := range target.Sources {
 		sources[i] = object{"destination": source.Destination}
 	}
-	usage, err := s.diskUsage(r.Context(), session, "", id)
+	usage, _, err := s.diskUsage(r.Context(), session, "", id)
 	if err != nil {
 		return 0, nil, err
 	}
 	return 200, object{
 		"targets": []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": sources}},
-		"session": session.Session, "filesystems": Filesystems(), "usage": usage,
+		"session": session.Session, "usage": usage,
 	}, nil
 }

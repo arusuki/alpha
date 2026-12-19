@@ -46,7 +46,6 @@ class Handler(NodeHandler):
         if self.control_request():return
         path=urlsplit(self.path).path
         if path=='/api/session':return self.respond(dict(user=dict(id='admin',username='admin',role='admin'),csrf='test',setup_required=False))
-        if path=='/api/state':return self.respond(dict(recent=[],latest=None,active=None,interval_minutes=30))
         if path=='/api/gpu/overview':
             request_path=self.requestline.split()[1]
             calls.append(request_path)

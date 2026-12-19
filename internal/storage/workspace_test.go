@@ -150,7 +150,7 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	if _, ok := reused["expires"]; ok {
 		t.Fatal("the workspace must not expire")
 	}
-	p.Expect(200, "GET", workspaceRoute, nil, nil)
+	p.Expect(405, "GET", workspaceRoute, nil, nil)
 	q := object{"action": "list", "session": id, "source": 1, "path": "docs"}
 	p.Expect(400, "POST", workspaceRoute, q, nil)
 	for _, cid := range d.ids {
@@ -171,7 +171,6 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	p.Expect(200, "POST", workspaceRoute, open, nil)
 	p.Expect(201, "POST", "/api/users", object{"username": "reader", "password": "Reader-password-123", "role": "viewer"}, nil)
 	p.Login(false, "reader", "Reader-password-123")
-	p.Expect(403, "GET", workspaceRoute, nil, nil)
 	p.Expect(403, "POST", workspaceRoute, open, nil)
 	p.api.Close()
 	if d.starts != 1 || d.stops != 1 {
@@ -183,11 +182,10 @@ func TestIdleWorkerStartsWithoutIndexing(t *testing.T) {
 	p, d := workspacePlatform(t)
 	ids := d.ids
 	d.ids = nil
-	_, value, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"})
+	_, session, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := value.(*workspaceSession)
 	if session.Targets == nil || len(session.Targets) != 0 || d.starts != 1 {
 		t.Fatal(session)
 	}
@@ -233,8 +231,8 @@ func TestWorkspaceReconcileMembership(t *testing.T) {
 	q := object{"action": "list", "session": first["session"], "container": a, "path": "docs"}
 	d.started[a] = "restarted"
 	p.Expect(409, "POST", workspaceRoute, q, nil)
-	status := p.Expect(200, "GET", workspaceRoute, nil, nil)
-	if !strings.Contains(httpapi.JSONText(status), `"changed":true`) || d.stops != 0 {
+	status := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)
+	if status["changed"] != true || status["session"] != first["session"] || d.stops != 0 {
 		t.Fatal(status)
 	}
 	// The other mounted target remains usable while an admin decides when to rebuild.

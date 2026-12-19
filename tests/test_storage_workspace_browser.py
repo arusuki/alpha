@@ -161,7 +161,7 @@ os.execv(cmd, [cmd]+args)
         warm=time.monotonic()
         models=view('models')
         print('Cached child ms',round((time.monotonic()-warm)*1000),flush=True)
-        assert models['measurement']['observed_at']==after_delete['measurement']['observed_at']
+        assert models['observed_at']==after_delete['observed_at']
         assert not models['measuring']
         page.locator('.usage-key[data-dir=models]').click()
         expect(page.locator('.usage-ring')).to_contain_text('MiB')

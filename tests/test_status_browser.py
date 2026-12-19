@@ -24,7 +24,7 @@ for index, (name, online, state) in enumerate([
 ]):
     nodes.append(dict(allowed=True, node_id=str(index + 1) * 32, node_name=name, online=online, state=state,
                       internal_ip='10.0.0.' + str(11 + index), host='compute-one', container_count=5,
-                      observed_at='', scanning=False, containers=[], container_id='', name='',
+                      observed_at='', containers=[], container_id='', name='',
                       port=0, error='默认镜像不可用' if state == 'failed' else ''))
 nodes[0].update(container_id='c' * 64, name='alpha-existing', port=2222)
 nodes[4]['containers'] = [dict(id='d' * 64, name='manual-alice', state='running', managed=True)]
@@ -54,13 +54,19 @@ disk_fail = False
 
 
 def disk_view(query):
+    volume = dict(mount='/data', fs='ext4', total=8192, used=4096, available=4096)
+    if query['node_id'] == [nodes[3]['node_id']]:
+        return dict(targets=[], filesystems=[volume])
+    usage = dict(revision='1', disks=[dict(volume, groups=[], difference=4096)])
+    if 'usage' in query:
+        assert query['usage'] == ['1'] and query['after'] == ['1'] and query['session'] == ['session']
+        return usage
     if 'container' not in query:
-        return dict(session='session',
-                    filesystems=[dict(mount='/data', fs='ext4', total=8192, used=4096, available=4096)],
-                    targets=[dict(id='mine',owner='alice',sources=[dict(destination='/')])])
+        return dict(session='session', usage=usage,
+                    targets=[dict(id='mine', owner='alice', sources=[dict(destination='/')])])
     rows=[dict(name='model.bin',kind='file',allocated=2048)] if 'path' in query else [
         dict(name='workspace',kind='directory',allocated=2048),dict(name='<img src=x onerror=alert(1)>',kind='file',allocated=1024)]
-    return dict(entries=rows,observed_at=1800000000,available=4096,measurement=dict(entries=rows,allocated=4096,observed_at=4102444700))
+    return dict(entries=rows,observed_at=1800000000,measurement=dict(entries=rows,allocated=4096))
 
 
 gpu_devices = [dict(uuid='GPU-1', index=0, name='NVIDIA Test GPU', utilization=42, memory_used_mib=1024,
@@ -236,8 +242,10 @@ try:
         page.locator('#toggleDisk').click()
         expect(page.locator('#diskPanel')).to_be_visible()
         expect(page.locator('#gpuPanel')).to_be_visible()
-        expect(page.locator('#diskPanel .volume')).to_contain_text('50% 已用')
+        expect(page.locator('#diskPanel [data-slot=partitions]')).to_contain_text('50% 已用')
         expect(page.locator('#diskPanel select[data-slot=target]')).to_contain_text('alice')
+        expect(page.locator('#diskPanel [data-slot=browser]')).to_be_hidden()
+        page.locator('#diskPanel [data-slot=target]').select_option('mine')
         expect(page.locator('#diskPanel .usage-ring')).to_be_visible()
         expect(page.locator('#diskPanel .live-list')).to_contain_text('<img src=x onerror=alert(1)>')
         page.locator('#diskPanel .usage-key[data-dir=workspace]').click()
@@ -258,7 +266,12 @@ try:
         expect(page.locator('#diskPanel .live-list')).to_be_empty()
         disk_fail = False
         page.locator('#diskPanel [data-action=connect]').click()
+        page.locator('#diskPanel [data-slot=target]').select_option('mine')
         expect(page.locator('#diskPanel .live-list')).to_contain_text('workspace')
+        page.locator('#diskNode').select_option(nodes[3]['node_id'])
+        expect(page.locator('#diskPanel .volume')).to_contain_text('50% 已用')
+        expect(page.locator('#diskPanel [data-slot=target]')).to_be_disabled()
+        expect(page.locator('#diskPanel .live-list')).to_be_empty()
         page.locator('#diskNode').select_option(nodes[1]['node_id'])
         expect(page.locator('#diskPanel .live-info')).to_contain_text('磁盘服务不可用')
         expect(page.locator('#gpuNode')).to_have_value(nodes[0]['node_id'])

@@ -24,7 +24,6 @@ type diskBatch struct {
 	Entries          []diskStat
 	Commit, Complete bool
 	Response         string
-	Available        uint64
 	Missed           int
 }
 
@@ -269,7 +268,7 @@ func (n *diskEntry) page(offset int) object {
 		return out
 	}
 	end := min(offset+100, len(ordered))
-	chart := object{"entries": rows(ordered[:min(6, len(ordered))]), "allocated": n.total, "errors": n.errors, "pending": n.pending, "gaps": n.gaps, "observed_at": n.observed}
+	chart := object{"entries": rows(ordered[:min(6, len(ordered))]), "allocated": n.total, "errors": n.errors, "pending": n.pending, "gaps": n.gaps}
 	return object{"entries": rows(ordered[min(offset, end):end]), "more": end < len(ordered), "measurement": chart, "observed_at": n.observed}
 }
 
