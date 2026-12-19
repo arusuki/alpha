@@ -15,15 +15,16 @@ import (
 )
 
 type indexLink struct {
-	session  string
-	tally    *tallyIndex
-	conn     net.Conn
-	commands chan indexRequest
-	aliases  map[mountKey]string
-	done     chan struct{}
+	session string
+	tally   *tallyIndex
+	conn    net.Conn
+
+	aliases map[mountKey]string
+	done    chan struct{}
 }
 
 type workerIndexes struct {
+	interval time.Duration
 	mu       sync.Mutex
 	sources  map[mountKey]*mountIndex
 	tracking bool
@@ -73,7 +74,9 @@ func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 
-	link.commands = make(chan indexRequest, 16)
+	if pool.interval > 0 {
+		link.tally.cycle.interval = pool.interval
+	}
 	if pool.sources == nil {
 		pool.sources = map[mountKey]*mountIndex{}
 	}
@@ -126,7 +129,7 @@ func (pool *workerIndexes) disconnect() net.Conn {
 
 func (link *indexLink) browse(key mountKey, restore []string) *mountIndex {
 	idx := newMountIndex()
-	idx.alias, idx.commands = link.aliases[key], link.commands
+	idx.alias, idx.tally = link.aliases[key], link.tally
 	idx.restore = restore
 	idx.resume = map[string][]string{}
 	for _, path := range restore {
@@ -134,7 +137,7 @@ func (link *indexLink) browse(key mountKey, restore []string) *mountIndex {
 		parent = strings.TrimSuffix(parent, "/")
 		idx.resume[parent] = append(idx.resume[parent], path)
 	}
-	link.tally.lanes = append(link.tally.lanes, &idx.lane)
+	link.tally.views = append(link.tally.views, idx)
 	idx.schedule("", true)
 	link.tally.kick()
 	return idx
@@ -148,10 +151,6 @@ func (pool *workerIndexes) send(link *indexLink) {
 		select {
 		case <-link.done:
 			return
-		case req := <-link.commands:
-			pool.mu.Lock()
-			req.view.enqueue(req.path)
-			pool.mu.Unlock()
 		case <-link.tally.wake:
 		case <-next:
 			next = nil

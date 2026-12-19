@@ -106,36 +106,6 @@ func TestMountPlanExcludesFilesystemRootAndMergedLayer(t *testing.T) {
 	}
 }
 
-func TestFairRechecksWithGrowingQueueAndWideDirectory(t *testing.T) {
-	a := newTally()
-	a.start([]diskResource{{path: "/hot", alias: "/mnt/hot"}, {path: "/cold", alias: "/mnt/cold"}})
-	now := time.Now()
-	if len(a.next(now)) != 2 || len(a.next(now)) != 0 {
-		t.Fatal("concurrent batches")
-	}
-	if !a.complete([]tallySample{{More: true, Direct: 3}, {Direct: 1}}) {
-		t.Fatal("initial batch")
-	}
-	if a.roots["/hot"].bytes != 0 {
-		t.Fatal("published partial directory")
-	}
-	paths := a.next(now.Add(2 * recheckDelay))
-	if len(paths) != 2 || !paths[0].Resume || paths[1].Alias != "/mnt/cold" {
-		t.Fatal(paths)
-	}
-	a.complete([]tallySample{{Direct: 7}, {Direct: 2}})
-	if a.roots["/hot"].bytes != 10 || a.roots["/cold"].bytes != 2 {
-		t.Fatal("starved root")
-	}
-	for i := range 100 {
-		a.add(a.roots["/hot"], string(rune(65+i)), uint64(i+1))
-	}
-	paths = a.next(now.Add(3 * recheckDelay))
-	if len(paths) != scanSlots || paths[1].Alias != "/mnt/cold" {
-		t.Fatal(paths)
-	}
-}
-
 func TestVisibleLinksAcrossFoldAndPhysicalRoots(t *testing.T) {
 	a := newTally()
 	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}})

@@ -97,7 +97,7 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, "/api/gpu/overview", "GPU", "hours", "step", "end")
 	}
 	if parts[2] == "/disk" {
-		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, httpapi.MemberDiskPath, "磁盘", "container", "path", "offset", "source", "session", "after", "expand", "usage")
+		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, httpapi.MemberDiskPath, "磁盘", "container", "path", "offset", "source", "session", "after", "expand", "refresh", "usage")
 	}
 	if parts[2] == "/logout" {
 		return 200, map[string]bool{"ok": true}, store.Logout(token)

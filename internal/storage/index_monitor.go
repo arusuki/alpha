@@ -13,7 +13,7 @@ import (
 // Keep at most one open directory per slot. A wide directory resumes on
 // its original descriptor, including on filesystems with opaque cookies.
 type indexMonitor struct {
-	dirs [scanSlots]*os.File
+	dirs [cursorCount]*os.File
 }
 
 func (m *indexMonitor) run(ctx context.Context, conn net.Conn) error {
@@ -40,7 +40,7 @@ func (m *indexMonitor) run(ctx context.Context, conn net.Conn) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if p.Slot < 0 || p.Slot >= scanSlots || (m.dirs[p.Slot] != nil) != p.Resume {
+			if p.Slot < 0 || p.Slot >= cursorCount || (m.dirs[p.Slot] != nil) != p.Resume {
 				return fmt.Errorf("无效的统计游标")
 			}
 			samples[i] = m.sample(p)

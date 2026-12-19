@@ -12,6 +12,7 @@ const OnlineDisk = (() => {
       <p class="live-info" role="status" data-slot="notice"></p>
       <section data-slot="overview" hidden>
         <nav class="usage-volumes" data-slot="partitions" aria-label="分区"></nav>
+        <div data-slot="poll" hidden></div>
         <header class="usage-heading"><button data-action="all" hidden>← 全部归属</button><h3 data-slot="heading"></h3></header>
         <div class="usage-figure" data-slot="distribution"></div>
         <p class="usage-note" data-slot="limits"></p>
@@ -64,7 +65,7 @@ const OnlineDisk = (() => {
       const pending=disk.pending?`还有 ${disk.pending.toLocaleString()} 个目录待统计`:'';
       const gaps=disk.gaps?`${disk.gaps.toLocaleString()} 处无法完整核验，请检查挂载和权限`:'';
       const excess=disk.difference<0?'已归属超出当前已用 '+fmt(-disk.difference):'';
-      note.textContent=[pending,gaps,excess,'按实际分配块去重','后台定期复查，统计可能滞后',Usage.time(data.updated)].filter(Boolean).join(' · ');
+      note.textContent=[pending,gaps,excess,'按实际分配块去重','后台定期复查，统计可能滞后',data.updated?'归属变更于 '+Usage.time(data.updated):''].filter(Boolean).join(' · ');
       if(passive&&chart.querySelector('.linked'))return;
       chart.parentElement.classList.toggle("updating",passive);
       back.hidden=!group;
@@ -121,7 +122,7 @@ const OnlineDisk = (() => {
   }
 
   function create(root,{active,request,admin}){
-    let figureHTML,task,timer,session,target,source=0,path=[],offset=0,rows=[],usage,revision;
+    let figureHTML,task,timer,session,tuning,target,source=0,path=[],offset=0,rows=[],usage,revision;
     root.classList.add('online-browser');
     root.innerHTML=markup;
     const view=Object.fromEntries([...root.querySelectorAll('[data-slot]')].map(el=>[el.dataset.slot,el]));
@@ -139,6 +140,8 @@ const OnlineDisk = (() => {
     };
     function reset(){
       stop();
+      tuning?.close();
+      tuning=null;
       session=target=usage=null;
       rows=[];path=[];
       figureHTML=null;
@@ -169,6 +172,7 @@ const OnlineDisk = (() => {
         if(!data.usage&&data.filesystems)view.volumes.innerHTML=DiskCapacity.cards(data.filesystems);
         if(admin)document.getElementById('nodeDisks').hidden=!!data.usage;
         session=data;
+        if(admin&&data.usage?.poll)tuning=admin.pollControl(view.poll,session);
         const choices=data.targets.filter(t=>t.sources.length);
         view.target.replaceChildren(...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
         if(data.usage)view.target.prepend(new Option('选择用户或实例…',''));
@@ -203,6 +207,7 @@ const OnlineDisk = (() => {
         const data=await request({action:'usage',session:session.session,after:session.usage.revision},controller.signal);
         if(controller.signal.aborted||!active())return;
         session.usage=data;
+        tuning?.update(data.poll);
         summary.update(data,true);
         timer=setTimeout(watchDisk,1100);
       }catch(error){
@@ -280,13 +285,18 @@ const OnlineDisk = (() => {
       view.progress.textContent=data.measurement_error||(data.measuring?'正在建立索引…':
         '后台定期复查，统计可能滞后 · '+Usage.time(usage?.observed_at));
     }
-    async function read(expand=false,page=offset,after=null){
+    async function read(expand=false,page=offset,after=null,refresh=false){
       if(!active()||!target)return;
       stop();
       const controller=task=new AbortController();
       const location={action:'list',session:session.session,container:target.id,source,path:path.join('/')};
       try{
         const params=after?{after}:{offset:page,expand};
+        action('reload').disabled=refresh;
+        if(refresh){
+          params.refresh=true;
+          view.progress.textContent='正在复查当前目录…';
+        }
         const data=await request({...location,...params},controller.signal);
         if(controller.signal.aborted||!active())return;
         if(after){
@@ -306,9 +316,11 @@ const OnlineDisk = (() => {
         }
         reset();
         fail(error);
+      }finally{
+        if(task===controller)action('reload').disabled=false;
       }
     }
-    const actions={home,connect:()=>open(),reload:()=>read(),expand:()=>read(true),prev:()=>read(false,offset-100),next:()=>read(false,offset+100)};
+    const actions={home,connect:()=>open(),reload:()=>read(false,offset,null,true),expand:()=>read(true),prev:()=>read(false,offset-100),next:()=>read(false,offset+100)};
     view.target.onchange=()=>select(session.targets.find(t=>t.id===view.target.value));
     root.addEventListener('click',e=>{
       const key=e.target.closest('button,[data-dir],[data-pick]')?.dataset;

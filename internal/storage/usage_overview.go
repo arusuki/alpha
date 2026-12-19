@@ -13,6 +13,7 @@ import (
 )
 
 type usageOverview struct {
+	Poll     *pollStatus  `json:"poll,omitempty"`
 	Revision string       `json:"revision"`
 	Disks    []*usageDisk `json:"disks"`
 	Updated  int64        `json:"updated"`
@@ -208,6 +209,9 @@ func (b *attribution) summarize(a *tallyIndex) {
 func (a *tallyIndex) overview(s *workspaceSession, disks []Filesystem, owners map[string]string, member string) *usageOverview {
 	b := attribution{owners: owners, member: member}
 	result := &usageOverview{Revision: fmt.Sprint(a.revision), Updated: a.updated, Disks: b.prepare(disks, s.resources)}
+	if member == "" {
+		result.Poll = a.pollStatus(time.Now())
+	}
 	b.summarize(a)
 	for _, d := range result.Disks {
 		if s.Changed {
@@ -267,7 +271,7 @@ func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, mem
 }
 
 func (h *Handler) usageQuery(ctx context.Context, q workspaceRequest, member string) (int, any, error) {
-	if !q.validRead() || q.Container != "" || q.Path != "" || q.Expand || q.Offset != 0 || q.Source != 0 {
+	if !q.validRead() || q.Container != "" || q.Path != "" || q.Expand || q.Refresh || q.Offset != 0 || q.Source != 0 {
 		return 0, nil, httpapi.NewError(400, "整盘查询参数无效")
 	}
 	s := h.workspaceNode.current.Load()

@@ -154,3 +154,23 @@
   .usage-volumes span{font-size:12px}
   .usage-volumes small{font-size:11px}
 }
+
+.poll-setting{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 16px;margin:0 0 20px;border:1px solid var(--line);background:#f8f6ef;border-radius:9px;font-size:13px}
+.poll-dial{position:relative;flex:none;width:60px;height:60px;border-radius:50%;background:conic-gradient(from 225deg,var(--accent) var(--sweep),#ddd8cd var(--sweep) 270deg,transparent 270deg)}
+.poll-dial i{position:absolute;inset:5px;border:3px solid #f8f6ef;border-radius:50%;background:#fffefa;box-shadow:inset 0 0 0 1px #d9d3c5;transform:rotate(calc(var(--sweep) - 135deg))}
+.poll-dial i:after{content:"";position:absolute;top:4px;left:calc(50% - 2px);width:4px;height:13px;border-radius:3px;background:var(--accent)}
+.poll-dial input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:grab;touch-action:none;margin:0}
+.poll-dial:focus-within{outline:2px solid var(--accent);outline-offset:4px}
+.poll-value>div{display:flex;align-items:center;gap:4px;margin-top:4px}
+.poll-value button{font-size:17px;padding:0;min-height:28px;width:28px;line-height:1}
+.poll-value output{min-width:72px;text-align:center;font-weight:650;color:var(--accent)}
+.poll-timing{flex:1 1 245px}
+.poll-timing small{display:block;font-size:12px;color:var(--quiet);margin-top:3px}
+.poll-setting [data-apply]:enabled{color:white;background:var(--accent);border-color:var(--accent)}
+.poll-setting [role=status]{color:var(--quiet)}
+.poll-setting [role=status]:empty{display:none}
+@container(max-width:545px){
+  .poll-setting{padding:12px;gap:12px}
+  .poll-timing{flex-basis:100%}
+  .poll-value{flex:auto}
+}

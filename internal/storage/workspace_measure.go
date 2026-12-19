@@ -25,12 +25,13 @@ type mountIndex struct {
 	tree       *diskTree
 	generation string
 	ready      bool
-	lane       scanLane
+	dirty      bool
 	pages      map[string]*scanJob
 	failure    string
 	changed    chan struct{}
 	alias      string
-	commands   chan<- indexRequest
+	queue      pageQueue
+	tally      *tallyIndex
 	pending    map[string]bool
 	available  uint64
 	restore    []string
@@ -57,23 +58,13 @@ func (idx *mountIndex) fail(message string) {
 	}
 	idx.ready = false
 	idx.tree = nil
+	idx.tally = nil
+	idx.queue = nil
+	clear(idx.pages)
 
 	clear(idx.pending)
 	idx.failure = message
 	idx.signal()
-}
-
-func (idx *mountIndex) request(path string) bool {
-	if idx.pending[path] {
-		return true
-	}
-	select {
-	case idx.commands <- indexRequest{view: idx, path: path}:
-		idx.pending[path] = true
-		return true
-	default:
-		return false
-	}
 }
 
 func (idx *mountIndex) version(path string) string {
@@ -91,6 +82,8 @@ func (idx *mountIndex) version(path string) string {
 }
 
 func (idx *mountIndex) wait(ctx context.Context, path, after string) bool {
+	job := idx.subscribe(path)
+	defer idx.unsubscribe(job)
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
 	for {
@@ -127,6 +120,22 @@ func (idx *mountIndex) firstPage(ctx context.Context) {
 	}
 }
 
+func (idx *mountIndex) page(ctx context.Context, q workspaceRequest) (object, string, string) {
+	idx.firstPage(ctx)
+	page, version, failure := idx.view(q)
+	if q.Refresh && page != nil && page["measuring"] == true {
+		// A large page can outlast this request. Its building revision lets the
+		// normal subscription pick up completion without a second refresh.
+		wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if idx.wait(wait, q.Path, version) {
+			q.Refresh = false
+			return idx.view(q)
+		}
+	}
+	return page, version, failure
+}
+
 func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
@@ -135,15 +144,16 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	}
 	n := idx.tree.find(q.Path)
 	if n == nil {
-		if q.Expand && idx.request(q.Path) {
+		if q.Expand {
+			idx.enqueue(q.Path)
 			return nil, idx.version(q.Path), ""
 		}
 		return nil, idx.version(q.Path), "此目录不在当前索引中"
 	}
-	if !n.expanded && !n.failed || q.Expand && n.hasFrontier() {
-		if !idx.request(q.Path) {
-			return nil, idx.version(q.Path), "正在处理其他目录，请稍后再试"
-		}
+	if q.Refresh {
+		idx.reload(q.Path)
+	} else if !n.expanded && !n.failed || q.Expand && n.hasFrontier() {
+		idx.enqueue(q.Path)
 	}
 	version := idx.version(q.Path)
 	if n.failed {
@@ -180,10 +190,10 @@ func (idx *mountIndex) rollup(root *usageDir) {
 	if !idx.ready {
 		return
 	}
-	if !idx.lane.dirty && !root.lane.dirty {
+	if !idx.dirty && !root.lane.dirty {
 		return
 	}
-	idx.lane.dirty = false
+	idx.dirty = false
 	root.lane.dirty = false
 	idx.tree.revision++
 	if idx.tree.rollup(idx.tree.root, root, idx.tree.linkOffsets(root)) {

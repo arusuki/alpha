@@ -3,14 +3,10 @@ package storage
 import (
 	"path/filepath"
 	"strings"
+	"time"
 
 	"project-alpha/internal/platform"
 )
-
-type indexRequest struct {
-	view *mountIndex
-	path string
-}
 
 const expandLimit = 64
 
@@ -23,15 +19,11 @@ func (idx *mountIndex) schedule(path string, expand bool) {
 	}
 	j := &scanJob{view: idx, path: path, expand: expand}
 	idx.pages[path] = j
-	idx.lane.fresh = append(idx.lane.fresh, j)
+	idx.queue.put(j, time.Time{})
+	idx.wake()
 }
 
 func (idx *mountIndex) enqueue(path string) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if !idx.ready {
-		return
-	}
 	n := idx.tree.find(path)
 	if n != nil && n.expanded {
 		idx.children(path, n)
@@ -39,10 +31,18 @@ func (idx *mountIndex) enqueue(path string) {
 		idx.signal()
 		return
 	}
+	idx.pending[path] = true
 	base := ""
 	for part := range strings.SplitSeq(path, "/") {
 		base = filepath.Join(base, part)
+		if n := idx.tree.find(base); n != nil && n.expanded {
+			continue
+		}
 		idx.schedule(base, base == path)
+		if j := idx.pages[base]; !j.running {
+			idx.queue.put(j, time.Time{})
+		}
+		idx.wake()
 	}
 }
 
@@ -68,6 +68,12 @@ func (idx *mountIndex) refresh(j *scanJob) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	path := j.path
+	j.running = false
+	if j.again {
+		j.again = false
+		idx.queue.put(j, time.Time{})
+		return
+	}
 	delete(idx.pending, path)
 	n := idx.tree.find(path)
 	if n == nil {
@@ -75,7 +81,8 @@ func (idx *mountIndex) refresh(j *scanJob) {
 		idx.signal()
 		return
 	}
-	idx.lane.repeat = append(idx.lane.repeat, j)
+	j.checked = time.Now()
+	idx.requeue(j)
 	idx.tree.at = platform.Now()
 	idx.tree.revision++
 	if j.sample.Failed {
@@ -91,7 +98,7 @@ func (idx *mountIndex) refresh(j *scanJob) {
 		return
 	}
 	idx.tree.replace(n, j.sample.Entries)
-	idx.lane.dirty = true
+	idx.dirty = idx.dirty || n.revision == idx.tree.revision
 	idx.available = j.sample.Available
 	if path == "" {
 		idx.ready = true

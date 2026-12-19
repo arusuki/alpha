@@ -31,6 +31,8 @@ func memberDirectory(query url.Values) (workspaceRequest, error) {
 			q.Offset, err = strconv.Atoi(v[0])
 		case "after":
 			q.After = v[0]
+		case "refresh":
+			q.Refresh, err = strconv.ParseBool(v[0])
 		case "expand":
 			q.Expand, err = strconv.ParseBool(v[0])
 		default:

@@ -36,10 +36,11 @@ func (n *usageDir) location() tallyPath {
 }
 
 func (n *usageDir) adjust(bytes int64, pending, gaps int) {
+	if bytes == 0 && pending == 0 && gaps == 0 {
+		return
+	}
+	n.lane.mark()
 	for ; n != nil; n = n.parent {
-		if bytes != 0 || pending != 0 || gaps != 0 {
-			n.lane.dirty = true
-		}
 		n.bytes += bytes
 		n.pending += pending
 		n.gaps += gaps
@@ -58,7 +59,11 @@ type tallyIndex struct {
 	byAlias  map[string]string
 	files    map[fileKey]*usageLink
 	lanes    []*scanLane
-	slots    [scanSlots]*scanJob
+	slots    [cursorCount]*scanJob
+	cursor   int
+	views    []*mountIndex
+	viewTurn int
+	cycle    pollCycle
 	flight   []int
 	turn     int
 	wake     chan struct{}
@@ -69,7 +74,7 @@ type tallyIndex struct {
 }
 
 func newTally() *tallyIndex {
-	return &tallyIndex{roots: map[string]*usageDir{}, byAlias: map[string]string{}, files: map[fileKey]*usageLink{}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
+	return &tallyIndex{roots: map[string]*usageDir{}, byAlias: map[string]string{}, files: map[fileKey]*usageLink{}, cycle: pollCycle{interval: defaultPoll}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
 func (a *tallyIndex) signal() {
@@ -95,7 +100,7 @@ func (a *tallyIndex) add(parent *usageDir, name string, ino uint64) *usageDir {
 		n.lane = parent.lane
 	}
 	n.adjust(0, 1, 0)
-	n.lane.fresh = append(n.lane.fresh, &scanJob{dir: n})
+	n.lane.queue = append(n.lane.queue, n)
 	return n
 }
 
@@ -116,6 +121,7 @@ func (a *tallyIndex) addBrowserRoot(path, alias string) {
 	}
 	a.addRoot(path, alias)
 	a.roots[path].lane.files = map[fileKey]*usageLink{}
+	a.roots[path].lane.browser = true
 }
 
 func (a *tallyIndex) start(resources []diskResource) {
@@ -131,9 +137,15 @@ func (a *tallyIndex) start(resources []diskResource) {
 		}
 	}
 	for _, r := range resources {
-		if r.id == "" {
+		if r.id == "" && r.alias != "" && a.roots[r.path] == nil {
 			a.addRoot(r.path, r.alias)
+			a.roots[r.path].lane.image = r.kind == "镜像层"
 		}
+	}
+	a.cycle.begin(time.Now())
+	if len(a.roots) == 0 {
+		a.finishPass(time.Now())
+		a.kick()
 	}
 	for path := range a.roots {
 		p := filepath.Dir(path)
@@ -148,7 +160,7 @@ func (a *tallyIndex) linkFiles(n *usageDir, links map[fileKey]int64) {
 		}
 		f := n.lane.files[id]
 		delete(f.names, n)
-		n.lane.dirty = true
+		n.lane.mark()
 		if f.first == n {
 			n.adjust(-f.bytes, 0, 0)
 			delete(n.lane.files, id)
@@ -167,12 +179,12 @@ func (a *tallyIndex) linkFiles(n *usageDir, links map[fileKey]int64) {
 			n.lane.files[id] = f
 		}
 		if !f.names[n] || f.bytes != bytes {
-			n.lane.dirty = true
+			n.lane.mark()
 		}
 		f.names[n] = true
 		if f.bytes != bytes {
 			for other := range f.names {
-				other.lane.dirty = true
+				other.lane.mark()
 			}
 		}
 		f.first.adjust(bytes-f.bytes, 0, 0)
@@ -226,7 +238,11 @@ func (a *tallyIndex) update(n *usageDir, s tallySample) {
 	loc := n.location()
 	base := filepath.Join(a.byAlias[loc.Alias], loc.Path)
 	for name, ino := range s.Dirs {
-		if n.children[name] != nil || a.roots[filepath.Join(base, name)] != nil {
+		if child := n.children[name]; child != nil {
+			n.lane.queue = append(n.lane.queue, child)
+			continue
+		}
+		if a.roots[filepath.Join(base, name)] != nil {
 			continue
 		}
 		if n.children == nil {

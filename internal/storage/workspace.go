@@ -44,6 +44,8 @@ type workspaceRequest struct {
 	Offset    int    `json:"offset"`
 	After     string `json:"after"`
 	Expand    bool   `json:"expand"`
+	Refresh   bool   `json:"refresh"`
+	Interval  int    `json:"interval_minutes"`
 }
 
 const sessionFormat = `{{.Id}} {{.State.Status}} {{index .Config.Labels "project-alpha.storage-workspace"}} {{index .Config.Labels "project-alpha.storage-workspace.mounts"}}`
@@ -80,6 +82,10 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 			return 0, nil, err
 		}
 		switch q.Action {
+		case "recheck":
+			return h.recheck(q)
+		case "poll":
+			return h.configurePoll(q)
 		case "usage":
 			return h.usageQuery(r.Context(), q, "")
 		case "list":
@@ -88,7 +94,7 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 			}
 			return h.workspaceNode.readDirectory(r.Context(), q)
 		case "open", "sync":
-			if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 || q.Expand || q.After != "" {
+			if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 || q.Expand || q.After != "" || q.Refresh || q.Interval != 0 {
 				return 0, nil, httpapi.NewError(400, "节点运维容器由整个节点共享，不能指定单个挂载")
 			}
 		default:
@@ -163,15 +169,22 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 		}
 		return 200, object{"workspace": existing}, nil
 	}
+	// The first workload can populate an empty workspace without disrupting any terminal.
+	if existing != nil && (!existing.Changed || q.Action != "sync" && len(existing.Targets) > 0) {
+		return 200, existing, nil
+	}
+	interval, err := readPollInterval(h.DB.Directory)
+	if err != nil {
+		return 0, nil, err
+	}
 	if existing != nil {
-		// The first workload can populate an empty workspace without disrupting any terminal.
-		if !existing.Changed || q.Action != "sync" && len(existing.Targets) > 0 {
-			return 200, existing, nil
-		}
 		if err := h.stopWorkspace(ctx, actor, existing); err != nil {
 			return 0, nil, err
 		}
 	}
+	node.indexes.mu.Lock()
+	node.indexes.interval = interval
+	node.indexes.mu.Unlock()
 	s, err := node.launch(ctx, owner, plan)
 	if err != nil {
 		return 0, nil, httpapi.NewError(409, "启动节点运维容器失败，请检查本机镜像 "+plan.image+" 和挂载权限："+err.Error())
@@ -211,7 +224,7 @@ func validWorkspacePath(path string) bool {
 }
 
 func (q workspaceRequest) validRead() bool {
-	return q.After == "" || (len(q.After) < 100 && q.Offset == 0 && !q.Expand)
+	return q.Interval == 0 && !(q.Refresh && q.Expand) && (q.After == "" || len(q.After) < 100 && q.Offset == 0 && !q.Expand && !q.Refresh)
 }
 
 type resolvedSource struct {
@@ -267,8 +280,10 @@ func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest
 		}
 		return 200, object{"changed": changed}, nil
 	}
-	idx.firstPage(ctx)
-	cached, revision, failure := idx.view(q)
+	cached, revision, failure := idx.page(ctx, q)
+	if !node.indexes.connected(session.Session) {
+		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
+	}
 	if cached != nil {
 		return 200, cached, nil
 	}

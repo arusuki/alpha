@@ -7,82 +7,119 @@ import (
 )
 
 const (
-	scanSlots    = 8
-	scanPause    = 30 * time.Millisecond
-	recheckDelay = 30 * time.Second
+	scanSlots = 8
+	scanPause = 30 * time.Millisecond
+	// Keep resumable cursors separate from the per-batch budget. Two are
+	// exclusive to user requests, so even a full background cannot block them.
+	cursorCount      = 2 * scanSlots
+	interactiveSlots = 2
 )
 
 type scanJob struct {
-	expand bool
-	dir    *usageDir
-	view   *mountIndex
-	path   string
-	due    time.Time
-	sample tallySample
+	expand         bool
+	dir            *usageDir
+	view           *mountIndex
+	path           string
+	checked        time.Time
+	due            time.Time
+	readers        int
+	running, again bool
+	sample         tallySample
 }
 
-// New directories and periodic rechecks share a root's turns. Neither
-// stream can consume all the slots while the other has work.
 type scanLane struct {
-	files         map[fileKey]*usageLink
-	dirty         bool
-	fresh, repeat []*scanJob
-	preferRepeat  bool
+	busy                  int
+	files                 map[fileKey]*usageLink
+	dirty, image, browser bool
+	revision              uint64
+	queue                 []*usageDir
 }
 
-func (l *scanLane) take(now time.Time) *scanJob {
-	q := &l.fresh
-	if len(l.repeat) > 0 && !l.repeat[0].due.After(now) && (l.preferRepeat || len(*q) == 0) {
-		q = &l.repeat
-	}
-	if len(*q) == 0 {
-		return nil
-	}
-	l.preferRepeat = q == &l.fresh
-	j := (*q)[0]
-	(*q)[0] = nil
-	*q = (*q)[1:]
-	return j
+func (l *scanLane) mark() {
+	l.dirty = true
+	l.revision++
 }
 
-func (a *tallyIndex) pick(now time.Time) *scanJob {
+func (a *tallyIndex) pickDir() *scanJob {
 	for range a.lanes {
-		lane := a.lanes[a.turn]
+		l := a.lanes[a.turn]
 		a.turn = (a.turn + 1) % len(a.lanes)
-		if j := lane.take(now); j != nil {
+		if len(l.queue) == 0 {
+			continue
+		}
+		d := l.queue[0]
+		l.queue[0] = nil
+		l.queue = l.queue[1:]
+		l.busy++
+		return &scanJob{dir: d}
+	}
+	return nil
+}
+
+func (a *tallyIndex) pickPage(now time.Time, urgent bool) *scanJob {
+	for range a.views {
+		idx := a.views[a.viewTurn]
+		a.viewTurn = (a.viewTurn + 1) % len(a.views)
+		if j := idx.take(now, urgent); j != nil {
 			return j
 		}
 	}
 	return nil
 }
 
+func (a *tallyIndex) path(slot int, j *scanJob) tallyPath {
+	var p tallyPath
+	if j.view != nil {
+		p = tallyPath{Alias: j.view.alias, Path: j.path, Details: true}
+	} else {
+		p = j.dir.location()
+		p.Skip = a.exclude[filepath.Join(a.byAlias[p.Alias], p.Path)]
+	}
+	p.Resume, p.Slot = a.slots[slot] != nil, slot
+	a.slots[slot] = j
+	a.flight = append(a.flight, slot)
+	return p
+}
+
 func (a *tallyIndex) next(now time.Time) []tallyPath {
 	if len(a.flight) > 0 {
 		return nil
 	}
+	a.restart(now)
 	var paths []tallyPath
-	for slot, j := range a.slots {
-		resume := j != nil
-		if !resume {
-			j = a.pick(now)
+	const normal = cursorCount - interactiveSlots
+	for slot := normal; slot < cursorCount; slot++ {
+		j := a.slots[slot]
+		if j == nil {
+			j = a.pickPage(now, true)
+		}
+		if j != nil {
+			paths = append(paths, a.path(slot, j))
+		}
+	}
+	// Rotate the start slot, leaving wide scans open across turns.
+	for range normal {
+		if len(paths) == scanSlots {
+			break
+		}
+		slot := a.cursor
+		a.cursor = (a.cursor + 1) % normal
+		j := a.slots[slot]
+		if j == nil && len(paths)%2 == 0 {
+			j = a.pickPage(now, false)
 		}
 		if j == nil {
-			continue
+			j = a.pickDir()
 		}
-		if j.dir != nil && j.dir.dead && !resume {
-			continue
+		if j == nil {
+			j = a.pickPage(now, false)
 		}
-		var p tallyPath
-		if j.view != nil {
-			p = tallyPath{Alias: j.view.alias, Path: j.path, Details: true}
-		} else {
-			p = j.dir.location()
-			p.Skip = a.exclude[filepath.Join(a.byAlias[p.Alias], p.Path)]
+		if j != nil {
+			paths = append(paths, a.path(slot, j))
 		}
-		p.Resume, p.Slot = resume, slot
-		a.slots[slot] = j
-		a.flight = append(a.flight, slot)
-		paths = append(paths, p)
+	}
+	if len(paths) == 0 {
+		a.finishPass(now)
 	}
 	return paths
 }
@@ -96,20 +133,27 @@ func (a *tallyIndex) delay(now time.Time) time.Duration {
 			return scanPause
 		}
 	}
-	wait := time.Duration(-1)
 	for _, l := range a.lanes {
-		if len(l.fresh) > 0 {
+		if len(l.queue) > 0 {
 			return scanPause
 		}
-		if len(l.repeat) == 0 {
-			continue
-		}
-		d := max(scanPause, l.repeat[0].due.Sub(now))
-		if wait < 0 || wait > d {
-			wait = d
+	}
+	var due time.Time
+	if !a.cycle.finished.IsZero() {
+		due = a.cycle.nextStart()
+	}
+	for _, v := range a.views {
+		if d, ok := v.deadline(); ok && (due.IsZero() || d.Before(due)) {
+			if !d.After(now) {
+				return scanPause
+			}
+			due = d
 		}
 	}
-	return wait
+	if due.IsZero() {
+		return -1
+	}
+	return max(scanPause, due.Sub(now))
 }
 
 func (j *scanJob) merge(s tallySample) {
@@ -135,25 +179,30 @@ func (j *scanJob) merge(s tallySample) {
 }
 
 func (a *tallyIndex) complete(samples []tallySample) bool {
-	if len(a.flight) == 0 || len(a.flight) != len(samples) {
+	if len(a.flight) == 0 || len(samples) != len(a.flight) {
 		return false
 	}
 	changed := false
 	for i, slot := range a.flight {
 		j := a.slots[slot]
+		if j.dir != nil && !j.dir.lane.browser {
+			a.cycle.fragments++
+		}
 		j.merge(samples[i])
 		if j.sample.More {
 			continue
 		}
 		a.slots[slot] = nil
-		j.due = time.Now().Add(recheckDelay)
 		if j.view != nil {
 			j.view.refresh(j)
-		} else if !j.dir.dead {
+		} else {
+			lane := j.dir.lane
+			lane.busy--
+			before := lane.revision
 			a.update(j.dir, j.sample)
-			l := j.dir.lane
-			l.repeat = append(l.repeat, j)
-			changed = true
+			if !lane.browser && lane.revision != before {
+				changed = true
+			}
 		}
 		j.sample = tallySample{}
 	}
@@ -161,6 +210,7 @@ func (a *tallyIndex) complete(samples []tallySample) bool {
 	if changed {
 		a.signal()
 	}
+	a.finishPass(time.Now())
 	a.kick()
 	return true
 }
