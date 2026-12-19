@@ -146,3 +146,44 @@ func TestFailedDirectoryRetainsCreditUntilRecovery(t *testing.T) {
 		t.Fatal(root)
 	}
 }
+
+func TestSharedLinkChargesFollowOwnersAndNames(t *testing.T) {
+	s := &workspaceSession{resources: []diskResource{
+		{path: "/a", alias: "/mnt/a", mount: "/", id: "a"},
+		{path: "/b", alias: "/mnt/b", mount: "/", id: "b"},
+		{path: "/c", alias: "/mnt/c", mount: "/", id: "c"},
+	}}
+	a := newTally()
+	a.start(s.resources)
+	owners := map[string]string{"a": "alice", "b": "bob", "c": "bob"}
+	size := int64(4096)
+	view := func(member, group string) {
+		t.Helper()
+		d := a.overview(s, []Filesystem{{Mount: "/", Used: uint64(size)}}, owners, member).Disks[0]
+		if g := d.byName[group]; d.Difference != 0 || g == nil || g.Allocated != size {
+			t.Fatalf("wrong hard link attribution for %q in %s: %+v", member, group, d)
+		}
+	}
+	link := func(path string) {
+		a.update(a.roots[path], tallySample{Links: map[fileKey]int64{{1, 2}: size}})
+	}
+	link("/a")
+	link("/b")
+	link("/c")
+	view("", "shared/跨用户共享")
+	link("/a")
+	if a.charges.shared == nil {
+		t.Fatal("unchanged links invalidated shared credits")
+	}
+	view("b", "shared/跨用户共享")
+	owners["a"] = "bob"
+	view("a", "owner/bob")
+	owners["a"] = "alice"
+	view("a", "shared/跨用户共享")
+	size *= 2
+	link("/c")
+	view("", "shared/跨用户共享")
+	a.update(a.roots["/a"], tallySample{})
+	view("a", "others/其他用户")
+	view("", "owner/bob")
+}

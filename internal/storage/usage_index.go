@@ -58,6 +58,7 @@ type tallyIndex struct {
 	exclude  map[string][]string
 	byAlias  map[string]string
 	files    map[fileKey]*usageLink
+	charges  linkCharges
 	lanes    []*scanLane
 	slots    [cursorCount]*scanJob
 	cursor   int
@@ -160,6 +161,7 @@ func (a *tallyIndex) linkFiles(n *usageDir, links map[fileKey]int64) {
 		}
 		f := n.lane.files[id]
 		delete(f.names, n)
+		a.charges.shared = nil
 		n.lane.mark()
 		if f.first == n {
 			n.adjust(-f.bytes, 0, 0)
@@ -179,6 +181,7 @@ func (a *tallyIndex) linkFiles(n *usageDir, links map[fileKey]int64) {
 			n.lane.files[id] = f
 		}
 		if !f.names[n] || f.bytes != bytes {
+			a.charges.shared = nil
 			n.lane.mark()
 		}
 		f.names[n] = true
