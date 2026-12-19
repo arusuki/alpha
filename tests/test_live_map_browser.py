@@ -8,6 +8,7 @@ long_name = 'checkpoint-' + 'a'*180
 volume = dict(mount='/data', fs='ext4', total=10000, used=6800, available=3000)
 targets = [dict(id=name, name=name, owner='owner-'+name[-14:], sources=[dict(destination='/'), dict(destination='/workspace')])
            for name in ['training-'+'a'*100, 'other']]
+overview = None
 
 
 class Handler(NodeHandler):
@@ -26,7 +27,9 @@ class Handler(NodeHandler):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         calls.append(body)
         if body['action'] == 'open':
-            return self.respond(dict(targets=targets, session='live'))
+            return self.respond(dict(targets=targets, session='live', usage=overview))
+        if body['action'] == 'usage':
+            return self.respond(overview)
         assert body['action'] == 'list'
         if body.get('after'):
             return self.respond(dict(changed=True))
@@ -69,13 +72,18 @@ try:
         page.set_viewport_size(dict(width=1160,height=820))
         ring=page.locator('.usage-ring').bounding_box()
         page.mouse.move(ring['x']+ring['width']*.916,ring['y']+ring['height']*.5)
-        expect(page.locator('.usage-lead.active')).to_be_visible()
+        center=page.locator('.usage-focus')
+        expect(center).to_have_css('opacity','1')
+        expect(center).to_contain_text('60%')
         expect(page.locator('.usage-key.linked')).to_contain_text(long_name)
-        assert page.locator('.usage-lead.active path').get_attribute('d').startswith('M')
-        page.locator('.usage-key[data-dir=models]').hover()
-        expect(page.locator('[data-arc="1"]')).to_have_class('linked')
         page.mouse.move(1,1)
-        assert not page.locator('.usage-lead.active').count()
+        expect(page.locator('.usage-total')).to_have_css('opacity','1')
+        page.locator('.usage-key[data-dir=models]').focus()
+        expect(page.locator('[data-arc="1"]')).to_have_class('linked')
+        expect(center).to_contain_text('models')
+        expect(center).to_contain_text('8 KiB')
+        page.locator('.usage-key[data-dir=models]').blur()
+        expect(page.locator('.linked')).to_have_count(0)
         assert page.locator('.usage-ring svg').evaluate('el=>getComputedStyle(el).animationName')=='none'
         page.locator('.usage-key[data-dir="'+long_name+'"]').click()
         expect(page.locator('.live-list')).to_contain_text('model.bin')
@@ -94,6 +102,54 @@ try:
         page.locator('[data-slot=target]').select_option('other')
         expect(page.locator('.usage-ring')).to_be_visible()
         assert calls[-1]['container']=='other'
+
+        groups=[dict(name=f'user-{i:02d}',kind='owner',allocated=46-i,lines=[]) for i in range(1,46)]
+        groups[15]['lines']=[dict(name='source-'+str(i),allocated=1,container='other',source=1) for i in range(30)]
+        disk=dict(volume,used=1035,groups=groups,difference=0,pending=0,gaps=0)
+        overview=dict(revision='one',disks=[disk,dict(disk,mount='/small',used=45,groups=groups[:1])])
+        page.reload()
+        expect(page.locator('.usage-key')).to_have_count(8)
+        expect(page.locator('.usage-rank')).to_have_count(0)
+        page.locator('.usage-key[data-pick=more]').click()
+        ranks=page.locator('.usage-rank')
+        search=page.get_by_role('searchbox',name='搜索用量排行')
+        expect(ranks).to_have_count(8)
+        expect(ranks.first).to_contain_text('user-08')
+        expect(ranks.first).to_contain_text('3.7%')
+        expect(page.locator('.rank-tools [role=status]')).to_contain_text('38 项 · 合计 741 B')
+        page.locator('[data-step="1"]').click()
+        expect(ranks.first).to_contain_text('user-16')
+        ranks.first.click()
+        page.locator('.usage-key[data-pick=more]').click()
+        search.fill('source-24')
+        expect(ranks).to_have_count(1)
+        ranks.first.click()
+        expect(page.locator('.live-list')).to_contain_text('model.bin')
+        page.locator('[data-action=home]').click()
+        expect(search).to_have_value('source-24')
+        page.locator('[data-action=all]').click()
+        expect(ranks.first).to_contain_text('user-16')
+        search.fill('USER-01')
+        expect(ranks).to_have_count(0)
+        page.locator('[data-skip]').click()
+        expect(ranks).to_have_count(1)
+        search.fill('other')
+        expect(ranks.first).to_contain_text('user-16')
+        overview['revision']='two'
+        groups[15]['allocated']=31
+        expect(ranks.first.locator('strong')).to_have_text('31 B',timeout=5000)
+        expect(search).to_be_focused()
+        expect(search).to_have_value('other')
+        search.fill('')
+        page.locator('[data-mode=chart]').click()
+        page.locator('[data-mode=rank]').click()
+        expect(ranks.first).to_contain_text('user-01')
+        for width in (1040,768,390,320):
+            page.set_viewport_size(dict(width=width,height=760))
+            assert page.locator('.usage-ranking').evaluate('el=>el.scrollWidth<=el.clientWidth'),width
+        page.locator('[data-part="1"]').click()
+        expect(page.locator('.usage-modes')).to_be_hidden()
+        expect(page.locator('.usage-key')).to_have_count(1)
         assert not errors, errors
         browser.close()
 finally:
