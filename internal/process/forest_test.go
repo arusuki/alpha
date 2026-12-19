@@ -106,7 +106,7 @@ func TestExitRemovesEmptyContainer(t *testing.T) {
 	only := proc("init", "", "/sbin/init", "", "abc123", 1, 0)
 	builder.Apply(execEvent(only))
 	builder.Apply(exitEvent(only))
-	if forest := builder.Snapshot(Options{}); len(forest.Containers) != 0 || builder.Len() != 0 {
+	if forest := builder.Snapshot(Options{}); len(forest.Containers) != 0 || len(builder.nodes) != 0 {
 		t.Fatalf("forest = %+v, want empty", forest)
 	}
 }
@@ -220,8 +220,8 @@ func TestReconcileRestoresAndFiltersYoungGhosts(t *testing.T) {
 	if drift.Added != 1 || drift.Matched != 1 || drift.Ghosts != 0 {
 		t.Fatalf("drift = %+v, want the lost process added and the young one not counted", drift)
 	}
-	if builder.Len() != 3 {
-		t.Fatalf("builder length = %d, want the lost process restored", builder.Len())
+	if got := len(builder.nodes); got != 3 {
+		t.Fatalf("builder length = %d, want the lost process restored", got)
 	}
 
 	// With no grace, both processes the cache omits are old enough to count.
@@ -229,8 +229,8 @@ func TestReconcileRestoresAndFiltersYoungGhosts(t *testing.T) {
 	if drift.Ghosts != 2 || drift.Matched != 1 || drift.Added != 0 || drift.Removed != 0 {
 		t.Fatalf("drift = %+v, want both omitted processes counted as ghosts", drift)
 	}
-	if builder.Len() != 3 {
-		t.Fatalf("builder length = %d, want a first miss to keep every process", builder.Len())
+	if got := len(builder.nodes); got != 3 {
+		t.Fatalf("builder length = %d, want a first miss to keep every process", got)
 	}
 }
 
@@ -250,14 +250,14 @@ func TestReconcileDropsOnlyAfterRepeatedMisses(t *testing.T) {
 	if drift := builder.Reconcile(nil, 0, nil); drift.Ghosts != 1 || drift.Removed != 0 {
 		t.Fatalf("first miss: drift = %+v, want the process kept and counted", drift)
 	}
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want the process kept after one miss", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want the process kept after one miss", got)
 	}
 	if drift := builder.Reconcile(nil, 0, nil); drift.Removed != 1 || drift.Ghosts != 0 {
 		t.Fatalf("second miss: drift = %+v, want the process dropped", drift)
 	}
-	if builder.Len() != 0 {
-		t.Fatalf("builder length = %d, want the process dropped after two misses", builder.Len())
+	if got := len(builder.nodes); got != 0 {
+		t.Fatalf("builder length = %d, want the process dropped after two misses", got)
 	}
 }
 
@@ -275,8 +275,8 @@ func TestReconcileRestoresAfterATransientMiss(t *testing.T) {
 	if drift.Ghosts != 0 || drift.Removed != 0 || drift.Matched != 1 {
 		t.Fatalf("drift = %+v, want the live process matched, not dropped", drift)
 	}
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want the live process kept", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want the live process kept", got)
 	}
 }
 
@@ -327,8 +327,8 @@ func TestReconcileKeepsProcessTheCacheEvicted(t *testing.T) {
 		if drift.Evicted != 1 || drift.Removed != 0 || drift.Ghosts != 0 {
 			t.Fatalf("miss %d: drift = %+v, want the evicted process kept", i+1, drift)
 		}
-		if builder.Len() != 1 {
-			t.Fatalf("miss %d: builder length = %d, want the running process kept", i+1, builder.Len())
+		if got := len(builder.nodes); got != 1 {
+			t.Fatalf("miss %d: builder length = %d, want the running process kept", i+1, got)
 		}
 	}
 }
@@ -343,16 +343,16 @@ func TestReconcileDropsEvictedProcessAfterItExits(t *testing.T) {
 
 	builder.Reconcile(nil, 0, prober)
 	builder.Reconcile(nil, 0, prober)
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want the running process kept", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want the running process kept", got)
 	}
 
 	alive = false
 	if drift := builder.Reconcile(nil, 0, prober); drift.Removed != 1 || drift.Evicted != 0 {
 		t.Fatalf("drift = %+v, want the process dropped once it exited", drift)
 	}
-	if builder.Len() != 0 {
-		t.Fatalf("builder length = %d, want the process dropped once it exited", builder.Len())
+	if got := len(builder.nodes); got != 0 {
+		t.Fatalf("builder length = %d, want the process dropped once it exited", got)
 	}
 }
 
@@ -364,8 +364,8 @@ func TestExecReplacesSupersededImage(t *testing.T) {
 	builder.Apply(execEvent(proc("old-image", "", "/usr/bin/sh", "", "abc123", 100, 0)))
 	builder.Apply(execEvent(proc("new-image", "", "/bin/bash", "-l", "abc123", 100, 0)))
 
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want one node for the replaced image", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want one node for the replaced image", got)
 	}
 	forest := builder.Snapshot(Options{})
 	container := onlyContainer(t, forest, "abc123")
@@ -385,8 +385,8 @@ func TestExecReplacesSupersededImageKeepingChildren(t *testing.T) {
 	builder.Apply(execEvent(proc("child", "worker", "/bin/sleep", "10", "abc123", 200, time.Second)))
 	builder.Apply(execEvent(proc("worker-2", "", "/bin/bash", "", "abc123", 100, 0)))
 
-	if builder.Len() != 2 {
-		t.Fatalf("builder length = %d, want the exec to replace rather than add", builder.Len())
+	if got := len(builder.nodes); got != 2 {
+		t.Fatalf("builder length = %d, want the exec to replace rather than add", got)
 	}
 	forest := builder.Snapshot(Options{})
 	container := onlyContainer(t, forest, "abc123")
@@ -408,8 +408,8 @@ func TestReconcileRepairsMissingExecEvent(t *testing.T) {
 	if drift.Added != 0 || drift.Matched != 1 {
 		t.Fatalf("drift = %+v, want the current image matched, not added", drift)
 	}
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want one node", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want one node", got)
 	}
 	forest := builder.Snapshot(Options{})
 	container := onlyContainer(t, forest, "abc123")
@@ -424,8 +424,8 @@ func TestReconcileDoesNotMergeRecycledPID(t *testing.T) {
 	builder := NewBuilder()
 	builder.Apply(execEvent(proc("old-task", "", "/bin/old", "", "abc123", 100, 0)))
 	builder.Apply(execEvent(proc("new-task", "", "/bin/new", "", "abc123", 100, time.Hour)))
-	if builder.Len() != 2 {
-		t.Fatalf("builder length = %d, want the recycled PID kept separate", builder.Len())
+	if got := len(builder.nodes); got != 2 {
+		t.Fatalf("builder length = %d, want the recycled PID kept separate", got)
 	}
 
 	// The probe cannot tell the two apart on one PID, so the stale task is left
@@ -437,8 +437,8 @@ func TestReconcileDoesNotMergeRecycledPID(t *testing.T) {
 	if drift.Removed != 1 || drift.Evicted != 0 || drift.Matched != 1 {
 		t.Fatalf("drift = %+v, want the stale task dropped and the current one matched", drift)
 	}
-	if builder.Len() != 1 {
-		t.Fatalf("builder length = %d, want only the current task", builder.Len())
+	if got := len(builder.nodes); got != 1 {
+		t.Fatalf("builder length = %d, want only the current task", got)
 	}
 }
 
@@ -464,8 +464,8 @@ func TestReconcileProtectsEvictedImageOfReExec(t *testing.T) {
 		if drift.Evicted != 1 || drift.Removed != 0 {
 			t.Fatalf("miss %d: drift = %+v, want the evicted live image kept", i+1, drift)
 		}
-		if builder.Len() != 1 {
-			t.Fatalf("miss %d: builder length = %d, want the live image kept", i+1, builder.Len())
+		if got := len(builder.nodes); got != 1 {
+			t.Fatalf("miss %d: builder length = %d, want the live image kept", i+1, got)
 		}
 	}
 }

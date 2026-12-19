@@ -95,19 +95,12 @@ func (s *Store) LoginStatus(username, password string) (string, error) {
 	return token, err
 }
 
-func (s *Store) SessionID(token string) (string, error) {
-	u, err := SessionUser(s.SQL, token)
-	return u.ID, err
-}
-
-// SessionUser revalidates the bearer credential, including inside a commit
-// transaction. Tokens never enter model input or worker credentials.
-func SessionUser(q interface{ QueryRow(string, ...any) *sql.Row }, token string) (platform.User, error) {
+func SessionUser(db *sql.DB, token string) (platform.User, error) {
 	var u platform.User
 	if len(token) != 64 {
 		return u, httpapi.NewError(401, "请使用注册时设置的密码登录")
 	}
-	err := q.QueryRow("SELECT m.id,m.username FROM member_sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND m.status='active'", hashCode(token), platform.Now()).Scan(&u.ID, &u.Username)
+	err := db.QueryRow("SELECT m.id,m.username FROM member_sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=? AND s.expires_at>? AND m.status='active'", hashCode(token), platform.Now()).Scan(&u.ID, &u.Username)
 	if err == sql.ErrNoRows {
 		return u, httpapi.NewError(401, "登录已失效，请重新输入密码")
 	}

@@ -52,18 +52,18 @@ func TestMemberPasswordStorageAndSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id, err := s.SessionID(first); err != nil || id != member.ID {
-		t.Fatalf("session %s %v", id, err)
+	if user, err := SessionUser(s.SQL, first); err != nil || user.ID != member.ID || user.Username != "member:alice" || user.Role != "member" {
+		t.Fatalf("session %+v %v", user, err)
 	}
 	expectError(t, s.ChangePassword(member.ID, "wrong-password", "Changed-password-123"), 403)
-	if _, err = s.SessionID(first); err != nil {
+	if _, err = SessionUser(s.SQL, first); err != nil {
 		t.Fatal("failed change revoked session", err)
 	}
 	if err = s.ChangePassword(member.ID, req.Password, "Changed-password-123"); err != nil {
 		t.Fatal(err)
 	}
 	for _, token := range []string{first, second, member.ResourceToken} {
-		_, err = s.SessionID(token)
+		_, err = SessionUser(s.SQL, token)
 		expectError(t, err, 401)
 	}
 	_, err = s.LoginStatus("alice", req.Password)
@@ -78,7 +78,7 @@ func TestMemberPasswordStorageAndSessions(t *testing.T) {
 	if err = s.Logout(next); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.SessionID(next)
+	_, err = SessionUser(s.SQL, next)
 	expectError(t, err, 401)
 	next, err = s.LoginStatus("alice", "Changed-password-123")
 	if err != nil {
@@ -87,7 +87,7 @@ func TestMemberPasswordStorageAndSessions(t *testing.T) {
 	if _, err = s.SQL.Exec("UPDATE member_sessions SET expires_at=0"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.SessionID(next)
+	_, err = SessionUser(s.SQL, next)
 	expectError(t, err, 401)
 	if err = os.Remove(filepath.Join(s.Directory, passwordKeyFile)); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func TestAdminResetPasswordTransactionRollback(t *testing.T) {
 	if err = s.ResetPassword(member.ID, "New-password-123", "operator"); err == nil {
 		t.Fatal("reset without audit")
 	}
-	if _, err = s.SessionID(token); err != nil {
+	if _, err = SessionUser(s.SQL, token); err != nil {
 		t.Fatal("failed reset revoked session", err)
 	}
 	if got, err := s.InitialPassword(member.ID); err != nil || got != req.Password {

@@ -84,9 +84,6 @@ func NewBuilder() *Builder {
 	return &Builder{nodes: map[string]*node{}, pending: map[string][]*node{}, byPID: map[uint32][]*node{}}
 }
 
-// Len reports how many processes the builder currently considers active.
-func (b *Builder) Len() int { return len(b.nodes) }
-
 // Apply dispatches one lifecycle event. Process execution adds or refreshes a
 // node; process exit removes it and splices its children to the closest
 // surviving ancestor.
