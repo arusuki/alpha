@@ -78,7 +78,7 @@ const Usage = (() => {
     }
     const caption=usage.caption||(usage.gaps?'最近统计':usage.pending||usage.errors?'已索引占用':'目录占用');
     text(figure.querySelector('.usage-total small'),caption);
-    text(figure.querySelector('.usage-total strong'),fmt(usage.allocated));
+    text(figure.querySelector('.usage-total strong'),usage.items?amount(usage):fmt(usage.allocated));
     const keys=figure.querySelector('.usage-keys');
     keys.hidden=!items.length;
     figure.querySelector('.usage-empty').hidden=!!items.length;
@@ -209,5 +209,5 @@ const Usage = (() => {
       return `<li><div>${name}</div><span>${size==null?'—':(r.gaps?'≈ ':r.pending||r.errors?'≥ ':'')+fmt(size)}</span><span>${share}</span><time>${date}</time></li>`;
     }).join('')||'<li class="usage-empty">此目录没有文件</li>';
   }
-  return {chart,drawChart,files,segments,time,amount,interactions,sync,text};
+  return {chart,drawChart,files,segments,time,amount,interactions,sync,text,identity};
 })();
