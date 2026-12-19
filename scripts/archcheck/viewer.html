@@ -77,7 +77,8 @@ for (const [id,fn] of Object.entries({...data.functions,...data.budgets})) {
   if(!functionsByFile.has(file))functionsByFile.set(file,[]);
   functionsByFile.get(file).push({id,line:+line,end:fn.end});
 }
-const kinds = {assign:'前端写入',access:'字段访问',request:'前端请求',dispatch:'路径判断',callback:'回调',candidate:'可能调用',register:'绑定',trigger:'触发器',transition:'状态转换',spawn:'启动', state:'状态写入', fk:'外键', bind:'注册', call:'调用', import:'导入', route:'引用路由', write:'写入', read:'读取',
+const kinds = {serve:'方法分发',client:'生产请求',external:'对外契约',example:'成功用例',mock:'模拟响应',forward:'转发原方法',
+               assign:'前端写入',access:'字段访问',request:'前端请求',dispatch:'路径判断',callback:'回调',candidate:'可能调用',register:'绑定',trigger:'触发器',transition:'状态转换',spawn:'启动', state:'状态写入', fk:'外键', bind:'注册', call:'调用', import:'导入', route:'引用路由', write:'写入', read:'读取',
                http:'请求', lock:'持锁', method:'方法', reset:'重置', open:'打开', close:'关闭', leave:'离开'};
 for (const e of data.edges) {nodes.add(e.from); nodes.add(e.to)}
 function add(root, tag, text, cls='') {

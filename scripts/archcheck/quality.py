@@ -5,7 +5,6 @@ from pathlib import Path
 import subprocess
 
 import relations
-import routes
 
 
 def frontend(paths, rules, edge, emit):
@@ -31,13 +30,12 @@ def frontend(paths, rules, edge, emit):
     return reports
 
 
-def analyze(records, files, rules, edge, emit, remote=()):
+def analyze(records, files, rules, edge, emit):
     sources = [(r['File'], r['Quality'] or []) for r in records]
     scripts = [p for p in files if p.suffix == '.js']
     reports = frontend(scripts, rules, edge, emit)
     relations.frontend(reports, edge, emit, rules['max_api_domains'])
     relations.client_models(records, reports, rules['shared_fields'], emit)
-    routes.analyze(records, reports, edge, emit, remote)
     relations.state_groups(reports, rules['max_state_groups'], emit)
     sources.extend((r['file'], r['metrics']) for r in reports)
     result = {}
@@ -54,4 +52,4 @@ def analyze(records, files, rules, edge, emit, remote=()):
             if depth > rules['max_depth']:
                 emit('NESTING', name, depth, [loc, f"{path}:{m['Deepest']}"],
                      f"控制流嵌套 {depth} 层，上限 {rules['max_depth']} 层")
-    return result
+    return result, reports

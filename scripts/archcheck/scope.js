@@ -6,10 +6,10 @@ const prop = n => n.computed ? n.property.value : n.property.name;
 
 function bindings(program, functions) {
   const scopes=new WeakMap();
-  const top=new Map();
+  const top=new Map(), declared=new WeakSet();
   function declare(scope,node,value) {
     if (!node) return;
-    if (node.type==='Identifier') scope.set(node.name,value);
+    if (node.type==='Identifier') {scope.set(node.name,value); declared.add(node);}
     if (node.type==='AssignmentPattern') declare(scope,node.left);
     if (node.type==='RestElement') declare(scope,node.argument);
     for (const x of node.elements||[]) declare(scope,x);
@@ -64,6 +64,22 @@ function bindings(program, functions) {
       (i<n.expressions.length?url(n.expressions[i],depth+1):'')).join('');
     return '{}';
   }
-  return {path,url};
+  function value(node) {
+    const seen=new Set();
+    while(node?.type==='Identifier' && !seen.has(node)){
+      seen.add(node);
+      const init=resolve(node)?.get(node.name);
+      if(!init)break;
+      node=init;
+    }
+    return node;
+  }
+  function globalRead(node,parent) {
+    if(node.type!=='Identifier'||declared.has(node))return false;
+    if(!parent.computed && (parent.property===node||parent.key===node))return false;
+    const scope=resolve(node);
+    return !scope||scope===top;
+  }
+  return {path,url,value,globalRead};
 }
 module.exports={bindings,key,prop};

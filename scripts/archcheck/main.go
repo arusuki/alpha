@@ -39,8 +39,11 @@ func (s *source) Import(path string) (*types.Package, error) {
 	if p := s.packages[path]; p != nil {
 		return p, nil
 	}
-	parts := strings.Split(path, "/")
-	p := types.NewPackage(path, parts[len(parts)-1])
+	name := path[strings.LastIndex(path, "/")+1:]
+	if files := s.units[path]; len(files) != 0 {
+		name = files[0].Name.Name
+	}
+	p := types.NewPackage(path, name)
 	s.packages[path] = p
 	if files := s.units[path]; len(files) != 0 {
 		// Preserve valid bindings even when platform-specific or external
@@ -61,14 +64,17 @@ type lexeme struct {
 }
 
 type record struct {
-	Quality    []metric
-	File       string
-	Imports    []lexeme
-	ImportUses map[string][]lexeme
-	Functions  []*function
-	Types      []shape
-	Strings    []lexeme
-	Patterns   []routePattern
+	Quality      []metric
+	File         string
+	TestRefs     []lexeme      `json:",omitempty"`
+	TestRequests []testRequest `json:",omitempty"`
+	External     []lexeme      `json:",omitempty"`
+	Imports      []lexeme
+	ImportUses   map[string][]lexeme
+	Functions    []*function
+	Types        []shape
+	Strings      []lexeme
+	Patterns     []routePattern
 }
 
 type shape struct {
@@ -78,6 +84,7 @@ type shape struct {
 }
 
 type function struct {
+	request                             types.Object
 	params                              []*types.Var
 	Network                             []requestEffect
 	Name, Receiver                      string
@@ -86,6 +93,7 @@ type function struct {
 	Calls                               []call
 	Actions, Fields                     []lexeme
 	Matchers                            []string
+	Endpoints                           []endpoint `json:",omitempty"`
 	Objects                             []shape
 	Bindings, Routes, Assertions, Zeros []lexeme
 	SQL                                 []sqlFact
@@ -94,6 +102,7 @@ type function struct {
 }
 
 type call struct {
+	Paths     map[int][]string `json:",omitempty"`
 	ArgParams []int
 	Target    string
 	Spawn     bool
@@ -178,6 +187,7 @@ type guard struct {
 func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 	f.SQL = s.sqlFacts(body)
 	f.StateValues = s.stateValues(body)
+	paths := s.localPaths(body)
 	var guards []guard
 	var stack []ast.Node
 	labels := map[string]int{}
@@ -212,6 +222,12 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 				}
 				s.flow.literals[x] = label
 				child := &function{Name: label, Line: line, End: s.lineEnd(x)}
+				for _, field := range x.Type.Params.List {
+					for _, id := range field.Names {
+						param, _ := s.info.Defs[id].(*types.Var)
+						child.params = append(child.params, param)
+					}
+				}
 				if s.spawns[x] {
 					f.Calls = append(f.Calls, call{Target: label, Spawn: true, Line: line})
 				} else {
@@ -282,6 +298,27 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 				}
 			}
 			s.httpEffect(f, x, c)
+			for i, arg := range x.Args {
+				arg = s.withoutQuery(arg)
+				if candidates := paths[s.pathKey(arg)]; len(candidates) > 0 {
+					if c.Paths == nil {
+						c.Paths = map[int][]string{}
+					}
+					c.Paths[i] = candidates
+				}
+				value := s.httpValue(arg)
+				if sel, ok := arg.(*ast.SelectorExpr); ok && sel.Sel.Name == "Method" && f.request != nil && s.object(sel.X) == f.request {
+					value = "*"
+				}
+				c.Args = append(c.Args, value)
+				index := -1
+				for i, param := range f.params {
+					if s.object(arg) == param {
+						index = i
+					}
+				}
+				c.ArgParams = append(c.ArgParams, index)
+			}
 			if s.dynamicCall(f, x, c) {
 				break
 			}
@@ -291,16 +328,6 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 					f.Unresolved++
 				}
 				break
-			}
-			for _, arg := range x.Args {
-				c.Args = append(c.Args, s.httpValue(arg))
-				index := -1
-				for i, param := range f.params {
-					if s.object(arg) == param {
-						index = i
-					}
-				}
-				c.ArgParams = append(c.ArgParams, index)
 			}
 			f.Calls = append(f.Calls, c)
 		}
@@ -313,6 +340,14 @@ func (s *source) lineEnd(n ast.Node) int { return s.files.PositionFor(n.End(), f
 
 func (s *source) extract(path string, file *ast.File) record {
 	out := record{File: path, Quality: quality(file, s.files, &s.info), ImportUses: map[string][]lexeme{}}
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			hint := strings.Fields(strings.TrimPrefix(c.Text, "//"))
+			if len(hint) > 0 && hint[0] == "archcheck:external" {
+				out.External = append(out.External, lexeme{strings.Join(hint[1:], " "), s.line(c)})
+			}
+		}
+	}
 	for _, imp := range file.Imports {
 		p := literal(imp.Path)
 		if strings.HasPrefix(p, module) {
@@ -373,6 +408,10 @@ func (s *source) extract(path string, file *ast.File) record {
 			for _, param := range t.Type.Params.List {
 				if ptr, ok := param.Type.(*ast.StarExpr); ok && s.packageRef(ptr.X, "net/http") == "Request" {
 					fn.HTTP = true
+					if len(param.Names) == 1 {
+						fn.request = s.object(param.Names[0])
+						fn.Endpoints = append(fn.Endpoints, s.endpoints(t, fn.request)...)
+					}
 				}
 			}
 			out.Functions = append(out.Functions, fn)
@@ -408,6 +447,7 @@ func run(paths []string) error {
 	}
 	var files []*ast.File
 	var names []string
+	tests := map[string][]*ast.File{}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -421,6 +461,13 @@ func run(paths []string) error {
 			continue
 		}
 		pkg := module + path[:strings.LastIndex(path, "/")]
+		if strings.HasSuffix(path, "_test.go") {
+			if strings.HasSuffix(f.Name.Name, "_test") {
+				pkg += "_test"
+			}
+			tests[pkg] = append(tests[pkg], f)
+			continue
+		}
 		s.units[pkg] = append(s.units[pkg], f)
 		files = append(files, f)
 		names = append(names, path)
@@ -446,6 +493,7 @@ func run(paths []string) error {
 		records[i] = s.extract(names[i], f)
 	}
 	s.resolveCallbacks()
+	records = append(records, s.testEvidence(tests)...)
 	enc := json.NewEncoder(os.Stdout)
 	for _, rec := range records {
 		if err := enc.Encode(rec); err != nil {

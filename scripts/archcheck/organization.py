@@ -4,6 +4,8 @@ from collections import defaultdict
 ROLES = {
     'read': '读取', 'write': '写入', 'assign': '前端写入', 'access': '字段访问',
     'dispatch': '路径判断', 'request': '前端请求', 'http': '节点请求',
+    'serve': '方法分发', 'client': '生产请求', 'external': '对外契约',
+    'example': '成功用例', 'mock': '模拟响应', 'forward': '转发原方法',
 }
 
 
@@ -24,7 +26,7 @@ def index(edges):
 
 def affected(resources, ranges):
     for key, roles in resources.items():
-        if len(roles)==1 and not any(k in roles for k in ('assign','write','dispatch')):
+        if len(roles)==1 and not any(k in roles for k in ('assign','write','dispatch','serve')):
             continue
         for sites in roles.values():
             if any(changed(loc, ranges) for _,loc in sites):
@@ -39,7 +41,7 @@ def changed(loc, ranges):
 
 def describe(roles):
     result = []
-    for kind in ('write','assign','dispatch','read','request','http','access'):
+    for kind in ROLES:
         if kind in roles:
             names = sorted({name for name,_ in roles[kind]})
             sample = '、'.join(names[:3])
@@ -57,13 +59,21 @@ def section(report):
         out.extend(['### 改动涉及的资源', ''])
         out.extend(f'- `{key}` · {describe(resources[key])}' for key in report['affected'])
         out.append('')
+    out.extend(['### 接口方法', '',
+                '默认对内。测试不计作生产调用方。带 * 的请求沿用传入方法，? 表示方法未解析。', ''])
+    endpoints = set()
+    for key, roles in resources.items():
+        if 'serve' in roles and ' ' in key:
+            endpoints.add(key.split(' ', 1)[1])
+            out.append(f'- `{key}` · {describe(roles)}')
+    out.append('')
     for prefix, title in [('db:', '数据表'), ('js:', '前端状态'), ('/api/', '接口路径')]:
         out.extend(['### '+title,''])
         for key, roles in resources.items():
             if not key.startswith(prefix):
                 continue
             note = ''
-            if prefix=='/api/' and 'dispatch' in roles and not ({'request','http'} & roles.keys()):
+            if prefix=='/api/' and key not in endpoints and 'dispatch' in roles and not ({'request','http','external'} & roles.keys()):
                 note = ' · 未识别静态调用方，需复核'
             out.append(f'- `{key}` · {describe(roles)}{note}')
         out.append('')

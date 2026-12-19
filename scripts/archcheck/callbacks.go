@@ -33,13 +33,14 @@ type invocation struct {
 }
 
 type dynamic struct {
-	Slot    string
-	Line    int
-	Spawn   bool
-	Locks   []lexeme
-	Targets []resolution
-	Unknown bool
-	Gaps    []string
+	Arguments *call `json:",omitempty"`
+	Slot      string
+	Line      int
+	Spawn     bool
+	Locks     []lexeme
+	Targets   []resolution
+	Unknown   bool
+	Gaps      []string
 }
 
 type resolution struct {
@@ -251,7 +252,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
 	if method != nil {
 		slotName += "." + method.Name()
 	}
-	d := &dynamic{Slot: slotName, Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+	d := &dynamic{Arguments: &c, Slot: slotName, Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
 	f.Dynamic = append(f.Dynamic, d)
 	s.flow.sites = append(s.flow.sites, invocation{f, slot, method, d, x.Args})
 	return true

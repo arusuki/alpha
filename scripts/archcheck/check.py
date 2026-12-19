@@ -18,12 +18,19 @@ HERE = Path(__file__).resolve().parent
 ZERO_POINT = 400
 LABELS = {
     'DB_BOUNDARY': '跨包直读业务表',
+    'JS_UNUSED': '前端导出或绑定缺少生产引用',
     'JS_SHARED': '多个模块写同一状态',
     'JS_API_HUB': '单模块聚集多个 API 资源',
     'CLIENT_MODEL': '跨语言重复计算候选',
     'JS_HUB': '同一状态对象包含多个独立写入组',
     'UI_REGISTRY': '页面注册契约不完整',
     'API_CONTRACT': '路由、实现与消费者不一致',
+    'API_METHOD': '调用方法与服务端不符',
+    'API_UNUSED': '内部接口缺少生产调用方',
+    'API_HINT': '外部接口声明无效',
+    'API_TEST': '测试请求的 API 资源或方法未识别',
+    'API_MOCK': '测试响应与服务端字段不符',
+    'GO_TEST_ONLY': '仅测试引用的 Go 导出函数',
     'STATE_INVALID': '状态值或转换违反契约',
     'STATE_MISSING': '规定的转换或条件缺失',
     'STATE_WRITER': '同一状态转换有多个写入者',
@@ -60,6 +67,8 @@ LABELS = {
 
 # Offer a concrete repair and an observable acceptance criterion for each risk.
 REPAIRS = {
+    'API_UNUSED': '核对方法、路径和调用方。清理旧入口与无效测试，外部契约在 Go 源码中按方法和完整路径声明。',
+    'GO_TEST_ONLY': '优先通过真实生产入口测试。仅供测试使用的辅助方法可移入测试文件。',
     'JS_API_HUB': '按资源定位调用方，先收拢同一资源的请求和状态更新，再检查页面是否只做编排。',
     'DB_BOUNDARY': '先查资源索引里的读写入口，复用已有投影或注入查询接口，避免引入反向依赖。',
     'JS_SHARED': '确定唯一的状态写入模块。页面切换、重置和后台更新也要经过同一入口。',
@@ -89,8 +98,11 @@ def collect(binary, rules, config=HERE):
     go = [p for p in files if p.suffix == '.go']
     if not go:
         raise ValueError('未找到 Go 源文件，请在仓库根目录运行')
-    raw = subprocess.check_output([binary, *go])
+    tests = gate.test_sources()
+    raw = subprocess.check_output([binary, *go, *(p for p in tests if p.suffix == '.go')])
     records = [json.loads(line) for line in raw.splitlines()]
+    evidence = [r for r in records if r['File'].endswith('_test.go')]
+    records = [r for r in records if not r['File'].endswith('_test.go')]
     if not 0 < rules['clone_similarity'] <= 1 or not 0 <= rules['field_jaccard'] <= 1:
         raise ValueError('相似度阈值无效')
     for key in ['max_state_groups', 'max_api_domains', 'shared_fields', 'duplicate_tokens', 'duplicate_lines', 'sql_min_chars', 'max_complexity', 'max_depth', 'clone_nodes']:
@@ -99,7 +111,7 @@ def collect(binary, rules, config=HERE):
     rules = dict(rules, imports=json.loads((config/'imports.json').read_text()),
                  state_contracts=json.loads((config/'state_contracts.json').read_text()),
                  tools=json.loads((HERE/'tools.json').read_text()))
-    report = graph.analyze(records, files, rules)
+    report = graph.analyze(records, files, rules, evidence, [p for p in tests if p.suffix == '.py'])
     report['resources'] = organization.index(report['edges'])
     paths = [Path(r['File']) for r in records] + [p for p in files if p.suffix == '.js']
     def clone_hit(rule, subject, score, locations, detail, **extra):
@@ -174,7 +186,7 @@ def scan(args):
             report['behavior'] = behavior.verify()
         if base:
             report['policy_changes'] = gate.policy_changes(base)
-            ranges = gate.modified_lines(base, gate.sources())
+            ranges = gate.modified_lines(base, gate.sources() + gate.test_sources())
             report['affected'] = list(organization.affected(report['resources'], ranges))
             for item in report['findings']:
                 if loc := gate.touched_location(item, ranges, report['budgets']):
@@ -294,7 +306,8 @@ def main():
             group = [x for x in report['findings'] if x['rule'] == k]
             print(f'{k:21} {len(group):4}  {title}  {group[0]["subject"] if group else ""}')
     for item in report['findings']:
-        if item['rule'] in ('JS_HUB','API_CONTRACT','UI_REGISTRY',
+        if item['rule'] in ('JS_HUB','API_CONTRACT','API_HINT','API_UNUSED','API_METHOD',
+                            'API_TEST','API_MOCK','GO_TEST_ONLY','JS_UNUSED','UI_REGISTRY',
                             'JS_SHARED','DB_BOUNDARY','JS_API_HUB','CLIENT_MODEL') and (
                 not args.changed or item.get('touched') or any(
                     c['key']==item['rule']+' '+item['subject'] and c['after']>c['before']
@@ -320,6 +333,6 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+    except (OSError, ValueError, KeyError, SyntaxError, subprocess.CalledProcessError) as exc:
         print(f'检查失败，{exc}', file=sys.stderr)
         sys.exit(2)

@@ -22,6 +22,7 @@ func MemberEntranceAllowed(r *http.Request) bool {
 			return true
 		}
 		switch r.URL.Path {
+		// archcheck:external GET /api/members/me/resources
 		case "/status.js", "/status.css", "/storage-live.css", "/disk-capacity.js", "/disk-capacity.css", "/gpu.js", "/gpu.css", "/usage.js", "/member-disk.js", "/clipboard.js", RegistrationSchemaPath, "/api/members/me/resources":
 			return true
 		}
@@ -31,6 +32,8 @@ func MemberEntranceAllowed(r *http.Request) bool {
 			return true
 		}
 		switch r.URL.Path {
+		// archcheck:external POST /api/members/me/retry
+		// archcheck:external POST /api/members/me/containers
 		case "/api/members/register", "/api/members/registration-options", "/api/members/me/retry", "/api/members/me/containers":
 			return true
 		}

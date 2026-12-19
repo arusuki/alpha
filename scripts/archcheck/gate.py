@@ -27,6 +27,12 @@ def sources():
                   and not p.name.endswith(('_test.go', '.test.js')))
 
 
+def test_sources():
+    go = (p for root in ROOTS for p in Path(root).rglob('*_test.go'))
+    return sorted(p for p in (*go, *Path('tests').rglob('*.py'))
+                  if p.is_file() and 'testdata' not in p.parts)
+
+
 def modified_lines(tree, paths):
     """Use the same baseline as the scan, including new, untracked sources."""
     result = {}
@@ -69,9 +75,9 @@ def snapshot(ref):
     cmd = ['git', 'write-tree'] if ref is None else [
         'git', 'rev-parse', '--verify', '--end-of-options', ref+'^{commit}']
     tree = subprocess.check_output(cmd, text=True).strip()
-    paths = [*ROOTS, *('scripts/archcheck/'+p for p in POLICIES)]
+    paths = [*ROOTS, 'tests', *('scripts/archcheck/'+p for p in POLICIES)]
     if ref is None:
-        paths.extend(['go.mod','go.sum','tests'])
+        paths.extend(['go.mod','go.sum'])
     roots = subprocess.check_output(['git', 'ls-tree', '--name-only', tree, '--', *paths],
                                     text=True).splitlines()
     if not set(ROOTS).intersection(roots):
@@ -80,7 +86,7 @@ def snapshot(ref):
     with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(io.BytesIO(archive)) as z:
         for item in z.infolist():
             # Staged tests need the exact templates, styles, embedded assets and fixtures.
-            if ref is None or item.filename.endswith(('.go', '.js', '.sql', '.json')):
+            if ref is None or item.filename.endswith(('.go', '.js', '.sql', '.json', '.py')):
                 z.extract(item, tmp)
         yield Path(tmp)
 

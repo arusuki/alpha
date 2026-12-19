@@ -84,10 +84,12 @@ func (h *Handler) checkAttempts(r *http.Request) error {
 // DispatchPublic exposes only the schema and invitation-backed registration.
 // It runs after the platform Host/Origin guards, without creating a session.
 func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
+	// archcheck:external GET /api/members/registration-schema
 	if r.Method == "GET" && r.URL.Path == httpapi.RegistrationSchemaPath {
 		v, err := h.store.Schema()
 		return 200, v, err
 	}
+	// archcheck:external POST /api/members/registration-options
 	if r.Method == "POST" && r.URL.Path == "/api/members/registration-options" && h.Options != nil {
 		if err := h.checkAttempts(r); err != nil {
 			return 0, nil, err
@@ -106,6 +108,7 @@ func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, a
 		value, err := h.Options(r.Context(), req.Username, permissions)
 		return 200, value, err
 	}
+	// archcheck:external POST /api/members/register
 	if r.Method == "POST" && r.URL.Path == "/api/members/register" {
 		if err := h.checkAttempts(r); err != nil {
 			return 0, nil, err

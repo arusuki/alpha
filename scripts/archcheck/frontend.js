@@ -13,23 +13,78 @@ function analyze(file) {
   const program = acorn.parse(code, {ecmaVersion: 'latest', locations: true, sourceType: 'module'});
   const metrics = [], hooks = [], names = new Map();
 
-  const {path,url}=bindings(program,functions);
+  const {path,url,value,globalRead}=bindings(program,functions);
   const writes=[], calls=[], objects=[], registrations=[], exports=[], arithmetic=[];
+  const bindingsUsed=[], exposed=[];
+  // Only closed, top-level object factories have a statically enumerable surface.
+  for(const stmt of program.body){
+    if(stmt.type!=='VariableDeclaration'||stmt.kind!=='const')continue;
+    for(const {id,init} of stmt.declarations){
+      if(id.type==='ObjectPattern' && init?.type==='Identifier'){
+        for(const p of id.properties)
+          if(p.value?.type==='Identifier')exposed.push([p.value.name,'',p.loc.start.line]);
+      }
+      if(id.type!=='Identifier')continue;
+      if(init?.type==='ObjectExpression')exposed.push([id.name,'',id.loc.start.line]);
+      if(init?.type!=='CallExpression'||!functions.has(init.callee.type))continue;
+      const body=init.callee.body;
+      const result=body.type==='BlockStatement'?body.body.at(-1)?.argument:body;
+      if(result?.type!=='ObjectExpression'||result.properties.some(p=>p.computed||!p.key))continue;
+      for(const p of result.properties)exposed.push([id.name,key(p.key),p.loc.start.line]);
+    }
+  }
+  function use(node,parent) {
+    if(!globalRead(node,parent))return;
+    if(parent.type==='VariableDeclarator' && parent.id.type==='ObjectPattern'){
+      for(const p of parent.id.properties)
+        bindingsUsed.push([node.name,p.computed?null:key(p.key)]);
+    }else{
+      const field=parent.type==='MemberExpression' && parent.object===node?prop(parent):null;
+      bindingsUsed.push([node.name,field]);
+    }
+  }
   const uiName=n => n?.type==='MemberExpression' && ['window','globalThis'].includes(n.object.name)
     ? prop(n) : null;
   function write(target,current,line) {
     const field=path(target);
     if(field.includes('.'))writes.push([current.Name,field,line]);
   }
-  function request(arg,current,line) {
+  function verbs(method,options,branch) {
+    if(method==='apiURL')return [];
+    if(['get','put','post','patch','delete'].includes(method))return [method.toUpperCase()];
+    if(!options)return ['GET'];
+    const obj=value(options);
+    if(obj.type!=='ObjectExpression')return ['?'];
+    for(const p of obj.properties.slice().reverse()){
+      if(p.type==='SpreadElement'||p.computed)return ['?'];
+      if(key(p.key)!=='method')continue;
+      const v=value(p.value);
+      let choices=[v];
+      if(v.type==='ConditionalExpression'){
+        choices=branch && v.test.type==='Identifier' && v.test.name===branch.name ?
+          [v[branch.arm]]:[v.consequent,v.alternate];
+      }
+      return choices.map(x=>typeof value(x)?.value==='string'?value(x).value.toUpperCase():'?');
+    }
+    return ['GET'];
+  }
+  function request(arg,current,line,method,options,prefix='',branch) {
     if(!arg)return;
-    if(arg.type==='ConditionalExpression'){
-      request(arg.consequent,current,line);
-      request(arg.alternate,current,line);
+    if(arg.type==='CallExpression' && arg.callee.name==='apiURL'){
+      request(arg.arguments[0],current,line,method,options,prefix,branch);
       return;
     }
-    const route=url(arg).split('?')[0];
-    if(route.startsWith('/api/'))calls.push([current.Name,route,line]);
+    if(arg.type==='ConditionalExpression'){
+      for(const arm of ['consequent','alternate'])
+        request(arg[arm],current,line,method,options,prefix,{name:arg.test.name,arm});
+      return;
+    }
+    if(arg.type==='BinaryExpression' && arg.operator==='+' && arg.right.type==='ConditionalExpression'){
+      request(arg.right,current,line,method,options,prefix+url(arg.left));
+      return;
+    }
+    const route=(prefix+url(arg)).split('?')[0];
+    if(route.startsWith('/api/'))calls.push([current.Name,route,line,verbs(method,options,branch)]);
   }
   function facts(node,current) {
     const line=node.loc.start.line;
@@ -55,7 +110,7 @@ function analyze(file) {
     const c=node.callee;
     const method=c.type==='MemberExpression'?prop(c):c.name;
     if(['api','apiURL','fetch','request','get','put','post','patch','delete'].includes(method))
-      request(node.arguments[0],current,line);
+      request(node.arguments[0],current,line,method,node.arguments[1]);
     if(c.type!=='MemberExpression')return;
     if(['push','pop','shift','unshift','splice','sort','reverse','fill','copyWithin','set','add','delete','clear'].includes(method))
       write(c.object,current,line);
@@ -84,6 +139,7 @@ function analyze(file) {
       current = scope(label, node);
       depth = 0;
     }
+    use(node,parent);
     facts(node,current);
     if (controls.has(node.type)) {
       if (node.type !== 'SwitchStatement') current.Complexity++;
@@ -111,7 +167,7 @@ function analyze(file) {
     }
   }
   walk(program, {}, scope(file,program), 0);
-  return {file, metrics, hooks, writes, calls, objects, registrations, exports, arithmetic};
+  return {file, exposed, bindingsUsed, metrics, hooks, writes, calls, objects, registrations, exports, arithmetic};
 }
 
 process.stdout.write(JSON.stringify(process.argv.slice(2).map(analyze)));

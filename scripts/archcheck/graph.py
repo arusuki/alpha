@@ -4,10 +4,12 @@ import re
 
 import callbacks
 import database
+import endpoints
 import imports
 import network
 import quality
 import relations
+import routes
 import states as lifecycle
 
 
@@ -24,7 +26,7 @@ def paths_to(start, calls, effects):
                 queue.append((e['to'], chain+[e]))
 
 
-def analyze(records, files, rules):
+def analyze(records, files, rules, tests=(), fixtures=()):
     edges, findings, functions = [], [], {}
     receivers = defaultdict(list)
     calls, remote, writes = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -106,12 +108,16 @@ def analyze(records, files, rules):
             paths = [by_role['http'], by_role['background']]
             emit('ENTRY', writer+' / '+field, 2, [e['loc'] for path in paths for e in path],
                  'HTTP 处理函数和后台协程均可达此写入点', paths=paths)
-    budgets = quality.analyze(records, files, rules, edge, emit, [e for e in edges if e['kind']=='http'])
-    routes = defaultdict(list)
+    relations.test_only(tests, functions, packages, emit)
+    budgets, reports = quality.analyze(records, files, rules, edge, emit)
+    requests = [e for e in edges if e['kind']=='http']
+    actions = routes.analyze(records, reports, edge, emit, requests)
+    endpoints.analyze(records, reports, requests, tests, fixtures, actions, edge, emit)
+    literals = defaultdict(list)
     for e in edges:
         if e['kind'] == 'route':
-            routes[e['to']].append(e)
-    for url, uses in routes.items():
+            literals[e['to']].append(e)
+    for url, uses in literals.items():
         symbols = sorted({e['from'] for e in uses})
         if len(symbols) >= rules['route_mentions']:
             emit('ROUTE', url, len(symbols), [e['loc'] for e in uses],

@@ -46,12 +46,18 @@ func (s *source) relations(f *function, n ast.Node) {
 			}
 		case "HandleFunc", "Handle":
 			if len(x.Args) > 0 {
-				_, path, ok := strings.Cut(s.sqlConstant(x.Args[0]), " ")
+				method, path, ok := strings.Cut(s.sqlConstant(x.Args[0]), " ")
 				if !ok {
-					path = s.sqlConstant(x.Args[0])
+					path, method = method, ""
 				}
 				if strings.HasPrefix(path, "/api/") {
 					f.Actions = append(f.Actions, lexeme{path, s.line(x)})
+					site := endpoint{routeKey: routeKey{Method: method, Path: path}, Line: s.line(x)}
+					if len(x.Args) == 2 {
+						site.Target = s.target(x.Args[1])
+						site.Registration = true
+						f.Endpoints = append(f.Endpoints, site)
+					}
 				}
 			}
 		}

@@ -119,6 +119,7 @@ func (s *Server) boundControl(r *http.Request) bool {
 }
 
 func (s *Server) management(w http.ResponseWriter, r *http.Request) (int, any, error) {
+	// archcheck:external POST /api/webhooks/github
 	if r.URL.Path == updates.WebhookPath {
 		return s.Hub.Updates.Webhook(w, r)
 	}

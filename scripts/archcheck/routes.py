@@ -7,7 +7,7 @@ FAMILY = re.compile(r'\^(/api/[\w/-]+)/\([^()]+\)\((/[\w/-]+(?:\|/[\w/-]+)*)\)\?
 
 
 def analyze(records, reports, edge, emit, remote=()):
-    functions = {}
+    functions, known = {}, set()
     matchers = defaultdict(set)
     actions = defaultdict(lambda: defaultdict(list))
     patterns = defaultdict(set)
@@ -30,6 +30,7 @@ def analyze(records, reports, edge, emit, remote=()):
             for suffix in suffixes.split('|'):
                 actions[base][suffix].append(loc)
 
+    declared = {h['Text'] for r in records for h in r.get('External', [])}
     for base in sorted(actions):
         routes = actions[base]
         roots = {fn for binding in patterns[base] for fn in matchers[binding]}
@@ -51,7 +52,7 @@ def analyze(records, reports, edge, emit, remote=()):
                 cases[suffix].append(loc)
                 edge(name, base+'/{id}'+suffix, 'dispatch', loc)
         for r in reports:
-            for fn, url, line in r['calls']:
+            for fn, url, line, _ in r['calls']:
                 match = re.fullmatch(re.escape(base)+r'/[^/]+(/[\w/-]+)(?:\{\})?', url)
                 if match:
                     loc = f"{r['file']}:{line}"
@@ -64,10 +65,14 @@ def analyze(records, reports, edge, emit, remote=()):
                 clients[match[1]].append(request['loc'])
         for action in sorted(cases.keys() | routes.keys() | clients.keys()):
             sources = {'处理函数': cases[action], '路由': routes[action]}
-            if clients:
+            path = base+'/{id}'+action
+            if cases[action] and routes[action]:
+                known.add(path)
+            if path not in declared or path not in known:
                 sources['调用方'] = clients[action]
             missing = [key for key, locs in sources.items() if not locs]
             if missing:
-                emit('API_CONTRACT', base+'/{id}'+action, len(missing),
+                emit('API_CONTRACT', path, len(missing),
                      [loc for locs in sources.values() for loc in locs],
                      '未识别'+ '、'.join(missing)+'。先核对动态和外部调用，再删除失用入口或补齐分发与调用。')
+    return known

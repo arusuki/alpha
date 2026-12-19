@@ -9,6 +9,10 @@ def analyze(functions, edge, lock_sites):
         for call in fn['Calls'] or []:
             if not call['Spawn']:
                 callers[call['Target']].append((name, call))
+        for site in fn.get('Dynamic') or []:
+            if not site['Spawn'] and site.get('Arguments'):
+                for target in sorted({t['Target'] for t in site['Targets'] or []}):
+                    callers[target].append((name, site['Arguments']))
         for effect in fn.get('Network') or []:
             todo.append((name, effect, effect['Method'], effect['Path'],
                          effect['MethodArg'], effect['PathArg']))
@@ -40,4 +44,6 @@ def analyze(functions, edge, lock_sites):
                 return (values[i], params[i]) if i < len(params) else ('?', -1)
             verb, mi = bind(m, method)
             address, pi = bind(p, path)
-            todo.append((caller, call, verb, address, mi, pi))
+            alternatives = call.get('Paths', {}).get(str(p))
+            for candidate in alternatives or [address]:
+                todo.append((caller, call, verb, candidate, mi, pi))

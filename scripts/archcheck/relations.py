@@ -89,12 +89,13 @@ def client_models(records, reports, minimum, emit):
 
 
 def frontend(reports, edge, emit, limit):
+    unused_bindings(reports, emit)
     state_writers(reports, edge, emit)
     exports = {ui:(methods,f"{r['file']}:{line}") for r in reports for ui,methods,line in r['exports']}
     registered = set()
     for r in reports:
         resources = defaultdict(list)
-        for fn, url, line in r['calls']:
+        for fn, url, line, _ in r['calls']:
             loc = f"{r['file']}:{line}"
             edge(fn, url, 'request', loc)
             domain = url.split('/')[2]
@@ -141,3 +142,38 @@ def state_groups(reports, limit, emit):
                      [loc for group in groups for key in group for loc in sites[root, key]],
                      '独立写入组 '+ '、'.join(' / '.join(g) for g in groups)+
                      '。按实际生命周期核对是否应拆分状态对象。', groups=groups)
+
+
+def test_only(tests, functions, packages, emit):
+    uses = defaultdict(list)
+    for test in tests:
+        for item in test.get('TestRefs', []):
+            uses[item['Text']].append(f"{test['File']}:{item['Line']}")
+    for name, sites in uses.items():
+        fn = functions.get(name)
+        if not fn or not fn['file'].startswith('internal/'):
+            continue
+        if packages.get(fn['file'].rsplit('/', 1)[0], {}).get('role') == 'testing':
+            continue
+        if fn['HTTP'] and name.endswith('.ServeHTTP'):
+            continue  # net/http.Handler is outside the project type graph.
+        emit('GO_TEST_ONLY', name, 1, [fn['loc'], *sites],
+             f'仅在 Go 测试中发现 {len(sites)} 处引用，未发现生产引用。核实接口隐式调用。')
+
+
+def unused_bindings(reports, emit):
+    used = defaultdict(set)
+    for r in reports:
+        for name, field in r['bindingsUsed']:
+            used[name].add(field)
+    for r in reports:
+        for name, field, line in r['exposed']:
+            if field:
+                # An escaped module or computed access may consume any member.
+                if not used[name] or None in used[name] or field in used[name]:
+                    continue
+            elif name in used:
+                continue
+            symbol = name + ('.'+str(field) if field else '')
+            emit('JS_UNUSED', r['file']+' / '+symbol, 1, [f"{r['file']}:{line}"],
+                 '未识别到生产脚本引用。核对页面内联代码和动态访问后，清理多余导出或顶层绑定。')

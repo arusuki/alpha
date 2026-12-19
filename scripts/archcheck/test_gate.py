@@ -123,3 +123,38 @@ class ProgressTest(unittest.TestCase):
         self.assertEqual([f['rule'] for f in staged['findings']], ['JS_SHARED'])
         self.assertIn('js:cart.lines', staged['affected'])
         self.assertEqual(len(staged['resources']['js:cart.lines']['assign']), 2)
+
+    def test_fixtures_and_external_hints_use_the_selected_tree(self):
+        (self.root/'rules.json').write_bytes((HERE/'rules.json').read_bytes())
+        (self.root/'tests').mkdir()
+        mock = self.root/'tests/test_orders.py'
+        fixture = """class Handler:
+    def do_GET(self):
+        if self.path == '/api/orders':
+            return self.respond(dict(items=[]))
+"""
+        mock.write_text(fixture)
+        test = self.source.with_name('orders_test.go')
+        test.write_text('package storage; func test(){expect(404,"POST","/api/removed")}')
+        self.git('add', 'tests', 'internal')
+        body = '''import "net/http"
+// archcheck:external GET /api/orders
+func serve(r *http.Request)(int,any,error) {
+    switch r.URL.Path {case "/api/orders":
+        switch r.Method {case "GET":return 200,map[string]int{"items":1},nil}
+    }
+    return 404,nil,nil
+}'''
+        self.baseline(body)
+        self.write(body.replace('// archcheck:external GET /api/orders', ''))
+        mock.write_text(fixture.replace('items=', 'expired='))
+        test.write_text(test.read_text().replace('404', '403'))
+        self.git('add', 'tests', 'internal')
+        self.write(body)
+        mock.write_text(fixture)
+        test.write_text(test.read_text().replace('403','404'))
+        result = self.check(1, '--changed', '--staged')
+        self.assertEqual({f['rule'] for f in result['findings']}, {'API_UNUSED','API_TEST','API_MOCK'})
+        self.assertEqual(result['baseline_score'], 100)
+        self.assertIn('GET /api/orders', result['affected'])
+        self.assertTrue(self.check(0, '--changed')['passed'])

@@ -177,3 +177,78 @@ func (s *source) indexHTTP(lhs, rhs ast.Expr) {
 		}
 	}
 }
+
+// Keep a path parameter traceable when the caller adds a query string.
+func (s *source) withoutQuery(original ast.Expr) ast.Expr {
+	x := original
+	for {
+		add, ok := x.(*ast.BinaryExpr)
+		if !ok || add.Op != token.ADD {
+			return original
+		}
+		if strings.HasPrefix(s.sqlConstant(add.Y), "?") {
+			return add.X
+		}
+		x = add.X
+	}
+}
+
+type pathKey struct {
+	root types.Object
+	expr string
+}
+
+func (s *source) pathKey(x ast.Expr) pathKey {
+	root := x
+	for {
+		switch v := root.(type) {
+		case *ast.SelectorExpr:
+			root = v.X
+		case *ast.IndexExpr:
+			root = v.X
+		default:
+			return pathKey{s.object(root), types.ExprString(x)}
+		}
+	}
+}
+
+// Resolve local alternatives such as a node-specific endpoint or a rewritten
+// proxy path whose final segment is compared against a finite set of literals.
+func (s *source) localPaths(body *ast.BlockStmt) map[pathKey][]string {
+	values := map[pathKey][]string{}
+	options := map[pathKey][]string{}
+	var assignments []*ast.AssignStmt
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.BinaryExpr:
+			if v.Op == token.NEQ || v.Op == token.EQL {
+				if name := s.sqlConstant(v.Y); name != "" && !strings.Contains(name, "/") {
+					key := s.pathKey(v.X)
+					options[key] = append(options[key], name)
+				}
+			}
+		case *ast.AssignStmt:
+			if len(v.Lhs) == len(v.Rhs) {
+				assignments = append(assignments, v)
+			}
+		}
+		return true
+	})
+	for _, a := range assignments {
+		for i, x := range a.Rhs {
+			key := s.pathKey(a.Lhs[i])
+			if path := s.sqlConstant(x); strings.HasPrefix(path, "/api/") {
+				values[key] = append(values[key], path)
+			} else if add, ok := x.(*ast.BinaryExpr); ok && add.Op == token.ADD {
+				if prefix := s.sqlConstant(add.X); strings.HasPrefix(prefix, "/api/") && strings.HasSuffix(prefix, "/") {
+					for _, name := range options[s.pathKey(add.Y)] {
+						values[key] = append(values[key], prefix+name)
+					}
+				}
+			}
+		}
+	}
+	return values
+}
