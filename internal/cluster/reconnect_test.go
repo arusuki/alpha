@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ func TestWorkerManualReconnectCredentialsPermissionsAndShutdown(t *testing.T) {
 	add(t, f, w, s, "Worker")
 	path := "/api/cluster/nodes/" + w.ID + "/reconnect"
 	var calls atomic.Int32
-	w.Inventory = func() (Inventory, error) {
+	w.Inventory = func(context.Context) (Inventory, error) {
 		calls.Add(1)
 		return Inventory{Containers: []Container{}}, nil
 	}

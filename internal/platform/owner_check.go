@@ -1,13 +1,26 @@
 package platform
 
 import (
+	"context"
 	"database/sql"
 
 	"project-alpha/internal/httpapi"
 )
 
-// CheckContainerOwner includes the latest scanned containers that have not yet
-// been imported. Explicit overlays override Docker labels, including empty ones.
+func (d *Database) ContainerOwner(id, fallback string) (string, error) {
+	var owner string
+	err := d.SQL.QueryRow("SELECT owner FROM owners WHERE container_id=?", id).Scan(&owner)
+	if err == sql.ErrNoRows {
+		return fallback, nil
+	}
+	return owner, err
+}
+
+func ClearContainerOwner(tx *sql.Tx, username string) error {
+	_, err := tx.Exec("UPDATE owners SET owner='' WHERE owner=? AND owner<>''", username)
+	return err
+}
+
 func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	if owner == "" {
 		return nil
@@ -17,14 +30,6 @@ func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	if err != nil {
 		return err
 	}
-	if !conflict {
-		ids, err := d.ScannedOwnerIDs(tx, owner, false)
-		if err != nil {
-			return err
-		}
-		delete(ids, id)
-		conflict = len(ids) > 0
-	}
 	if conflict {
 		return httpapi.NewError(409, "该使用者在此 node 已有容器；每个用户每个节点最多一个容器")
 	}
@@ -32,6 +37,13 @@ func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 }
 
 func (d *Database) SetContainerOwner(tx *sql.Tx, id, owner string) error {
+	var child bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM rootless_container_owners WHERE container_id=?)", id).Scan(&child); err != nil {
+		return err
+	}
+	if child {
+		return httpapi.NewError(409, "rootless 子容器不能同时登记为主容器")
+	}
 	if err := d.CheckContainerOwner(tx, id, owner); err != nil {
 		return err
 	}
@@ -40,7 +52,7 @@ func (d *Database) SetContainerOwner(tx *sql.Tx, id, owner string) error {
 }
 
 func ContainerOwners(q Queryer) (map[string]string, error) {
-	rows, err := Rows(q, ContainerOwnersSQL)
+	rows, err := Rows(q, containerOwnersSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -49,4 +61,13 @@ func ContainerOwners(q Queryer) (map[string]string, error) {
 		owners[row["container_id"].(string)] = row["owner"].(string)
 	}
 	return owners, nil
+}
+
+func (d *Database) OwnedContainer(ctx context.Context, owner string) (string, error) {
+	var id string
+	err := d.SQL.QueryRowContext(ctx, "SELECT container_id FROM owners WHERE owner=?", owner).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return id, err
 }

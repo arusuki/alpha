@@ -2,7 +2,6 @@ package gpu
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,32 +12,6 @@ import (
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
-
-type RootlessOwnership struct {
-	ContainerID      string  `json:"container_id"`
-	OwnerContainerID string  `json:"owner_container_id"`
-	Owner            string  `json:"owner"`
-	UpdatedAt        float64 `json:"updated_at"`
-	Actor            string  `json:"actor"`
-}
-
-func RootlessOwnerships(db *platform.Database) ([]RootlessOwnership, error) {
-	rows, err := db.SQL.Query(`SELECT r.container_id,r.owner_container_id,o.owner,r.updated_at,r.actor
- FROM rootless_container_owners r JOIN owners o ON o.container_id=r.owner_container_id ORDER BY r.container_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []RootlessOwnership{}
-	for rows.Next() {
-		var row RootlessOwnership
-		if err := rows.Scan(&row.ContainerID, &row.OwnerContainerID, &row.Owner, &row.UpdatedAt, &row.Actor); err != nil {
-			return nil, err
-		}
-		out = append(out, row)
-	}
-	return out, rows.Err()
-}
 
 // RootlessContainers verifies the configured engine rather than trusting names,
 // labels, or a caller-supplied socket. Stopped containers can also be assigned.
@@ -92,50 +65,12 @@ func SetRootlessOwners(ctx context.Context, db *platform.Database, ids []string,
 			}
 		}
 	}
-	return db.Transaction(func(tx *sql.Tx) error {
-		parent := ""
-		if owner != "" {
-			err := tx.QueryRow("SELECT container_id FROM owners WHERE owner=?", owner).Scan(&parent)
-			if err == sql.ErrNoRows {
-				return httpapi.NewError(400, "该使用者在本节点没有已归属的主容器")
-			}
-			if err != nil {
-				return err
-			}
-			for _, id := range ids {
-				var primary bool
-				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM owners WHERE container_id=? UNION ALL SELECT 1 FROM managed_containers WHERE id=?)", id, id).Scan(&primary); err != nil {
-					return err
-				}
-				if primary {
-					return httpapi.NewError(409, "主容器不能登记为 rootless 子容器: "+id)
-				}
-			}
-		}
-		if dryRun {
-			return nil
-		}
-		for _, id := range ids {
-			if owner == "" {
-				if _, err := tx.Exec("DELETE FROM rootless_container_owners WHERE container_id=?", id); err != nil {
-					return err
-				}
-			} else if _, err := tx.Exec(`INSERT INTO rootless_container_owners(container_id,owner_container_id,updated_at,actor) VALUES(?,?,?,?)
- ON CONFLICT(container_id) DO UPDATE SET owner_container_id=excluded.owner_container_id,updated_at=excluded.updated_at,actor=excluded.actor`, id, parent, platform.Now(), actor); err != nil {
-				return err
-			}
-		}
-		detail, err := json.Marshal(map[string]any{"container_ids": ids, "owner": owner, "owner_container_id": parent})
-		if err != nil {
-			return err
-		}
-		return platform.Audit(tx, actor, "rootless.owner", string(detail))
-	})
+	return db.SetRootlessOwners(ids, owner, actor, dryRun)
 }
 
 func (m *Monitor) rootlessOwners(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if r.Method == http.MethodGet {
-		rows, err := RootlessOwnerships(m.db)
+		rows, err := m.db.RootlessOwnerships()
 		return 200, map[string]any{"owners": rows}, err
 	}
 	if r.Method != http.MethodPut && r.Method != http.MethodDelete {

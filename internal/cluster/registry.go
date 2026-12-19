@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"net/http"
-	"strings"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
@@ -45,21 +43,18 @@ func (h *Control) RegistryDispatch(ctx context.Context, req registry.Request) (a
 		if registration.InvitationCode != req.Invitation {
 			return nil, httpapi.NewError(400, "邀请码不匹配")
 		}
-		m, err := h.Members.RegisterRegistry(registration, req.Token)
+		m, err := h.Members.RegisterRegistry(ctx, registration, req.Token)
 		if err != nil {
 			return nil, err
 		}
 		return map[string]string{"id": m.ID, "username": m.Username}, nil
 	case "resources", "retry":
-		r, _ := http.NewRequestWithContext(ctx, "POST", "http://control/api/members/me/"+req.Action, strings.NewReader("{}"))
-		r.Header.Set("Authorization", "Bearer "+req.Token)
-		r.Header.Set("Content-Type", "application/json")
-		id, err := h.memberID(r)
+		id, err := memberID(h.DB.SQL, req.Token)
 		if err != nil {
 			return nil, err
 		}
 		if req.Action == "retry" {
-			_, value, err := h.dispatchMemberResource(nil, r, id, "retry", false, id)
+			_, value, err := h.submit(ctx, memberAction{id: id, actor: id, action: "retry"})
 			return value, err
 		}
 		return h.memberResources(id)

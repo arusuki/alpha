@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -19,6 +18,7 @@ const (
 	planLabel   = opsLabel + ".mounts"
 	opsEndpoint = "unix:///var/run/docker.sock"
 	opsHelper   = "/opt/alpha-workspace"
+	indexSocket = "/run/alpha-index.sock"
 )
 
 var dockerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -30,35 +30,43 @@ type workspaceSource struct {
 }
 
 type workspaceTarget struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
-	Sources []workspaceSource `json:"sources"`
-	Warning string            `json:"warning,omitempty"`
-	started string
+	Owner     string            `json:"owner,omitempty"`
+	ID        string            `json:"id"`
+	Name      string            `json:"-"`
+	Sources   []workspaceSource `json:"sources"`
+	Warning   string            `json:"warning,omitempty"`
+	started   string
+	resources []diskResource
+	stopped   bool
 }
 
 type workspacePlan struct {
-	targets []workspaceTarget
-	mounts  []string
-	digest  string
-	image   string
+	targets   []workspaceTarget
+	resources []diskResource
+	mounts    []string
+	digest    string
+	image     string
 }
 
 type inspectedTarget struct {
-	ID, Name, Status, Started string
-	Driver                    map[string]string
-	Mounts                    []struct{ Type, Source, Destination string }
-	Internal                  bool
+	ID, Name, Status, Started, LogPath string
+	Driver                             map[string]string
+	Mounts                             []struct{ Type, Source, Destination string }
+	Internal                           bool
 }
 
 // Request only mount and identity metadata. Never pass a container's environment to the browser.
-const targetFormat = `{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},"started":{{json .State.StartedAt}},"driver":{{json .GraphDriver.Data}},"mounts":{{json .Mounts}},"internal":{{if or (index .Config.Labels "project-alpha.storage-workspace") (index .Config.Labels "project-alpha.scan-helper")}}true{{else}}false{{end}}}`
+const targetFormat = `{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},"started":{{json .State.StartedAt}},"logPath":{{json .LogPath}},"driver":{{json .GraphDriver.Data}},"mounts":{{json .Mounts}},"internal":{{if index .Config.Labels "project-alpha.storage-workspace"}}true{{else}}false{{end}}}`
 
 func (node *nodeWorkspace) docker(ctx context.Context, args ...string) (string, error) {
 	return node.run(ctx, append([]string{"--host", opsEndpoint}, args...), 15)
 }
 
 func (node *nodeWorkspace) inspect(ctx context.Context, ids []string) ([]workspaceTarget, error) {
+	return node.inspectTargets(ctx, ids, false)
+}
+
+func (node *nodeWorkspace) inspectTargets(ctx context.Context, ids []string, inventory bool) ([]workspaceTarget, error) {
 	args := []string{"container", "inspect", "--format", targetFormat}
 	raw, err := node.docker(ctx, append(args, ids...)...)
 	if err != nil {
@@ -68,7 +76,7 @@ func (node *nodeWorkspace) inspect(ctx context.Context, ids []string) ([]workspa
 	targets := make([]workspaceTarget, 0, len(ids))
 	for _, id := range ids {
 		var c inspectedTarget
-		if err := decoder.Decode(&c); err != nil || c.ID != id || c.Internal || c.Status != "running" || c.Started == "" {
+		if err := decoder.Decode(&c); err != nil || c.ID != id || c.Internal || !inventory && c.Status != "running" || c.Started == "" {
 			return nil, fmt.Errorf("容器列表已变化或无法核实，请刷新重试")
 		}
 		c.Name = strings.TrimPrefix(c.Name, "/")
@@ -82,22 +90,43 @@ func (node *nodeWorkspace) inspect(ctx context.Context, ids []string) ([]workspa
 
 func (c inspectedTarget) target() workspaceTarget {
 	t := workspaceTarget{ID: c.ID, Name: c.Name, started: c.Started, Sources: []workspaceSource{}}
+	t.stopped = c.Status != "running"
 	prefix := "/mnt/" + c.Name
 	if merged := c.Driver["MergedDir"]; validMountSource(merged) && filepath.Base(merged) == "merged" {
 		t.Sources = append(t.Sources, workspaceSource{"/", prefix + "/rootfs", merged})
 	} else {
 		t.Warning = "Docker 未提供可挂载的合并根目录"
 	}
+	upper := c.Driver["UpperDir"]
+	t.resources = append(t.resources, diskResource{path: upper, kind: "可写层"})
+	for _, layer := range filepath.SplitList(c.Driver["LowerDir"]) {
+		if filepath.Base(layer) == "diff" && validMountSource(layer) {
+			t.resources = append(t.resources, diskResource{path: layer, kind: "镜像层"})
+		}
+	}
+	if c.LogPath != "" {
+		t.resources = append(t.resources, diskResource{path: filepath.Dir(c.LogPath), kind: "日志及容器数据"})
+	}
 	for _, m := range c.Mounts {
 		if (m.Type != "bind" && m.Type != "volume") || !validMountSource(m.Source) {
 			continue
 		}
+		t.resources = append(t.resources, diskResource{path: m.Source, kind: "挂载", destination: m.Destination})
 		switch m.Destination {
 		case "/workspace", "/home", "/data":
 			t.Sources = append(t.Sources, workspaceSource{m.Destination, prefix + m.Destination, m.Source})
 		}
 	}
+	slices.SortFunc(t.resources, func(a, b diskResource) int {
+		if a.path != b.path {
+			return strings.Compare(a.path, b.path)
+		}
+		return strings.Compare(a.destination, b.destination)
+	})
 	slices.SortFunc(t.Sources, func(a, b workspaceSource) int { return strings.Compare(a.Destination, b.Destination) })
+	if validMountSource(upper) {
+		t.Sources = append(t.Sources, workspaceSource{"可写层", prefix + "/upper", upper})
+	}
 	return t
 }
 
@@ -106,7 +135,7 @@ func validMountSource(path string) bool {
 		return false
 	}
 	for _, root := range []string{"/dev", "/proc", "/sys", "/run", "/var/run", "/etc"} {
-		if within(path, root) {
+		if path == root || strings.HasPrefix(path, root+"/") {
 			return false
 		}
 	}
@@ -114,12 +143,8 @@ func validMountSource(path string) bool {
 }
 
 func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
-	var plan workspacePlan
-	out, err := node.docker(ctx, "ps", "--filter", "status=running", "--no-trunc", "--format", inventoryFormat)
-	if err != nil {
-		return plan, err
-	}
-	list, err := parseDockerInventory(out)
+	plan := workspacePlan{targets: []workspaceTarget{}}
+	list, err := dockerInventory(ctx, node.run, 15)
 	if err != nil {
 		return plan, err
 	}
@@ -130,7 +155,7 @@ func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
 	slices.Sort(ids)
 	for len(ids) > 0 {
 		count := min(64, len(ids))
-		targets, err := node.inspect(ctx, ids[:count])
+		targets, err := node.inspectTargets(ctx, ids[:count], true)
 		if err != nil {
 			return plan, err
 		}
@@ -138,42 +163,46 @@ func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
 		ids = ids[count:]
 	}
 	slices.SortFunc(plan.targets, func(a, b workspaceTarget) int { return strings.Compare(a.Name, b.Name) })
-	plan.image = os.Getenv("PROJECT_ALPHA_WORKSPACE_IMAGE")
-	if plan.image == "" {
-		plan.image = "python:3.12-slim-bookworm"
-	}
+	plan.image = workspaceImage()
 	hash := sha256.New()
 	fmt.Fprintln(hash, plan.image)
+	plan.prepareMounts(Filesystems())
 	for _, target := range plan.targets {
 		fmt.Fprintln(hash, target.ID, target.Name, target.started)
-		for _, src := range target.Sources {
-			mount := "type=bind,src=" + src.source + ",dst=" + src.Alias + ",readonly,bind-recursive=disabled"
-			plan.mounts = append(plan.mounts, mount)
-			fmt.Fprintln(hash, mount)
-		}
+	}
+	for _, resource := range plan.resources {
+		fmt.Fprintln(hash, resource.id, resource.path, resource.kind, resource.destination)
+	}
+	for _, mount := range plan.mounts {
+		fmt.Fprintln(hash, mount)
 	}
 	plan.digest = fmt.Sprintf("%x", hash.Sum(nil))
 	return plan, nil
 }
 
-func (plan workspacePlan) runArgs(owner string) ([]string, error) {
-	if len(plan.mounts) == 0 {
-		return nil, fmt.Errorf("当前节点没有可挂载的业务容器")
+func workspaceImage() string {
+	if image := os.Getenv("PROJECT_ALPHA_WORKSPACE_IMAGE"); image != "" {
+		return image
 	}
+	return "python:3.12-slim-bookworm"
+}
+
+func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 	executable, err := os.Executable()
 	if err != nil || !validMountSource(executable) || strings.HasSuffix(executable, " (deleted)") {
 		return nil, fmt.Errorf("无法挂载当前运维程序，请重启 worker 后重试")
 	}
 	args := []string{
-		"run", "--detach", "--rm", "--pull", "never", "--read-only", "--network", "none",
-		"--name", opsName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,
+		"run", "--rm", "--pull", "never", "--read-only", "--network", "none",
 		"--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
 		"--pids-limit", "32", "--memory", "128m", "--cpus", "0.25", "--log-driver", "none",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
 		"--env", "GOMAXPROCS=1", "--env", "GOMEMLIMIT=80MiB", "--mount", "type=bind,src=" + executable + ",dst=" + opsHelper + ",readonly",
+		"--detach", "--name", opsName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,
+		"--mount", "type=bind,src=" + socket + ",dst=" + indexSocket + ",readonly",
 	}
 	for _, mount := range plan.mounts {
 		args = append(args, "--mount", mount)
 	}
-	return append(args, "--entrypoint", "/bin/sleep", plan.image, strconv.Itoa(int(opsLifetime.Seconds()))), nil
+	return append(args, "--entrypoint", opsHelper, plan.image, "workspace-helper", "index"), nil
 }

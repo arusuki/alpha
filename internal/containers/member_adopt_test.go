@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/httpapi"
+
 	"project-alpha/internal/platform"
 )
 
@@ -92,7 +94,7 @@ func TestAdoptionRejectsSecondContainerForOwner(t *testing.T) {
 func TestCandidatesListOnlyManagedContainersWithoutDocker(t *testing.T) {
 	h, f, _ := fixture(t)
 	id := strings.Repeat("3", 32)
-	candidates, err := h.candidates()
+	candidates, err := candidates(h.db.SQL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +112,7 @@ func TestCandidatesListOnlyManagedContainersWithoutDocker(t *testing.T) {
 	f.calls = nil
 	status, listed := call(h, "GET", "/api/containers/candidates", "", admin)
 	var result struct {
-		Containers []candidate `json:"containers"`
+		Containers []httpapi.ContainerCandidate `json:"containers"`
 	}
 	if err := json.Unmarshal([]byte(listed), &result); err != nil {
 		t.Fatal(err)

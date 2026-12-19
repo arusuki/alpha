@@ -28,34 +28,32 @@ import (
 )
 
 type Control struct {
-	closeOnce       sync.Once
-	linkRetries     map[string]bool // protected by linkMu
-	linkWake        chan struct{}
-	linkMu          sync.Mutex
-	linkCancel      context.CancelFunc
-	linkDone        chan struct{}
-	Mihomo          *mihomo.Control
-	mihomoLocal     *mihomo.Manager
-	Updates         *updates.Manager
-	updateTokenMu   sync.RWMutex
-	releaseWake     chan struct{}
-	releaseCancel   context.CancelFunc
-	releaseDone     chan struct{}
-	identity        string
-	nodeMu          sync.Mutex
-	nodesClosed     bool
-	registryMu      sync.Mutex
-	registryLinks   map[string]*registryLink
-	Bastion         *bastion.Handler
-	memberGates     sync.Map
-	provisionWake   chan struct{}
-	provisionCancel context.CancelFunc
-	provisionDone   chan struct{}
-	lockfile        *os.File
-	DB              *platform.Database
-	Members         *members.Handler
-	client          *http.Client
-	transport       *http.Transport
+	closeOnce     sync.Once
+	linkRetries   map[string]bool // protected by linkMu
+	linkWake      chan struct{}
+	linkMu        sync.Mutex
+	linkCancel    context.CancelFunc
+	linkDone      chan struct{}
+	Mihomo        *mihomo.Control
+	mihomoLocal   *mihomo.Manager
+	Updates       *updates.Manager
+	tokenFlights  sync.Map
+	failedTokens  sync.Map
+	releaseWake   chan struct{}
+	releaseCancel context.CancelFunc
+	releaseDone   chan struct{}
+	identity      string
+	nodeMu        sync.Mutex
+	nodesClosed   bool
+	registryMu    sync.Mutex
+	registryLinks map[string]*registryLink
+	Bastion       *bastion.Handler
+	memberProvision
+	lockfile  *os.File
+	DB        *platform.Database
+	Members   *members.Handler
+	client    *http.Client
+	transport *http.Transport
 }
 
 func NewControl(db *platform.Database) (*Control, error) {
@@ -158,17 +156,19 @@ func authenticate(r *http.Request, n Node, user platform.User) {
 }
 
 func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	info, err := h.nodeInfo(ctx, n)
 	if err == nil && n.ID != "" && info.ID == n.ID && info.ManagementProtocol == updates.Protocol {
-		// Existing probes deliver rotations when a worker becomes reachable again.
-		h.syncUpdateNode(ctx, n)
+		_, pending := h.failedTokens.Load(n.ID)
+		if pending || len(h.Updates.PendingForNode(n.ID)) > 0 {
+			h.wakeReleaseDelivery()
+		}
 	}
 	return info, err
 }
 
 func (h *Control) nodeInfo(ctx context.Context, n Node) (Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	var info Info
 	path, protocol := "/api/worker/info", Protocol
 	if n.Kind == "registry" {
@@ -181,12 +181,16 @@ func (h *Control) nodeInfo(ctx context.Context, n Node) (Info, error) {
 	return info, err
 }
 
+func (h *Control) ShareEntrance(host, port string) (bool, error) {
+	return bastion.ShareEntrance(h.DB.SQL, host, port)
+}
+
 func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if status, v, e := h.statusPublic(w, r); status != 0 || e != nil {
-		return status, v, e
+	if strings.HasPrefix(r.URL.Path, "/api/status/") {
+		return h.statusPublic(w, r)
 	}
-	if status, v, e := h.memberPublic(w, r); status != 0 || e != nil {
-		return status, v, e
+	if strings.HasPrefix(r.URL.Path, "/api/members/me/") {
+		return h.memberPublic(w, r)
 	}
 	return h.Members.DispatchPublic(w, r)
 }
@@ -227,9 +231,6 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	}
 	if r.URL.Path == "/api/cluster/overview" && r.Method == "GET" {
 		return h.overview(r, user)
-	}
-	if r.URL.Path == "/api/cluster/scan-schedule" && r.Method == "POST" {
-		return h.distributeScanSchedule(w, r, user)
 	}
 	return dispatchNodes(h, w, r, user)
 }
@@ -301,8 +302,11 @@ func removeNode(h *Control, n Node, user platform.User) (int, any, error) {
 		}
 		return platform.Audit(tx, user.Username, "cluster.node.remove", n.Name+" / "+n.ID)
 	})
-	if err == nil && n.Kind == "registry" {
-		h.stopRegistry(n.ID)
+	if err == nil {
+		h.failedTokens.Delete(n.ID)
+		if n.Kind == "registry" {
+			h.stopRegistry(n.ID)
+		}
 	}
 	return 200, map[string]bool{"ok": true}, err
 }
@@ -347,11 +351,6 @@ func proxyOperation(h *Control, w http.ResponseWriter, r *http.Request, user pla
 }
 
 func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform.User, id string) (int, any, error) {
-	h.nodeMu.Lock()
-	defer h.nodeMu.Unlock()
-	if h.nodesClosed {
-		return 0, nil, httpapi.NewError(503, "总控正在关闭")
-	}
 	var value nodeInput
 	var previous Node
 	if err := httpapi.DecodeBody(w, r, &value); err != nil {
@@ -374,7 +373,7 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 		return 0, nil, err
 	}
 	n := Node{Kind: value.Kind, ID: id, Name: value.Name, URL: value.URL, InternalIP: value.InternalIP, Token: value.Token, CreatedAt: platform.Now()}
-	info, err := h.probe(r.Context(), n)
+	info, err := h.nodeInfo(r.Context(), n)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -382,7 +381,36 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 		return 0, nil, httpapi.NewError(409, "地址对应另一个节点；请将其作为新节点添加")
 	}
 	n.ID = info.ID
-	err = h.DB.Transaction(func(tx *sql.Tx) error {
+	saved, err := h.commitNode(n, previous, user)
+	if err != nil {
+		return 0, nil, err
+	}
+	if saved.Kind == "worker" {
+		_ = h.syncGitHubToken(r.Context(), saved)
+	}
+	if id == "" {
+		return 201, saved, nil
+	}
+	return 200, saved, nil
+}
+
+func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error) {
+	h.nodeMu.Lock()
+	defer h.nodeMu.Unlock()
+	if h.nodesClosed {
+		return Node{}, httpapi.NewError(503, "总控正在关闭")
+	}
+	id := previous.ID
+	if id != "" {
+		current, err := h.node(id)
+		if err != nil {
+			return Node{}, err
+		}
+		if current != previous {
+			return Node{}, httpapi.NewError(409, "节点已变更，请刷新后重试")
+		}
+	}
+	err := h.DB.Transaction(func(tx *sql.Tx) error {
 		var err error
 		action := "cluster.node.update"
 		if id == "" {
@@ -426,20 +454,13 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 		return platform.Audit(tx, user.Username, action, n.Name+" / "+n.ID)
 	})
 	if err != nil {
-		return 0, nil, err
+		return Node{}, err
 	}
 	n, err = h.node(n.ID)
-	if err == nil && n.Kind == "worker" {
-		_ = h.syncGitHubToken(r.Context(), n)
-	}
 	if err == nil && n.Kind == "registry" && (id == "" || n.URL != previous.URL || n.Token != previous.Token) {
 		h.startRegistry(n)
 	}
-	status := 200
-	if id == "" {
-		status = 201
-	}
-	return status, n, err
+	return n, err
 }
 
 // Owners are stable central member usernames, not platform login accounts.

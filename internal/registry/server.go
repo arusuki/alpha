@@ -10,17 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
-	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/updates"
@@ -44,10 +41,6 @@ type session struct {
 	Registered                              bool
 	Expires                                 float64
 }
-type attempt struct {
-	Count int
-	Since time.Time
-}
 type Server struct {
 	Mihomo   *mihomo.Manager
 	DB       *platform.Database
@@ -55,45 +48,19 @@ type Server struct {
 	Pass     string
 	Secure   bool
 	hosts    map[string]bool
-	mu       sync.Mutex
-	attempts map[string]attempt
+	attempts *httpapi.AttemptLimit
 	streams  chan struct{}
 }
 
 func NewServer(db *platform.Database, pass, token string, hosts []string, secure bool) *Server {
 	s := &Server{
 		DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass}, Pass: pass, Secure: secure,
-		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, attempts: map[string]attempt{}, streams: make(chan struct{}, 128),
+		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, attempts: httpapi.NewAttemptLimit(60, 4096), streams: make(chan struct{}, 128),
 	}
 	for _, host := range hosts {
 		s.hosts[strings.ToLower(host)] = true
 	}
 	return s
-}
-
-func (s *Server) allow(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	for key, a := range s.attempts {
-		if now.Sub(a.Since) >= 5*time.Minute {
-			delete(s.attempts, key)
-		}
-	}
-	a, exists := s.attempts[host]
-	if a.Count >= 60 || !exists && len(s.attempts) >= 4096 {
-		return false
-	}
-	if !exists {
-		a.Since = now
-	}
-	a.Count++
-	s.attempts[host] = a
-	return true
 }
 
 func (s *Server) session(r *http.Request, invitation string) (*session, error) {
@@ -103,7 +70,10 @@ func (s *Server) session(r *http.Request, invitation string) (*session, error) {
 	}
 	v := &session{Hash: digest(cookie.Value)}
 	err = s.DB.SQL.QueryRow(`SELECT csrf,resource_token,schema_json,registration,registered,expires_at FROM registry_sessions WHERE token_hash=? AND invitation_hash=? AND expires_at>?`, v.Hash, digest(invitation), platform.Now()).Scan(&v.CSRF, &v.Token, &v.Schema, &v.Registration, &v.Registered, &v.Expires)
-	return v, err
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 func (s *Server) createSession(w http.ResponseWriter, base, invitation string, schema json.RawMessage) (*session, error) {
@@ -139,26 +109,60 @@ func writeError(w http.ResponseWriter, err error) {
 	httpapi.WriteJSON(w, status, map[string]string{"error": message})
 }
 
+func (s *Server) boundControl(r *http.Request) bool {
+	var bound string
+	if err := s.DB.SQL.QueryRow("SELECT control_id FROM registry_control WHERE id=1").Scan(&bound); err != nil || bound == "" || r.Header.Get("X-Alpha-Control") != bound {
+		return false
+	}
+	id, err := s.DB.CheckMode("registry")
+	return err == nil && r.Header.Get("X-Alpha-Node") == id && s.Hub.Token != "" && hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.Hub.Token))
+}
+
+func (s *Server) management(w http.ResponseWriter, r *http.Request) (int, any, error) {
+	if r.URL.Path == updates.WebhookPath {
+		return s.Hub.Updates.Webhook(w, r)
+	}
+	if !s.boundControl(r) {
+		return 0, nil, httpapi.NewError(401, "管理接口仅允许已绑定的 control")
+	}
+	if strings.HasPrefix(r.URL.Path, mihomo.Path+"/") {
+		var user platform.User
+		if json.Unmarshal([]byte(r.Header.Get("X-Alpha-User")), &user) != nil || user.Role != "admin" {
+			return 0, nil, httpapi.NewError(401, "代理管理仅允许已绑定的 control 管理员")
+		}
+		if s.Mihomo == nil {
+			return 0, nil, httpapi.NewError(503, "代理管理未就绪")
+		}
+		return s.Mihomo.Dispatch(w, r)
+	}
+	return s.Hub.Updates.Dispatch(w, r)
+}
+
+const registrationSession = "/api/session"
+
+func validAction(action, method string) bool {
+	switch action {
+	case "", "/", "/app.js", "/clipboard.js", "/style.css", "/guide/tailscale-shared-machine.jpg", "/guide/clash-settings.png", "/guide/clash-bypass.png", registrationSession, "/api/events":
+		return method == "GET"
+	case "/api/register", "/api/retry", "/api/options":
+		return method == "POST"
+	}
+	return false
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, err := url.Parse("//" + r.Host)
-	if err != nil || host.User != nil || host.Path != "" || !s.hosts[strings.ToLower(host.Hostname())] {
+	if err != nil || host.User != nil || host.Path != "" || !s.hosts[strings.ToLower(host.Hostname())] || r.URL.RawQuery != "" || r.URL.RawPath != "" {
 		panic(http.ErrAbortHandler)
 	}
-	if strings.HasPrefix(r.URL.Path, mihomo.Path+"/") && r.URL.RawQuery == "" && r.URL.RawPath == "" {
-		var bound string
-		err := s.DB.SQL.QueryRow("SELECT control_id FROM registry_control WHERE id=1").Scan(&bound)
-		id, _ := s.DB.CheckMode("registry")
-		var user platform.User
-		if err != nil || bound == "" || r.Header.Get("X-Alpha-Control") != bound || r.Header.Get("X-Alpha-Node") != id || s.Hub.Token == "" || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.Hub.Token)) || json.Unmarshal([]byte(r.Header.Get("X-Alpha-User")), &user) != nil || user.Role != "admin" {
-			writeError(w, httpapi.NewError(401, "代理管理仅允许已绑定的 control 管理员"))
-			return
-		}
+	path := r.URL.Path
+	if path == LinkPath || path == InfoPath {
+		s.Hub.ServeHTTP(w, r)
+		return
+	}
+	if strings.HasPrefix(path, mihomo.Path+"/") || s.Hub.Updates != nil && (path == updates.WebhookPath || strings.HasPrefix(path, updates.Path+"/")) {
 		w.Header().Set("Cache-Control", "no-store")
-		if s.Mihomo == nil {
-			writeError(w, httpapi.NewError(503, "代理管理未就绪"))
-			return
-		}
-		status, value, err := s.Mihomo.Dispatch(w, r)
+		status, value, err := s.management(w, r)
 		if err != nil {
 			writeError(w, err)
 		} else {
@@ -166,46 +170,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if s.Hub.Updates != nil && r.URL.RawQuery == "" && r.URL.RawPath == "" {
-		if r.URL.Path == updates.WebhookPath {
-			status, value, err := s.Hub.Updates.Webhook(w, r)
-			if err != nil {
-				writeError(w, err)
-			} else {
-				httpapi.WriteJSON(w, status, value)
-			}
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, updates.Path+"/") {
-			var bound string
-			err := s.DB.SQL.QueryRow("SELECT control_id FROM registry_control WHERE id=1").Scan(&bound)
-			id, _ := s.DB.CheckMode("registry")
-			if err != nil || bound == "" || r.Header.Get("X-Alpha-Control") != bound || r.Header.Get("X-Alpha-Node") != id || !hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+s.Hub.Token)) {
-				writeError(w, httpapi.NewError(401, "管理接口仅允许已绑定的 control"))
-				return
-			}
-			status, value, err := s.Hub.Updates.Dispatch(w, r)
-			if err != nil {
-				writeError(w, err)
-			} else {
-				httpapi.WriteJSON(w, status, value)
-			}
-			return
-		}
-	}
-	if (r.URL.Path == LinkPath || r.URL.Path == InfoPath) && r.URL.RawQuery == "" && r.URL.RawPath == "" {
-		s.Hub.ServeHTTP(w, r)
-		return
-	}
-	match := entryPattern.FindStringSubmatch(r.URL.Path)
-	if match == nil || r.URL.RawPath != "" || r.URL.RawQuery != "" || !hmac.Equal([]byte(match[1]), []byte(s.Pass)) {
+	match := entryPattern.FindStringSubmatch(path)
+	if match == nil || !hmac.Equal([]byte(match[1]), []byte(s.Pass)) || !validAction(match[3], r.Method) {
 		panic(http.ErrAbortHandler)
 	}
-	base := "/registry/" + match[1] + "/" + match[2]
-	action := match[3]
-	if !((action == "" || action == "/" || action == "/app.js" || action == "/clipboard.js" || action == "/style.css" || action == "/guide/tailscale-shared-machine.jpg" || action == "/guide/clash-settings.png" || action == "/guide/clash-bypass.png" || action == "/api/session" || action == "/api/events") && r.Method == "GET" || (action == "/api/register" || action == "/api/retry" || action == "/api/options") && r.Method == "POST") {
-		panic(http.ErrAbortHandler)
-	}
+	s.serveEntry(w, r, "/registry/"+match[1]+"/"+match[2], match[2], match[3])
+}
+
+func (s *Server) serveEntry(w http.ResponseWriter, r *http.Request, base, invitation, action string) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -219,42 +191,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			panic(http.ErrAbortHandler)
 		}
 	}
-	v, err := s.session(r, match[2])
+	v, err := s.session(r, invitation)
 	if err != nil && err != sql.ErrNoRows {
 		writeError(w, err)
 		return
 	}
 	if action == "" || action == "/" {
-		if err == sql.ErrNoRows || (!v.Registered && v.Registration == "") {
-			if !s.allow(r) {
-				panic(http.ErrAbortHandler)
-			}
-			schema, e := s.Hub.Call(r.Context(), Request{Action: "validate", Invitation: match[2]})
-			if e != nil {
-				var api *httpapi.Error
-				if errors.As(e, &api) && api.Status == 400 {
-					panic(http.ErrAbortHandler)
-				}
-				writeError(w, e)
-				return
-			}
-			if err == sql.ErrNoRows {
-				_, err = s.createSession(w, base, match[2], schema)
-			} else {
-				_, err = s.DB.SQL.Exec("UPDATE registry_sessions SET schema_json=? WHERE token_hash=?", string(schema), v.Hash)
-			}
-			if err != nil {
-				writeError(w, err)
-				return
-			}
-		}
-		var body bytes.Buffer
-		if err = page.Execute(&body, struct{ Base string }{base}); err != nil {
-			writeError(w, err)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(body.Bytes())
+		s.servePage(w, r, base, invitation, v)
 		return
 	}
 	if err != nil {
@@ -263,6 +206,44 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" && !hmac.Equal([]byte(r.Header.Get("X-CSRF-Token")), []byte(v.CSRF)) {
 		panic(http.ErrAbortHandler)
 	}
+	s.serveAction(w, r, v, invitation, action)
+}
+
+func (s *Server) servePage(w http.ResponseWriter, r *http.Request, base, invitation string, v *session) {
+	var err error
+	if v == nil || (!v.Registered && v.Registration == "") {
+		if !s.attempts.Allow(r) {
+			panic(http.ErrAbortHandler)
+		}
+		schema, e := s.Hub.Call(r.Context(), Request{Action: "validate", Invitation: invitation})
+		if e != nil {
+			var api *httpapi.Error
+			if errors.As(e, &api) && api.Status == 400 {
+				panic(http.ErrAbortHandler)
+			}
+			writeError(w, e)
+			return
+		}
+		if v == nil {
+			_, err = s.createSession(w, base, invitation, schema)
+		} else {
+			_, err = s.DB.SQL.Exec("UPDATE registry_sessions SET schema_json=? WHERE token_hash=?", string(schema), v.Hash)
+		}
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	var body bytes.Buffer
+	if err = page.Execute(&body, struct{ Base string }{base}); err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(body.Bytes())
+}
+
+func (s *Server) serveAction(w http.ResponseWriter, r *http.Request, v *session, invitation, action string) {
 	switch action {
 	case "/clipboard.js":
 		body, err := web.Assets.ReadFile("clipboard.js")
@@ -288,11 +269,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", typ)
 		w.Write(body)
-	case "/api/session":
+	case registrationSession:
 		value := map[string]any{"schema": json.RawMessage(v.Schema), "csrf": v.CSRF, "submitted": v.Registered || v.Registration != "", "registered": v.Registered}
 		httpapi.WriteJSON(w, 200, value)
 	case "/api/options":
-		if !s.allow(r) {
+		if !s.attempts.Allow(r) {
 			writeError(w, httpapi.NewError(429, "请求过多，请稍后重试"))
 			return
 		}
@@ -304,28 +285,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body, _ := json.Marshal(input)
-		value, err := s.Hub.Call(r.Context(), Request{Action: "options", Invitation: match[2], Body: body})
+		value, err := s.Hub.Call(r.Context(), Request{Action: "options", Invitation: invitation, Body: body})
 		if err != nil {
 			writeError(w, err)
 			return
 		}
 		httpapi.WriteJSON(w, 200, value)
 	case "/api/register":
-		if !s.allow(r) {
+		if !s.attempts.Allow(r) {
 			writeError(w, httpapi.NewError(429, "请求过多，请在 5 分钟后重试"))
 			return
 		}
-		if err = s.register(w, r, v, match[2]); err != nil {
+		if err := s.register(w, r, v, invitation); err != nil {
 			writeError(w, err)
 			return
 		}
 		httpapi.WriteJSON(w, 200, map[string]any{"ok": true})
 	case "/api/retry":
-		if !v.Registered || !s.allow(r) {
+		if !v.Registered || !s.attempts.Allow(r) {
 			writeError(w, httpapi.NewError(409, "请等待当前注册完成后再重试资源分配"))
 			return
 		}
-		_, err = s.Hub.Call(r.Context(), Request{Action: "retry", Token: v.Token})
+		_, err := s.Hub.Call(r.Context(), Request{Action: "retry", Token: v.Token})
 		if err != nil {
 			writeError(w, err)
 			return
@@ -354,13 +335,13 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 	}
 	if v.Registration == "" {
 		raw, _ := json.Marshal(input)
-		var req members.Registration
+		var req httpapi.Registration
 		d := json.NewDecoder(bytes.NewReader(raw))
 		d.DisallowUnknownFields()
 		if err = d.Decode(&req); err != nil || req.InvitationCode != "" {
 			return httpapi.NewError(400, "注册字段无效；邀请码由入口提供")
 		}
-		if err := members.ValidatePassword(req.Password); err != nil {
+		if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 			return err
 		}
 		body, _ := json.Marshal(req)
@@ -392,7 +373,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 		}
 	}
 	// The invitation stays in the entry URL; only its digest is persisted here.
-	var registration members.Registration
+	var registration httpapi.Registration
 	plaintext, err := credentials.Decrypt(s.DB.Directory, "registry-registration.key", "registry.registration/"+v.Hash, v.Registration)
 	if err != nil {
 		return registrationStorageError()

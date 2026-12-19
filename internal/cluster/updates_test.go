@@ -162,6 +162,9 @@ func TestSharedGitHubTokenRotationAndOfflineDelivery(t *testing.T) {
 	if _, err := f.control.probe(context.Background(), n); err != nil {
 		t.Fatal(err)
 	}
+	for deadline := time.Now().Add(5 * time.Second); m.GitHubToken() != "rotated-token" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if m.GitHubToken() != "rotated-token" {
 		t.Fatal("reconnected node missed token rotation")
 	}
@@ -324,23 +327,30 @@ func TestOfflineWorkerDoesNotBlockReleaseAcknowledgement(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitRelease(t, workers[0], notice.Delivery)
+	for deadline := time.Now().Add(5 * time.Second); len(f.control.Updates.PendingForNode(offlineNode.ID)) > 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if len(f.control.Updates.PendingForNode(offlineNode.ID)) != 0 {
 		t.Fatal("reconnected worker remains pending")
 	}
 }
 
 func TestUpdateDeliveryIsIndependentAndTokenRotationIsOrdered(t *testing.T) {
-	m, err := updates.New(t.TempDir(), "control", strings.Repeat("a", 32))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer m.Close()
+	t.Run("wait", func(t *testing.T) { checkTokenRotation(t, false) })
+	t.Run("cancel-and-retry", func(t *testing.T) { checkTokenRotation(t, true) })
+}
+
+func checkTokenRotation(t *testing.T, cancelled bool) {
+	f := setup(t)
+	h := f.control
+	h.releaseCancel()
+	<-h.releaseDone
+	m := h.Updates
 	if err := m.SaveGitHubToken(1, "old-token", false); err != nil {
 		t.Fatal(err)
 	}
 	started, releaseSlow := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	defer once.Do(func() { close(releaseSlow) })
 	received := make(chan string, 4)
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -365,8 +375,18 @@ func TestUpdateDeliveryIsIndependentAndTokenRotationIsOrdered(t *testing.T) {
 	defer once.Do(func() { close(releaseSlow) })
 	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { httpapi.WriteJSON(w, 200, map[string]bool{"ok": true}) }))
 	defer fast.Close()
-	h := &Control{Updates: m, client: http.DefaultClient}
-	slowNode := Node{ID: "slow", URL: slow.URL}
+	node := func(id, url string) Node {
+		if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,'token',0,'worker','10.0.0.1')", id, id, url); err != nil {
+			t.Fatal(err)
+		}
+		n, err := h.node(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	slowNode := node("slow", slow.URL)
+	fastNode := node("fast", fast.URL)
 	slowDone := make(chan struct{})
 	go func() {
 		defer close(slowDone)
@@ -380,34 +400,47 @@ func TestUpdateDeliveryIsIndependentAndTokenRotationIsOrdered(t *testing.T) {
 	fastDone := make(chan struct{})
 	go func() {
 		defer close(fastDone)
-		h.syncUpdateNode(context.Background(), Node{ID: "fast", URL: fast.URL})
+		h.syncUpdateNode(context.Background(), fastNode)
 	}()
 	select {
 	case <-fastDone:
 	case <-time.After(time.Second):
 		t.Fatal("slow node blocked independent delivery")
 	}
+	if err := m.SaveGitHubToken(2, "new-token", false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	rotated := make(chan error, 1)
-	go func() {
-		h.updateTokenMu.Lock()
-		defer h.updateTokenMu.Unlock()
-		if err := m.SaveGitHubToken(2, "new-token", false); err != nil {
-			rotated <- err
-			return
-		}
-		rotated <- h.pushGitHubToken(context.Background(), slowNode, m.GitHubToken())
-	}()
+	go func() { rotated <- h.syncGitHubToken(ctx, slowNode) }()
 	select {
 	case err := <-rotated:
 		t.Fatal("rotation overtook in-flight token", err)
 	case <-time.After(20 * time.Millisecond):
 	}
+	if cancelled {
+		cancel()
+		if err := <-rotated; err == nil {
+			t.Fatal("cancelled rotation reported success")
+		}
+	}
 	once.Do(func() { close(releaseSlow) })
 	<-slowDone
-	if err := <-rotated; err != nil {
+	if cancelled {
+		if _, pending := h.failedTokens.Load(slowNode.ID); !pending {
+			t.Fatal("old response cleared pending rotation")
+		}
+		if err := h.syncGitHubToken(t.Context(), slowNode); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := <-rotated; err != nil {
 		t.Fatal(err)
 	}
+	if _, pending := h.failedTokens.Load(slowNode.ID); pending {
+		t.Fatal("retry did not clear pending rotation")
+	}
 	if first, second := <-received, <-received; first != "old-token" || second != "new-token" {
-		t.Fatal("stale token arrived after rotation", first, second)
+		t.Fatal("stale delivery", first, second)
 	}
 }

@@ -91,3 +91,18 @@ func TestOverviewCountsMembersInsteadOfImportedContainerNames(t *testing.T) {
 		t.Fatal("aggregation modified worker records")
 	}
 }
+
+func TestOverviewMarksFailedDockerInventoryPartial(t *testing.T) {
+	f := setup(t)
+	w, s := worker(t, strings.Repeat("d", 32), Inventory{DockerError: "offline", Containers: []Container{{ID: "kept", Managed: true}}}, nil)
+	add(t, f, w, s, "worker")
+	response := f.request(t, "GET", "/api/cluster/overview", nil)
+	requireStatus(t, response, 200)
+	var data struct {
+		Partial bool
+		Count   int `json:"container_count"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &data); err != nil || !data.Partial || data.Count != 1 {
+		t.Fatal(err, response.Body.String())
+	}
+}

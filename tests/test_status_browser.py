@@ -54,29 +54,13 @@ disk_fail = False
 
 
 def disk_view(query):
-    if 'container' in query:
-        if 'path' in query:
-            path = query['path'][0]
-            if path == '/mine':
-                entries = [dict(name='workspace', path='/mine/workspace', known=True, allocated=2048, expandable=True),
-                           dict(name='<img src=x onerror=alert(1)>', path='/mine/file', known=True, allocated=1024, expandable=False),
-                           dict(name='尚未统计', path='/mine/unknown', known=False, allocated=0, expandable=True)]
-                return dict(node=dict(known=True, allocated=8192, partial=True), entries=entries if query.get('offset') == ['0'] else [],
-                            self_and_omitted_allocated=1024, other_entries_allocated=4096, has_more=query.get('offset') == ['0'])
-            if path == '/mine/workspace':
-                return dict(node=dict(known=True, allocated=2048, partial=False),
-                            entries=[dict(name='checkpoints', path='/mine/workspace/checkpoints', known=True, allocated=2048, expandable=True)],
-                            self_and_omitted_allocated=0, other_entries_allocated=0, has_more=False)
-            if path == '/mine/workspace/checkpoints':
-                return dict(node=dict(known=True, allocated=2048, partial=False),
-                            entries=[dict(name='model.bin', path=path+'/model.bin', known=True, allocated=2048, expandable=False)],
-                            self_and_omitted_allocated=0, other_entries_allocated=0, has_more=False)
-            return dict(node=dict(known=False, allocated=0, partial=True), entries=[], self_and_omitted_allocated=0, other_entries_allocated=0, has_more=False)
-        return dict(sources=[dict(label='可写层 /', path='/mine', known=True, allocated=8192, expandable=True)], writable_layer=dict(allocated=8192))
-    return dict(observed_at='2026-10-09T12:00:00+08:00', updated_at='', exclusive=2048, shared=1024, unrelated=1024,
-                filesystems=[dict(mount='/data', fs='ext4', total=8192, used=4096, available=4096)],
-                containers=[dict(id='mine', name='alice-workspace', owner='alice', exclusive=1024, shared=1024, known=True, partial=False, expandable=True),
-                            dict(id='other', name='bob-workspace', owner='bob', exclusive=1024, shared=1024, known=True, partial=False, expandable=False)])
+    if 'container' not in query:
+        return dict(session='session',
+                    filesystems=[dict(mount='/data', fs='ext4', total=8192, used=4096, available=4096)],
+                    targets=[dict(id='mine',owner='alice',sources=[dict(destination='/')])])
+    rows=[dict(name='model.bin',kind='file',allocated=2048)] if 'path' in query else [
+        dict(name='workspace',kind='directory',allocated=2048),dict(name='<img src=x onerror=alert(1)>',kind='file',allocated=1024)]
+    return dict(entries=rows,observed_at=1800000000,available=4096,measurement=dict(entries=rows,allocated=4096,observed_at=4102444700))
 
 
 gpu_devices = [dict(uuid='GPU-1', index=0, name='NVIDIA Test GPU', utilization=42, memory_used_mib=1024,
@@ -137,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
                 disk_started.set()
                 disk_hold.wait(15)
                 if query['node_id'][0] == nodes[1]['node_id']:
-                    self.send(404, dict(error='暂无磁盘扫描结果'))
+                    self.send(404, dict(error='磁盘服务不可用'))
                 elif query['node_id'][0] == nodes[2]['node_id']:
                     self.send(502, dict(error='节点不可达'))
                 elif disk_fail:
@@ -163,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, dict(member_id=member, username='alice', ssh_public_key=member_keys, control=dict(status_url='http://100.64.0.2:9765/status/alice'), access=dict(key_state='ready', invite_state='invited', share_host='100.64.0.2', share_ssh_port=2222, status_port=9765), nodes=copy.deepcopy(nodes), checked_at=1800000000))
             return
         filename = 'status.html' if self.path.startswith('/status/') else self.path.lstrip('/')
-        if filename not in ('status.html', 'status.js', 'status.css', 'disk-capacity.js', 'disk-capacity.css', 'clipboard.js', 'gpu.js', 'gpu.css', 'usage.js', 'member-disk.js'):
+        if filename not in ('status.html', 'status.js', 'status.css', 'storage-live.css', 'disk-capacity.js', 'disk-capacity.css', 'clipboard.js', 'gpu.js', 'gpu.css', 'usage.js', 'member-disk.js'):
             self.send(404, {})
             return
         mime = {'html': 'text/html', 'js': 'application/javascript', 'css': 'text/css'}[filename.split('.')[-1]]
@@ -252,49 +236,15 @@ try:
         page.locator('#toggleDisk').click()
         expect(page.locator('#diskPanel')).to_be_visible()
         expect(page.locator('#gpuPanel')).to_be_visible()
-        expect(page.locator('#diskFilesystems')).to_contain_text('50%已用')
-        expect(page.locator('#diskContainers')).not_to_contain_text('bob-workspace')
-        expect(page.locator('#diskContainers')).to_contain_text('alice-workspace')
-        expect(page.locator('#diskContainers details')).to_have_count(1)
-        expect(page.locator('#diskContainers details[open]')).to_have_count(0)
-        expect(page.locator('#diskDistribution')).to_contain_text('alice · alice-workspace（我）')
-        expect(page.locator('#diskDistribution')).to_contain_text('bob · bob-workspace')
-        expect(page.locator('#diskDistribution')).to_contain_text('容器共享')
-        expect(page.locator('#diskDistribution .attribution-heading strong')).to_have_text('4 KiB')
-        widths = page.locator('#diskDistribution .attribution-bar > *').evaluate_all('items => items.map(item => parseFloat(item.style.width))')
-        assert widths == [25, 25, 25, 25], widths  # Shared bytes count once across containers.
-        expect(page.locator('#diskDistribution .attribution-bar button')).to_have_count(1)
-        expect(page.locator('#diskDistribution .storage-legend button')).to_have_count(1)
-        page.locator('#diskDistribution .attribution-bar button').click()
-        expect(page.locator('.disk-map')).to_be_visible()
-        expect(page.locator('.disk-source-picker')).to_contain_text('可写层')
-        expect(page.locator('.disk-map-tile')).to_have_count(4)
-        # Tile areas retain the whole directory, including other pages and residual bytes.
-        areas = page.locator('.disk-map-tile').evaluate_all("tiles => Object.fromEntries(tiles.map(t => [t.dataset.diskTile, parseFloat(t.style.width)*parseFloat(t.style.height)]))")
-        assert abs(areas['0']/areas['1'] - 2) < .01
-        assert abs(areas['-1']/areas['1'] - 4) < .01
-        page.locator('[data-disk-tile="0"]').click()
-        expect(page.locator('.disk-detail-path')).to_have_text('/mine/workspace')
-        page.locator('[data-disk-tile="0"]').focus()
-        page.keyboard.press('Enter')
-        expect(page.locator('.disk-detail-path')).to_have_text('/mine/workspace/checkpoints')
-        count = len(disk_calls)
-        page.locator('[data-disk-tile="0"]').click()
-        expect(page.locator('.disk-map-inspector')).to_contain_text('model.bin · 2 KiB')
-        assert len(disk_calls) == count
-        page.locator('[data-disk-crumb="1"]').click()
-        expect(page.locator('.disk-detail-path')).to_have_text('/mine')
-        page.locator('[data-disk-tile="-1"]').click()
-        expect(page.locator('[data-disk-prev]')).to_be_visible()
-        assert disk_calls[-1]['offset'] == ['50']
-        page.locator('[data-disk-prev]').click()
-        expect(page.locator('[data-disk-tile="0"]')).to_be_visible()
-        page.locator('[data-disk-tile="-2"]').click()
-        expect(page.locator('.disk-map-inspector')).to_contain_text('目录自身及未展开空间')
-        page.locator('[data-disk-source="2"]').click()
-        expect(page.locator('.disk-map-empty')).to_be_visible()
-        page.locator('[data-disk-back]').click()
-        expect(page.locator('.disk-source-list')).to_contain_text('<img src=x onerror=alert(1)>')
+        expect(page.locator('#diskPanel .volume')).to_contain_text('50% 已用')
+        expect(page.locator('#diskPanel select[data-slot=target]')).to_contain_text('alice')
+        expect(page.locator('#diskPanel .usage-ring')).to_be_visible()
+        expect(page.locator('#diskPanel .live-list')).to_contain_text('<img src=x onerror=alert(1)>')
+        page.locator('#diskPanel .usage-key[data-dir=workspace]').click()
+        expect(page.locator('#diskPanel .live-list')).to_contain_text('model.bin')
+        page.locator('#diskPanel [data-crumb="0"]').click()
+        expect(page.locator('#diskPanel .live-list')).to_contain_text('workspace')
+        assert not page.locator('#diskPanel [data-copy], #diskPanel [data-sync]').count()
         assert page.locator('#diskPanel img').count() == 0
         assert all(q.get('container', ['mine']) == ['mine'] for q in disk_calls)
         page.locator('#diskPanel').screenshot(path='/tmp/alpha-status-disk-desktop.png')
@@ -302,30 +252,25 @@ try:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.locator('#diskPanel').screenshot(path='/tmp/alpha-status-disk-mobile.png')
         page.set_viewport_size(dict(width=1440, height=1080))
-        page.locator('#diskContainers summary').click()
-        expect(page.locator('#diskContainers details[open]')).to_have_count(0)
-        page.locator('#diskDistribution .storage-legend button').click()
-        expect(page.locator('.disk-map')).to_be_visible()
         disk_fail = True
-        page.locator('#diskRefresh').click()
-        expect(page.locator('#diskStatus')).to_contain_text('磁盘查询失败')
-        expect(page.locator('#diskContainers')).to_have_text('')
-        expect(page.locator('#diskDistribution')).to_have_text('')
+        page.locator('#diskPanel [data-action=connect]').click()
+        expect(page.locator('#diskPanel .live-info')).to_contain_text('磁盘查询失败')
+        expect(page.locator('#diskPanel .live-list')).to_be_empty()
         disk_fail = False
-        page.locator('#diskRefresh').click()
-        expect(page.locator('#diskContainers')).to_contain_text('alice-workspace')
+        page.locator('#diskPanel [data-action=connect]').click()
+        expect(page.locator('#diskPanel .live-list')).to_contain_text('workspace')
         page.locator('#diskNode').select_option(nodes[1]['node_id'])
-        expect(page.locator('#diskStatus')).to_contain_text('暂无磁盘扫描结果')
+        expect(page.locator('#diskPanel .live-info')).to_contain_text('磁盘服务不可用')
         expect(page.locator('#gpuNode')).to_have_value(nodes[0]['node_id'])
         page.locator('#diskNode').select_option(nodes[2]['node_id'])
-        expect(page.locator('#diskStatus')).to_contain_text('节点不可达')
+        expect(page.locator('#diskPanel .live-info')).to_contain_text('节点不可达')
         page.locator('#diskNode').select_option(nodes[0]['node_id'])
-        expect(page.locator('#diskContainers')).to_contain_text('alice-workspace')
+        expect(page.locator('#diskPanel [data-slot=target]')).to_contain_text('alice')
         page.locator('#toggleDisk').click()
         expect(page.locator('#diskPanel')).to_be_hidden()
         expect(page.locator('#gpuPanel')).to_be_visible()
         count = len(disk_calls)
-        page.evaluate("document.getElementById('diskRefresh').click()")
+        page.locator('#diskPanel [data-action=connect]').evaluate('(b)=>b.click()')
         page.wait_for_timeout(100)
         assert len(disk_calls) == count
         assert page.locator('#gpuCards img').count() == 0
@@ -475,9 +420,9 @@ try:
         assert 'bob' not in page.locator('#gpuRanking').inner_text()
         expect(page.locator('#gpuPanel')).to_be_hidden()
         expect(page.locator('#diskPanel')).to_be_hidden()
-        expect(page.locator('#diskContainers')).to_have_text('')
-        expect(page.locator('#diskDistribution')).to_have_text('')
-        expect(page.locator('#diskFilesystems')).to_have_text('')
+        expect(page.locator('#diskPanel .live-list')).to_be_empty()
+        for slot in ('chart','distribution','breakdown'):
+            expect(page.locator(f'#diskPanel [data-slot={slot}]')).to_be_empty()
         assert page.locator('#sshConfig').inner_text() == ''
         assert page.locator('#memberKeys').input_value() == ''
         assert page.evaluate('sessionStorage.length') == 0

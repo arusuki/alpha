@@ -19,12 +19,12 @@ import (
 )
 
 type Handler struct {
-	linkHelper        func(context.Context, link.Request) (link.Status, error)
-	linkWake          chan struct{}
-	linkApplying      atomic.Int64
-	stopLinkEvents    context.CancelFunc // protected by mu
-	db                *platform.Database
-	run               command
+	linkHelper     func(context.Context, link.Request) (link.Status, error)
+	linkWake       chan struct{}
+	linkApplying   atomic.Int64
+	stopLinkEvents context.CancelFunc // protected by mu
+	db             *platform.Database
+	dockerClient
 	serviceRun        command
 	mountControl      func(context.Context, ServiceConfig, []string) (string, error)
 	mu                sync.Mutex
@@ -38,7 +38,7 @@ type Handler struct {
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	return &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, run: runDocker, serviceRun: runServiceDocker, mountControl: callServiceControl}
+	return &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, dockerClient: dockerClient{run: runDocker}, serviceRun: runServiceDocker, mountControl: callServiceControl}
 }
 
 func IsRoute(path string) bool {
@@ -74,7 +74,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		if user.Role != "admin" {
 			return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 		}
-		value, err := h.candidates()
+		value, err := candidates(h.db.SQL)
 		return 200, value, err
 	}
 	if path == "/api/containers/permissions" {

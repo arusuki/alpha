@@ -8,7 +8,7 @@ containers = [dict(id=f'{i:064x}', name=f'container-{i:02d}', owner='alice' if i
                    managed=True, state='running', observed_at='2026-10-07T08:00:00Z') for i in range(19)]
 node = dict(id=node_id, name='GPU 01', kind='worker', url='http://10.0.0.11:8765',
             internal_ip='10.0.0.11', online=True, compatible=True,
-            inventory=dict(host='gpu-01', containers=containers, active=None, observed_at='2026-10-07T08:00:00Z',
+            inventory=dict(host='gpu-01', containers=containers, observed_at='2026-10-07T08:00:00Z',
                            filesystems=[], gpu=dict(at=1791360000, stale=False, error='', warning='', devices=[])))
 data = dict(nodes=[node], members=[
     dict(id='a'*32, username='alice', registered=True, count=1,
@@ -47,8 +47,7 @@ try:
         expect(page.locator('.node-details')).to_contain_text('未归属容器18')
         expect(page.locator('.node-disks')).to_have_count(0)
         expect(page.locator('.node-gpus')).to_contain_text('未检测到 GPU')
-        node['inventory']['snapshot_id'] = 'scan-1'
-        node['inventory']['filesystems'] = [dict(mount='/', fs='ext4', used=750, total=1000),
+        node['inventory']['filesystems'] = [dict(mount='/', fs='overlay', used=750, total=1000),
             dict(mount='/data', fs='xfs', used=0, total=2000), dict(mount='/tmp', fs='tmpfs', used=100, total=200),
             dict(mount='/unknown', fs='xfs', used=None, total=None)]
         gpu = node['inventory']['gpu']

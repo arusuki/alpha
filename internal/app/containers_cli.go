@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,16 +14,9 @@ import (
 func newContainerHandler(db *platform.Database) *containers.Handler {
 	h := containers.NewHandler(db)
 	h.CheckOwner = db.CheckContainerOwner
-	h.ReadOwner = func(id, fallback string) (string, error) {
-		var owner string
-		err := db.SQL.QueryRow("SELECT owner FROM owners WHERE container_id=?", id).Scan(&owner)
-		if err == sql.ErrNoRows {
-			return fallback, nil
-		}
-		return owner, err
-	}
+	h.ReadOwner = db.ContainerOwner
 	h.Owner = db.SetContainerOwner
-	h.UnassignOwner = func(tx *sql.Tx, owner string) error { return containers.UnassignOwner(db, tx, owner) }
+	h.UnassignOwner = containers.UnassignOwner
 	return h
 }
 

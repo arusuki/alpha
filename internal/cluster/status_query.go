@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 )
 
 // Member queries use fixed read-only worker endpoints and per-route query keys.
-func (h *Control) memberQuery(r *http.Request, user platform.User, endpoint, resource string, keys ...string) (int, any, error) {
+func (h *Control) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return 0, nil, httpapi.NewError(400, resource+"查询参数无效")
@@ -34,9 +35,13 @@ func (h *Control) memberQuery(r *http.Request, user platform.User, endpoint, res
 	if node.Kind != "worker" {
 		return 0, nil, httpapi.NewError(400, resource+"查询仅支持计算节点")
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	timeout := 8 * time.Second
+	if endpoint == httpapi.MemberDiskPath && query.Has("after") {
+		timeout = 28 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	info, err := h.probe(ctx, node)
+	info, err := h.nodeInfo(ctx, node)
 	if err != nil {
 		return 0, nil, httpapi.NewError(502, "节点不可达，暂时无法查询 "+resource)
 	}
@@ -47,6 +52,20 @@ func (h *Control) memberQuery(r *http.Request, user platform.User, endpoint, res
 	var overview json.RawMessage
 	if err := h.call(ctx, node, "GET", endpoint+"?"+query.Encode(), nil, user, &overview); err != nil {
 		return 0, nil, err
+	}
+	current, err := members.SessionUser(h.DB.SQL, token)
+	if err != nil {
+		return 0, nil, err
+	}
+	if current.ID != user.ID || current.Username != user.Username {
+		return 0, nil, httpapi.NewError(401, "登录已失效，请重新输入密码")
+	}
+	active, err := h.node(node.ID)
+	if err != nil {
+		return 0, nil, err
+	}
+	if active != node {
+		return 0, nil, httpapi.NewError(409, "节点配置已变更，请重新连接")
 	}
 	return 200, overview, nil
 }

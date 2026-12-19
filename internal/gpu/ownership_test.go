@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -37,7 +38,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 	if err := SetRootlessOwners(ctx, m.db, []string{a, b}, "alice", "admin", true); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := RootlessOwnerships(m.db); err != nil || len(rows) != 0 {
+	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 	for range 2 {
@@ -45,11 +46,11 @@ func TestRootlessManualOwnership(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := RootlessOwnerships(m.db)
+	rows, err := m.db.RootlessOwnerships()
 	if err != nil || len(rows) != 2 || rows[0].Owner != "alice" || rows[1].OwnerContainerID != parent {
 		t.Fatal(rows, err)
 	}
-	owners, _, err := readContainerOwners(m.db)
+	owners, _, err := containers.Inventory(t.Context(), m.db)
 	if err != nil || owners[a] != "alice" || owners[b] != "alice" {
 		t.Fatal(owners, err)
 	}
@@ -65,7 +66,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 		if _, err := m.db.SQL.Exec("UPDATE owners SET owner=? WHERE container_id=?", name, parent); err != nil {
 			t.Fatal(err)
 		}
-		owners, _, err = readContainerOwners(m.db)
+		owners, _, err = containers.Inventory(t.Context(), m.db)
 		if err != nil || owners[a] != name {
 			t.Fatal(owners, err)
 		}
@@ -91,7 +92,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 	if err := SetRootlessOwners(ctx, m.db, []string{a}, "", "admin", false); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := RootlessOwnerships(m.db); err != nil || len(rows) != 1 {
+	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 1 {
 		t.Fatal(rows, err)
 	}
 }
@@ -119,7 +120,7 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 	if err := SetRootlessOwners(context.Background(), m.db, []string{a, b}, "alice", "admin", false); err == nil {
 		t.Fatal("expected rollback")
 	}
-	if rows, err := RootlessOwnerships(m.db); err != nil || len(rows) != 0 {
+	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 	dir := t.TempDir()
@@ -157,7 +158,7 @@ func TestRootlessOwnershipAPIAuthorization(t *testing.T) {
 		if err != nil || status != 200 {
 			t.Fatal(status, err)
 		}
-		rows, err := RootlessOwnerships(m.db)
+		rows, err := m.db.RootlessOwnerships()
 		if err != nil || len(rows) != map[string]int{"PUT": 1, "DELETE": 0}[method] {
 			t.Fatal(rows, err)
 		}

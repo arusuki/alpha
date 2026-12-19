@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"log"
 	"mime"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -40,8 +39,10 @@ type Module interface {
 	Dispatch(http.ResponseWriter, *http.Request, User) (int, any, error)
 }
 
+// ErrSessionRequired routes a request through the platform session and CSRF checks.
+var ErrSessionRequired = errors.New("request requires a platform session")
+
 // PublicModule handles explicitly public routes after Host and Origin validation.
-// A zero status and nil error leave the request to the authenticated dispatcher.
 type PublicModule interface {
 	DispatchPublic(http.ResponseWriter, *http.Request) (int, any, error)
 }
@@ -74,13 +75,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/disk-capacity.js": "disk-capacity.js", "/disk-capacity.css": "disk-capacity.css",
 		"/gpu.js": "gpu.js", "/gpu.css": "gpu.css",
 		"/": "index.html", "/usage.js": "usage.js",
-		"/snapshot-loader.js": "snapshot-loader.js",
-		"/navigation.js":      "navigation.js",
-		"/scan-history.js":    "scan-history.js",
-		"/scan-settings.js":   "scan-settings.js",
-		"/scan-schedule.js":   "scan-schedule.js",
-		"/clipboard.js":       "clipboard.js",
-		"/app.js":             "app.js", "/platform.js": "platform.js", "/settings.js": "settings.js", "/updates.js": "updates.js", "/mihomo.js": "mihomo.js",
+		"/navigation.js": "navigation.js",
+		"/clipboard.js":  "clipboard.js",
+		"/app.js":        "app.js", "/platform.js": "platform.js", "/settings.js": "settings.js", "/updates.js": "updates.js", "/mihomo.js": "mihomo.js",
 		"/interconnect.js": "interconnect.js", "/interconnect.css": "interconnect.css",
 		"/dashboard.js": "dashboard.js", "/process.js": "process.js", "/services.js": "services.js", "/containers.js": "containers.js",
 		"/style.css": "style.css", "/workspace.css": "workspace.css",
@@ -135,17 +132,14 @@ func (s *Server) guard(r *http.Request) error {
 		return httpapi.NewError(400, "无效的 Host")
 	}
 	shareEntrance := false
-	if address, err := netip.ParseAddr(host.Hostname()); err == nil {
-		var count int
-		// The platform is also used without the optional control/bastion module.
-		if err := s.DB.SQL.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='bastion_tailscale'").Scan(&count); err != nil {
-			return err
-		}
-		if count > 0 {
-			if err := s.DB.SQL.QueryRow("SELECT count(*) FROM bastion_tailscale WHERE ssh_host=? AND CAST(status_port AS TEXT)=?", address.Unmap().String(), host.Port()).Scan(&count); err != nil {
+	if shares, ok := s.Module.(interface {
+		ShareEntrance(string, string) (bool, error)
+	}); ok {
+		if address, e := netip.ParseAddr(host.Hostname()); e == nil {
+			shareEntrance, err = shares.ShareEntrance(address.Unmap().String(), host.Port())
+			if err != nil {
 				return err
 			}
-			shareEntrance = count > 0
 		}
 	}
 	if !s.AllowedHosts[strings.ToLower(host.Hostname())] && !shareEntrance {
@@ -178,9 +172,9 @@ func (s *Server) checkAttempts(r *http.Request) error {
 			delete(s.attempts, ip)
 		}
 	}
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	a := s.attempts[ip]
-	if a.Count >= 10 || len(s.attempts) > 1024 {
+	ip := httpapi.ClientIP(r)
+	a, exists := s.attempts[ip]
+	if a.Count >= 10 || !exists && len(s.attempts) >= 1024 {
 		return httpapi.NewError(429, "登录尝试过多，请在 5 分钟后重试")
 	}
 	s.attempts[ip] = loginAttempt{a.Count + 1, now}
@@ -213,7 +207,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 	}
 	if public, ok := s.Module.(PublicModule); ok {
 		status, value, err := public.DispatchPublic(w, r)
-		if status != 0 || err != nil {
+		if !errors.Is(err, ErrSessionRequired) {
 			return status, value, err
 		}
 	}
@@ -300,7 +294,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, setup bool) (int,
 		return 0, nil, err
 	}
 	s.mu.Lock()
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := httpapi.ClientIP(r)
 	delete(s.attempts, ip)
 	s.mu.Unlock()
 	s.cookie(w, token)

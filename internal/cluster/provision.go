@@ -36,11 +36,19 @@ func initializeProvision(tx *sql.Tx) error {
 	return err
 }
 
+type memberProvision struct {
+	memberGates     sync.Map
+	provisionWake   chan struct{}
+	memberActions   chan *memberAction
+	provisionCancel context.CancelFunc
+	provisionDone   chan struct{}
+}
+
 func (h *Control) initProvision() error {
 	h.Bastion = bastion.NewHandler(h.DB)
 	h.Members.Options = h.registrationOptions
 	h.Members.Reserve = func(tx *sql.Tx, m members.Member) error {
-		if err := h.Bastion.Reserve(tx, m); err != nil {
+		if err := bastion.Reserve(tx, m); err != nil {
 			return err
 		}
 		nodes, err := platform.Rows(tx, "SELECT id FROM cluster_nodes WHERE kind='worker'")
@@ -70,21 +78,16 @@ func (h *Control) initProvision() error {
 			if choice.Mode == "skip" {
 				continue
 			}
-			if _, err := tx.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at,mode,target_id) VALUES(?,?,'pending',?,?,?)", m.ID, choice.NodeID, platform.Now(), choice.Mode, choice.ContainerID); err != nil {
+			if err := reserveNode(tx, m.ID, choice); err != nil {
 				return err
 			}
 		}
 		return queueMemberWork(tx, m.ID)
 	}
 	h.provisionWake = make(chan struct{}, 1)
+	h.memberActions = make(chan *memberAction)
 	h.Members.Registered = func(m members.Member) { h.wakeProvision() }
-	if _, err := h.DB.SQL.Exec("UPDATE member_access SET invite_state='unknown',error='服务中断，邀请创建结果需核对' WHERE invite_state='creating'"); err != nil {
-		return err
-	}
-	if _, err := h.DB.SQL.Exec("UPDATE member_work SET pending=1 WHERE pending=0 AND member_id IN (SELECT member_id FROM member_node_resources WHERE state IN ('running','deleting'))"); err != nil {
-		return err
-	}
-	if _, err := h.DB.SQL.Exec("UPDATE member_node_resources SET state='pending' WHERE state='running'"); err != nil {
+	if err := h.DB.Transaction(resumeProvision); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -94,7 +97,35 @@ func (h *Control) initProvision() error {
 	return nil
 }
 
-func (h *Control) wakeProvision() {
+// Running and deleting are retryable. Preserve the recorded operation until
+// the provisioner has checked the node and can record its outcome.
+func resumeProvision(tx *sql.Tx) error {
+	if err := bastion.RecoverInvites(tx); err != nil {
+		return err
+	}
+	rows, err := platform.Rows(tx, "SELECT DISTINCT member_id FROM member_node_resources WHERE state IN ('running','deleting')")
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err := queueMemberWork(tx, row["member_id"].(string)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reserveNode(tx *sql.Tx, id string, choice members.ContainerChoice) error {
+	if choice.NodeID == "" {
+		_, err := tx.Exec("UPDATE member_node_resources SET state='pending',error='',updated_at=? WHERE member_id=? AND state='failed'", platform.Now(), id)
+		return err
+	}
+
+	_, err := tx.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at,mode,target_id) VALUES(?,?,'pending',?,?,?) ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='',updated_at=excluded.updated_at WHERE state='failed' AND mode=excluded.mode AND target_id=excluded.target_id", id, choice.NodeID, platform.Now(), choice.Mode, choice.ContainerID)
+	return err
+}
+
+func (h *memberProvision) wakeProvision() {
 	select {
 	case h.provisionWake <- struct{}{}:
 	default:
@@ -102,7 +133,29 @@ func (h *Control) wakeProvision() {
 }
 
 func (h *Control) provisionLoop(ctx context.Context) {
-	defer close(h.provisionDone)
+	p := &h.memberProvision
+	defer close(p.provisionDone)
+	var work sync.WaitGroup
+	defer work.Wait()
+	work.Go(func() { processQueue(ctx, h, p.provisionWake) })
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case job := <-p.memberActions:
+			work.Go(func() {
+				run, cancel := context.WithCancel(job.ctx)
+				stop := context.AfterFunc(ctx, cancel)
+				defer stop()
+				defer cancel()
+				job.status, job.value, job.err = job.apply(run, h)
+				close(job.done)
+			})
+		}
+	}
+}
+
+func processQueue(ctx context.Context, h *Control, wake <-chan struct{}) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -125,7 +178,7 @@ func (h *Control) provisionLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-h.provisionWake:
+		case <-wake:
 		case <-ticker.C:
 		}
 	}
@@ -152,7 +205,11 @@ func processMemberWork(ctx context.Context, h *Control, id string) error {
 	if err != nil || !pending {
 		return err
 	}
-	err = h.provisionMember(ctx, id)
+	return finishMemberWork(ctx, h, id)
+}
+
+func finishMemberWork(ctx context.Context, h *Control, id string) error {
+	err := h.provisionMember(ctx, id)
 	if ctx.Err() != nil {
 		return err
 	}
@@ -211,7 +268,10 @@ func (h *Control) provisionMember(ctx context.Context, id string) error {
 			if count != 0 {
 				return httpapi.NewError(409, "仍有节点未完成容器归属清除，请重试删除")
 			}
-			for _, table := range []string{"member_key_sync", "member_key_revocations", "member_node_resources", "member_access", "member_work"} {
+			if err := bastion.RemoveMemberAccess(tx, id); err != nil {
+				return err
+			}
+			for _, table := range []string{"member_key_sync", "member_node_resources", "member_work"} {
 				if _, e := tx.Exec("DELETE FROM "+table+" WHERE member_id=?", id); e != nil {
 					return e
 				}
@@ -308,14 +368,13 @@ func requestMemberNode(ctx context.Context, h *Control, id, nodeID, name, key st
 	return out, e
 }
 
-func (h *Control) memberID(r *http.Request) (string, error) {
-	value := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if len(value) != 64 || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+func memberID(db *sql.DB, value string) (string, error) {
+	if len(value) != 64 {
 		return "", httpapi.NewError(401, "请提供本人资源令牌")
 	}
 	digest := sha256.Sum256([]byte(value))
 	var id string
-	err := h.DB.SQL.QueryRow("SELECT id FROM members WHERE resource_token_hash=? AND status='active'", hex.EncodeToString(digest[:])).Scan(&id)
+	err := db.QueryRow("SELECT id FROM members WHERE resource_token_hash=? AND status='active'", hex.EncodeToString(digest[:])).Scan(&id)
 	if err == sql.ErrNoRows {
 		return "", httpapi.NewError(401, "资源令牌无效或使用者正在删除")
 	}
@@ -382,11 +441,49 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 	if e := httpapi.DecodeBody(w, r, &req); e != nil {
 		return 0, nil, e
 	}
+	return h.submit(r.Context(), memberAction{id: id, action: action, actor: actor, admin: admin, remove: remove, choice: req})
+}
+
+type memberAction struct {
+	ctx               context.Context
+	id, action, actor string
+	admin, remove     bool
+	choice            members.ContainerChoice
+	keys              *string
+	done              chan struct{}
+	status            int
+	value             any
+	err               error
+}
+
+func (h *memberProvision) submit(ctx context.Context, job memberAction) (int, any, error) {
+	job.ctx = ctx
+	job.done = make(chan struct{})
+	select {
+	case <-ctx.Done():
+		return 0, nil, ctx.Err()
+	case <-h.provisionDone:
+		return 0, nil, httpapi.NewError(503, "总控正在关闭")
+	case h.memberActions <- &job:
+	}
+	<-job.done
+	return job.status, job.value, job.err
+}
+
+func (job *memberAction) apply(ctx context.Context, h *Control) (int, any, error) {
+	id, action, actor := job.id, job.action, job.actor
+	admin, remove, req := job.admin, job.remove, job.choice
 	gate := h.memberGate(id)
 	if !gate.TryLock() {
 		return 0, nil, httpapi.NewError(409, "资源分配正在执行，请稍后查询或重试")
 	}
 	defer gate.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	if job.keys != nil {
+		return updateMemberKeys(h, id, *job.keys)
+	}
 	status, err := memberStatus(h.DB, id)
 	if err != nil {
 		return 0, nil, err
@@ -401,7 +498,7 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
 	if action == "containers" {
-		ready, err := checkContainerChoice(r.Context(), h, id, req)
+		ready, err := checkContainerChoice(ctx, h, id, req)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -424,19 +521,21 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 			}
 			// Include every worker: manually created/imported containers may have
 			// this owner without a member provisioning slot on that worker.
-			if _, e := tx.Exec(`INSERT INTO member_node_resources(member_id,node_id,state,updated_at)
- SELECT ?,id,'pending',? FROM cluster_nodes WHERE kind='worker'
- ON CONFLICT(member_id,node_id) DO NOTHING`, id, platform.Now()); e != nil {
-				return e
+			nodes, err := platform.Rows(tx, "SELECT id FROM cluster_nodes WHERE kind='worker'")
+			if err != nil {
+				return err
 			}
-		} else if action == "containers" {
-			_, e := tx.Exec(`INSERT INTO member_node_resources(member_id,node_id,state,updated_at,mode,target_id) VALUES(?,?,'pending',?,?,?) ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='',updated_at=excluded.updated_at WHERE state IN ('pending','running','failed')`, id, req.NodeID, platform.Now(), req.Mode, req.ContainerID)
-			if e != nil {
-				return e
+			for _, node := range nodes {
+				if err = reserveNode(tx, id, members.ContainerChoice{NodeID: node["id"].(string), Mode: "create"}); err != nil {
+					return err
+				}
 			}
 		} else {
-			if _, e := tx.Exec("UPDATE member_node_resources SET state='pending',error='' WHERE member_id=? AND state='failed'", id); e != nil {
-				return e
+			if action == "retry" {
+				req = members.ContainerChoice{}
+			}
+			if err := reserveNode(tx, id, req); err != nil {
+				return err
 			}
 		}
 		if e := queueMemberWork(tx, id); e != nil {
@@ -452,30 +551,17 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 		return 0, nil, err
 	}
 	if remove {
-		return finishMemberDeletion(r.Context(), h, id)
+		if err := finishMemberWork(ctx, h, id); err != nil {
+			return 0, nil, httpapi.NewError(409, "删除使用者未完成，请处理后重试: "+err.Error())
+		}
+		return 200, map[string]bool{"ok": true}, nil
 	}
 	if action == "containers" {
-		return assignMemberContainer(r.Context(), h, id, req.NodeID)
+		return assignMemberContainer(ctx, h, id, req.NodeID)
 	}
 	h.wakeProvision()
 	v, e := h.memberResources(id)
 	return 202, v, e
-}
-
-func finishMemberDeletion(ctx context.Context, h *Control, id string) (int, any, error) {
-	// Complete deletion before acknowledging success, keeping the durable
-	// work marker so an interrupted request can resume after restart.
-	err := h.provisionMember(ctx, id)
-	if err != nil {
-		if ctx.Err() == nil {
-			if _, e := h.DB.SQL.Exec(`UPDATE member_work SET pending=0 WHERE member_id=? AND pending=1
- AND EXISTS(SELECT 1 FROM members WHERE id=member_id AND status='deleting')`, id); e != nil {
-				return 0, nil, errors.Join(err, e)
-			}
-		}
-		return 0, nil, httpapi.NewError(409, "删除使用者未完成，请处理后重试: "+err.Error())
-	}
-	return 200, map[string]bool{"ok": true}, nil
 }
 
 func memberStatus(db *platform.Database, id string) (string, error) {
@@ -547,10 +633,11 @@ func assignMemberContainer(ctx context.Context, h *Control, id, nodeID string) (
 }
 
 func (h *Control) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if !strings.HasPrefix(r.URL.Path, "/api/members/me/") {
-		return 0, nil, nil
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return 0, nil, httpapi.NewError(401, "请提供本人资源令牌")
 	}
-	id, e := h.memberID(r)
+	id, e := memberID(h.DB.SQL, token)
 	if e != nil {
 		return 0, nil, e
 	}
@@ -569,7 +656,7 @@ func memberAdminRoute(path string) (string, string, bool) {
 	return "", "", false
 }
 
-func (h *Control) memberGate(id string) *sync.Mutex {
+func (h *memberProvision) memberGate(id string) *sync.Mutex {
 	v, _ := h.memberGates.LoadOrStore(id, &sync.Mutex{})
 	return v.(*sync.Mutex)
 }

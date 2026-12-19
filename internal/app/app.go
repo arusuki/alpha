@@ -54,28 +54,6 @@ func Run(ctx context.Context, args []string) error {
 			return bastion.CLI(ctx, args[1:], os.Stdout)
 		case "workspace-helper":
 			return storage.WorkspaceHelper(ctx, args[1:], os.Stdout)
-		case "scan-helper":
-			if internalHelp(args[1:], os.Stdout, "scan-helper", "", "从标准输入接收存储扫描请求，将结果写入标准输出。") {
-				return nil
-			}
-			if len(args) != 1 {
-				return fmt.Errorf("scan-helper does not accept arguments")
-			}
-			return storage.ServeScanHelper(ctx, os.Stdin, os.Stdout)
-		case "worker":
-			if internalHelp(args[1:], os.Stdout, "worker", " <数据目录> <任务 ID> <父进程 PID>", "执行独立存储扫描任务；服务角色请使用 serve --worker。") {
-				return nil
-			}
-			if len(args) != 4 {
-				return fmt.Errorf("worker requires directory, job ID and parent PID")
-			}
-			parent, err := strconv.Atoi(args[3])
-			if err != nil || parent <= 1 {
-				return fmt.Errorf("invalid worker parent PID")
-			}
-			return storage.RunWorker(ctx, args[1], args[2], parent)
-		case "scan":
-			return storage.ScanCLI(ctx, args[1:])
 		case "process":
 			return process.RunCLI(ctx, args[1:])
 		case "containers":
@@ -228,6 +206,11 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 		defer control.Close()
 		return cfg.listen(ctx, platform.NewServer(db, control, web.Assets, cfg.hosts, cfg.secure), control.Updates)
 	}
+	lock, err := db.LockService()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	updateManager, err := updates.New(db.Directory, cfg.mode, identity)
 	if err != nil {
 		return err
@@ -236,11 +219,6 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 	if cfg.mode == "worker" {
 		return cfg.worker(ctx, db, identity, updateManager)
 	}
-	lock, err := db.LockService()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	if cfg.automaticToken {
 		cfg.token, err = loadServiceToken(db.Directory, "registry")
 		if err != nil {
@@ -267,18 +245,14 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 			return fmt.Errorf("load worker token: %w", err)
 		}
 	}
-	store := storage.NewStore(db)
-	manager, err := storage.NewManager(store)
-	if err != nil {
-		return err
-	}
-	defer manager.Close()
 	proxy, err := mihomo.New(db)
 	if err != nil {
 		return err
 	}
 	defer proxy.Close()
-	storageHandler := storage.NewHandler(store, manager)
+	storageHandler := storage.NewHandler(storage.NewStore(db))
+	defer storageHandler.Close()
+	storageHandler.Start(ctx)
 	var watcher *process.Watcher
 	if source, err := process.Dial(cfg.tetragonSocket); err != nil {
 		log.Printf("未启用容器进程监控：%v", err)
@@ -286,10 +260,10 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 		watcher = process.NewWatcher(ctx, source)
 		defer watcher.Close()
 	}
-	gpuMonitor := gpu.NewMonitor(ctx, db)
+	gpuMonitor := gpu.NewMonitor(ctx, db, containers.Inventory)
 	defer gpuMonitor.Close()
-	node := &cluster.Worker{Mihomo: proxy, Updates: updateManager, ID: identity, Token: cfg.token, Inventory: func() (cluster.Inventory, error) {
-		value, err := inventory(db)
+	node := &cluster.Worker{Mihomo: proxy, Updates: updateManager, ID: identity, Token: cfg.token, Inventory: func(ctx context.Context) (cluster.Inventory, error) {
+		value, err := inventory(ctx, db)
 		value.GPU = gpuMonitor.Summary()
 		return value, err
 	}}

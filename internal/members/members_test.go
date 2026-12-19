@@ -1,6 +1,7 @@
 package members
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
@@ -368,7 +368,7 @@ func TestInvitationDeletion(t *testing.T) {
 			token := platform.RandomHex(32)
 			var member Member
 			if status != "unused" {
-				member, err = h.RegisterRegistry(req, token)
+				member, err = h.RegisterRegistry(t.Context(), req, token)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -402,17 +402,17 @@ func TestInvitationDeletion(t *testing.T) {
 			if status != "unused" {
 				// A committed registry registration remains recoverable after deletion,
 				// but its token cannot be reused with different registration content.
-				recovered, err := h.RegisterRegistry(req, token)
+				recovered, err := h.RegisterRegistry(t.Context(), req, token)
 				if err != nil || httpapi.JSONText(recovered) != httpapi.JSONText(member) || recovered.ResourceToken != token {
 					t.Fatalf("lost committed registration: %+v %v", recovered, err)
 				}
 				req.InvitationCode = other.Code
-				_, err = h.RegisterRegistry(req, token)
+				_, err = h.RegisterRegistry(t.Context(), req, token)
 				expectError(t, err, 409)
 				req.InvitationCode, req.Username = i.Code, "bob"
-				_, err = h.RegisterRegistry(req, token)
+				_, err = h.RegisterRegistry(t.Context(), req, token)
 				expectError(t, err, 409)
-				_, err = h.RegisterRegistry(req, platform.RandomHex(32))
+				_, err = h.RegisterRegistry(t.Context(), req, platform.RandomHex(32))
 				expectError(t, err, 400)
 			}
 			after, err := s.Members()
@@ -732,15 +732,41 @@ func TestHTTPAuthorizationRegistrationAndRateLimit(t *testing.T) {
 	}
 	expect(400, call("POST", "/api/members/register", req, "", "", nil))
 	// Registration throttling is independent of platform login attempts.
-	h.attempts = map[string]attempt{}
+	h.attempts = httpapi.NewAttemptLimit(20, 1024)
 	for range 20 {
 		expect(400, call("POST", "/api/members/register", object{}, "", "", nil))
 	}
 	expect(429, call("POST", "/api/members/register", object{}, "", "", nil))
 	expect(200, call("POST", "/api/login", object{"username": "operator", "password": "A-test-password-123"}, "", "", nil))
-	for ip, a := range h.attempts {
-		a.since = time.Now().Add(-6 * time.Minute)
-		h.attempts[ip] = a
+}
+
+func TestSharedRegistrationWriter(t *testing.T) {
+	s := testStore(t)
+	invitation, err := s.CreateInvitation("queue", 1, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	expect(400, call("POST", "/api/members/register", object{}, "", "", nil))
+	h := NewHandler(s.Database)
+	req := Registration{Password: "Member-password-123", SSHKey: validRegistration(invitation.Code).SSHKey, Username: "alice", InvitationCode: invitation.Code, SchemaRevision: 1, Profile: rawProfile(object{})}
+	token := platform.RandomHex(32)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = h.RegisterRegistry(ctx, req, token); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var ids [3]string
+	for i := range ids {
+		wg.Go(func() {
+			m, e := h.RegisterRegistry(t.Context(), req, token)
+			if e != nil {
+				t.Error(e)
+			}
+			ids[i] = m.ID
+		})
+	}
+	wg.Wait()
+	if ids[0] == "" || ids[0] != ids[1] || ids[1] != ids[2] {
+		t.Fatal("retry did not reuse the registration", ids)
+	}
 }

@@ -22,6 +22,10 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
         log = (root / (name + '.log')).open('w+')
         logs.append(log)
         env = dict(os.environ, PROJECT_ALPHA_WORKER_TOKEN='')
+        # Keep fixture workers isolated from the host Docker daemon.
+        (root/'docker').write_text('#!/bin/sh\nif [ "$3" = ps ]; then exit 0; fi\nexit 1\n')
+        (root/'docker').chmod(0o700)
+        env['PATH']=str(root)+os.pathsep+env['PATH']
         process = subprocess.Popen([str(binary), mode, '--data-dir', str(root / name), '--port', str(port),
                                     '--tetragon-socket', str(root / 'missing.sock')],
                                    cwd=repo, env=env, stdout=log, stderr=log)
@@ -84,6 +88,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#clusterOnline')).to_have_text('2 / 2')
             expect(page.locator('#clusterContainers')).to_have_text('2')
             expect(page.locator('.node-services')).to_have_count(2)
+            expect(page.locator('.node-disks')).to_have_count(2)
+            expect(page.locator('.node-disks').first.get_by_role('meter', name='/ 磁盘占用', exact=True)).to_be_visible()
             expect(page.locator('[data-service="tetragon"]')).to_have_count(2)
             expect(page.locator('[data-service="dram-bw"]')).to_have_count(2)
             expect(page.locator('.node-services').first).to_contain_text('节点服务')
@@ -112,24 +118,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             assert all('token' not in n for n in nodes)
             first = next(n for n in nodes if n['name'] == 'GPU 01')
             second = next(n for n in nodes if n['name'] == 'GPU 02')
-            # Focused live verification of the new node plan and isolation.
-            page.locator('a[href="/nodes/' + first['id'] + '/#scan-settings"]').click()
-            expect(page.locator('#page-scan-settings')).to_be_visible()
-            expect(page.locator('#settingsStatus')).to_contain_text('已保存配置')
-            expect(page.locator('#cfgScheduleMode')).to_have_value('off')
-            page.locator('#cfgScheduleMode').select_option('calendar')
-            page.locator('#cfgScheduleTimes').fill('02:00')
-            page.locator('#cfgScheduleTimezone').fill('Asia/Shanghai')
-            page.locator('#cfgRetainRecords').fill('7')
-            page.locator('#saveSettings').click()
-            expect(page.locator('#settingsStatus')).to_contain_text('保存成功')
-            saved = context.request.get(url + '/api/cluster/nodes/' + first['id'] + '/api/settings').json()['value']
-            untouched = context.request.get(url + '/api/cluster/nodes/' + second['id'] + '/api/settings').json()['value']
-            assert saved['schedule_mode'] == 'calendar' and saved['retain_records'] == 7
-            assert saved['schedule_times'] == ['02:00'] and saved['schedule_timezone'] == 'Asia/Shanghai'
-            assert untouched['schedule_mode'] == 'off' and untouched['retain_records'] == 0
-            page.locator('#nodeContext a').click()
-            expect(page.locator('#page-cluster')).to_be_visible()
+            assert not page.locator('#clusterScanSchedule').count()
             # Users register only on the central control, via the existing invitation flow.
             page.locator('.platform-nav [data-page="members"]').click()
             expect(page.locator('#memberSchemaEditor')).to_be_enabled()
@@ -193,23 +182,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('.platform-nav [data-page="members"]')).not_to_be_visible()
             page.screenshot(path='/tmp/project-alpha-node-dashboard.png', full_page=True)
             page.locator('.platform-nav [data-page="overview"]').click()
-            page.locator('#storageNav [data-page="scan-settings"]').click()
-            expect(page.locator('#settingsStatus')).to_contain_text('已保存配置')
-            fixture = root / 'files'
-            fixture.mkdir()
-            (fixture / 'example.txt').write_text('cluster scan\n')
-            page.locator('#cfgRoots').fill(str(fixture))
-            page.locator('#cfgDocker').uncheck()
-            page.locator('#cfgScanBackend').select_option('host')
-            page.locator('#saveSettings').click()
-            expect(page.locator('#settingsStatus')).to_contain_text('保存成功')
-            page.locator('#storageNav [data-page="overview"]').click()
-            page.locator('#startScan').click()
-            expect(page.locator('#resultContent')).to_be_visible(timeout=30000)
-            assert page.evaluate('platform.loaded'), 'proxied snapshot failed to load'
-            assert any('/api/cluster/nodes/' + first['id'] + '/api/jobs/' in u and '/view' in u for u in requests)
-            node2config = context.request.get(url + '/api/cluster/nodes/' + second['id'] + '/api/settings').json()
-            assert node2config['value']['root'] != [str(fixture)], 'node databases were mixed'
+            expect(page.locator('#nodeDisks .volume').first).to_be_visible()
+            assert not any('/api/jobs' in u or '/api/settings' in u for u in requests)
             assert all(not u.startswith(url1 + '/') and not u.startswith(url2 + '/') for u in requests), 'browser connected directly to worker'
             page.locator('#nodeContext a').click()
             expect(page.locator('#page-cluster')).to_be_visible()
@@ -368,14 +342,14 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('[data-remove-node]')).to_have_count(0)
             expect(page.locator('[data-reconnect-node]')).to_have_count(0)
             viewer_csrf = page.evaluate('platform.csrf')
-            denied = context.request.post(url + '/api/cluster/nodes/' + first['id'] + '/api/jobs',
+            denied = context.request.post(url + '/api/cluster/nodes/' + first['id'] + '/api/storage/workspace',
                                           headers={'X-CSRF-Token': viewer_csrf}, data={})
             assert denied.status == 403
             assert not errors, errors
             with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
                 assert not db.execute("SELECT name FROM sqlite_master WHERE name='jobs'").fetchall()
             browser.close()
-        print('Cluster browser checks passed: API-only workers, central members, two-node statistics, scoped scans/snapshots, deferred module loading, persisted tokens, offline/auth failure dialogs and crash recovery, removal, viewer guards and mobile layout.')
+        print('Cluster browser checks passed: API-only workers, central members, two-node statistics, online capacity, deferred module loading, persisted tokens, offline/auth failure dialogs and crash recovery, removal, viewer guards and mobile layout.')
     finally:
         for process in reversed(processes):
             if process.poll() is None:

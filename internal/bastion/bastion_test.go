@@ -68,7 +68,7 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, h.Reserve)
+	m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, Reserve)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -168,5 +168,41 @@ func TestConfirmAbsentRequiresNoNewInvites(t *testing.T) {
 	a, _ := h.Access(m.ID)
 	if a.InviteState != "pending" {
 		t.Fatal(a)
+	}
+}
+
+func TestRevokedShareRejectsDelayedResults(t *testing.T) {
+	h, f, m := fixture(t)
+	if err := h.Apply(t.Context(), m.ID, testKey, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Apply(t.Context(), m.ID, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Refresh(t.Context(), m.ID, "", false, "operator"); err == nil {
+		t.Fatal("stale invite revived after deletion")
+	}
+	if err := h.DB.Transaction(func(tx *sql.Tx) error { return recordKey(tx, m.ID, "ready") }); err == nil {
+		t.Fatal("key revived after deletion")
+	}
+	a, err := h.Access(m.ID)
+	if err != nil || a.KeyState != "deleted" || a.InviteState != "deleted" || f.created != 1 || a.InviteURL != "" {
+		t.Fatal(a, err)
+	}
+}
+
+func TestConcurrentAccessRetriesShareOneInvite(t *testing.T) {
+	h, f, m := fixture(t)
+	results := make(chan error, 6)
+	for range cap(results) {
+		go func() { results <- h.Apply(t.Context(), m.ID, testKey, false) }()
+	}
+	for range cap(results) {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	if f.created != 1 {
+		t.Fatalf("created %d invites", f.created)
 	}
 }

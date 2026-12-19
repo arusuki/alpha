@@ -121,6 +121,9 @@ func (h *Control) overview(r *http.Request, user platform.User) (int, any, error
 			workerPartial = true
 			continue
 		}
+		if status.Inventory.DockerError != "" {
+			workerPartial = true
+		}
 		perOwner := map[string][]Container{}
 		for i := range status.Inventory.Containers {
 			c := &status.Inventory.Containers[i]

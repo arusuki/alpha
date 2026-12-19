@@ -10,6 +10,7 @@ import (
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+	"project-alpha/internal/testutil"
 )
 
 func TestMemberStatusPageAndIsolation(t *testing.T) {
@@ -21,7 +22,7 @@ func TestMemberStatusPageAndIsolation(t *testing.T) {
 	bobToken := statusLogin(t, f, "bob", "Member-password-123")
 	awaitIdle(t, f, bob)
 	w, s := worker(t, strings.Repeat("1", 32), Inventory{
-		Host: "compute-one", Active: map[string]string{"secret": "private-scan-detail"},
+		Host: "compute-one",
 		Containers: []Container{
 			{ID: "alice-container", Name: "alice-existing", Owner: "alice", Managed: true},
 			{ID: "bob-container", Name: "bob-private", Owner: "bob", Managed: true},
@@ -76,7 +77,7 @@ func TestMemberStatusPageAndIsolation(t *testing.T) {
 		t.Fatalf("status did not use configured addresses: %+v", view)
 	}
 	n := view.Nodes[0]
-	if !n.Online || n.Host != "compute-one" || n.ContainerCount != 2 || !n.Scanning || len(n.Containers) != 1 || n.Containers[0].Name != "alice-existing" || n.State != "unallocated" {
+	if !n.Online || n.Host != "compute-one" || n.ContainerCount != 2 || len(n.Containers) != 1 || n.Containers[0].Name != "alice-existing" || n.State != "unallocated" {
 		t.Fatalf("bad live status: %+v", n)
 	}
 	n = view.Nodes[1]
@@ -312,4 +313,24 @@ func TestStatusPasswordChangeAndSessionBoundary(t *testing.T) {
 		selfCall(f, "POST", path+"/login", "", map[string]string{"password": "wrong-password"})
 	}
 	requireStatus(t, selfCall(f, "POST", path+"/login", "", map[string]string{"password": "wrong-password"}), 429)
+}
+
+func TestShareEntranceBlocksManagementEvenWithAllowedHostAndAdminSession(t *testing.T) {
+	f := setup(t)
+	f.server.AllowedHosts["100.64.0.2"] = true
+	if _, err := f.db.SQL.Exec("INSERT INTO bastion_tailscale VALUES('share','Share',1,'100.64.0.2',22,9765,'http://10.0.0.1:8765')"); err != nil {
+		t.Fatal(err)
+	}
+	client := &testutil.Client{T: t, Handler: f.server}
+	client.Login(false, "admin", "password-123456")
+	for _, path := range []string{"/", "/nodes/" + strings.Repeat("a", 32) + "/", "/app.js", "/api/session", "/api/cluster/overview", "/api/users"} {
+		client.Expect(403, "GET", path, nil, map[string]string{"Host": "100.64.0.2:9765"})
+	}
+	for _, path := range []string{"/api/setup", "/api/login"} {
+		client.Expect(403, "POST", path, map[string]string{}, map[string]string{"Host": "100.64.0.2:9765"})
+	}
+	for _, path := range []string{"/status/alice", "/status.js", "/status.css", "/storage-live.css", "/disk-capacity.js", "/disk-capacity.css", "/gpu.js", "/gpu.css", "/member-disk.js", "/usage.js", "/clipboard.js"} {
+		client.Expect(200, "GET", path, nil, map[string]string{"Host": "100.64.0.2:9765"})
+	}
+	client.Expect(200, "GET", "/", nil, nil)
 }

@@ -11,14 +11,8 @@ import (
 	"project-alpha/internal/platform"
 )
 
-type containerCandidate struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Owner     string `json:"owner"`
-	MemberID  string `json:"member_id,omitempty"`
-	ClaimedBy string `json:"claimed_by,omitempty"`
-	Claimed   bool   `json:"claimed"`
-}
+type containerCandidate = httpapi.ContainerCandidate
+
 type nodeChoices struct {
 	NodeID     string               `json:"node_id"`
 	NodeName   string               `json:"node_name"`

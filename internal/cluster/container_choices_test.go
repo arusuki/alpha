@@ -76,7 +76,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	}
 	req.Containers = []members.ContainerChoice{{NodeID: a.ID, Mode: "adopt", ContainerID: target}, {NodeID: b.ID, Mode: "create"}}
 	token := strings.Repeat("4", 64)
-	m, err := f.control.Members.RegisterRegistry(req, token)
+	m, err := f.control.Members.RegisterRegistry(t.Context(), req, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,11 +98,11 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	if !modes["create"] || !modes["adopt"] {
 		t.Fatal("choices not forwarded")
 	}
-	if _, err = f.control.Members.RegisterRegistry(req, token); err != nil {
+	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err != nil {
 		t.Fatalf("same registration retry: %v", err)
 	}
 	req.Containers[0].ContainerID = occupied
-	if _, err = f.control.Members.RegisterRegistry(req, token); err == nil {
+	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err == nil {
 		t.Fatal("retry changed saved choice")
 	}
 	if _, err = f.control.checkAdoption(context.Background(), Node{ID: a.ID, URL: as.URL, Token: a.Token}, "alice", m.ID, occupied); err == nil {

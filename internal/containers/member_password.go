@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"project-alpha/internal/httpapi"
-	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/sshkeys"
 )
@@ -36,16 +35,14 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 	if !validOwner(req.Username) {
 		return 0, nil, httpapi.NewError(400, "使用者标识无效")
 	}
-	if err := members.ValidatePassword(req.Password); err != nil {
+	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 		return 0, nil, err
 	}
-	var owner string
-	var deleted bool
-	err := h.db.SQL.QueryRow("SELECT username,deleted FROM member_container_slots WHERE member_id=?", id).Scan(&owner, &deleted)
-	if err != nil && err != sql.ErrNoRows {
+	deleted, err := memberDeleted(h.db.SQL, id, req.Username)
+	if err != nil {
 		return 0, nil, err
 	}
-	if err == nil && (owner != req.Username || deleted) {
+	if deleted {
 		return 0, nil, httpapi.NewError(409, "使用者身份不匹配或已删除")
 	}
 	// Include manually assigned and adopted containers, even without a member slot.

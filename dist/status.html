@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/status.css">
   <link rel="stylesheet" href="/gpu.css">
   <script src="/gpu.js" defer></script>
+  <link rel="stylesheet" href="/storage-live.css">
   <script src="/usage.js" defer></script>
   <script src="/member-disk.js" defer></script>
   <script src="/clipboard.js" defer></script>
@@ -36,7 +37,7 @@
       </section>
       <div class="disk-entry"><div><strong>磁盘空间用量</strong><p>查看节点磁盘容量，展开自己的容器定位空间占用。</p></div><button id="toggleDisk" class="primary" type="button" aria-expanded="false" aria-controls="diskPanel">查看磁盘空间用量 <span aria-hidden="true">→</span></button></div>
       <section id="diskPanel" class="member-disk-panel" hidden aria-labelledby="diskTitle">
-        <div class="directory-heading"><div><h2 id="diskTitle" tabindex="-1">节点磁盘空间用量</h2><p class="muted">数据取自最近一次扫描。只能展开自己的容器。</p></div><label class="disk-node-select">计算节点 <select id="diskNode"></select></label></div>
+        <div class="directory-heading"><div><h2 id="diskTitle" tabindex="-1">节点磁盘空间用量</h2><p class="muted">在线查看分区容量与自己容器中的目录。</p></div><label class="disk-node-select">计算节点 <select id="diskNode"></select></label></div>
         <div id="statusDiskView"></div>
       </section>
       <div class="summary" aria-label="资源汇总">

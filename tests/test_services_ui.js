@@ -5,14 +5,14 @@ function element(id){
   if(!elements.has(id))elements.set(id,{value:'',dataset:{},parentElement:{dataset:{}},innerHTML:'',textContent:'',addEventListener(){},setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
   return elements.get(id);
 }
-const sandbox={console,AbortSignal,directoryPager:()=>({slice:rows=>rows}),document:{activeElement:null,querySelectorAll(){return [];}},window:{},$:element,
-  platform:{user:{role:'viewer'}},dateTime:n=>String(n),esc:s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
+const sandbox={console,AbortSignal,directoryPager:()=>({slice:rows=>rows}),document:{getElementById:element,activeElement:null,querySelectorAll(){return [];}},window:{},
+  platform:{user:{role:'viewer'}},dateTime:n=>String(n),
   GPUUI:{view:()=>({devices:[],unavailable:false,note:''})}};
 vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync('dist/cluster.js','utf8'),sandbox);
+for(const file of ['disk-capacity','app','cluster'])vm.runInContext(fs.readFileSync('dist/'+file+'.js','utf8'),sandbox);
 let data;
 sandbox.api=async()=>data;
-const worker={id:'a'.repeat(32),kind:'worker',name:'worker',url:'http://worker',online:true,inventory:{containers:[],services:[
+const worker={id:'a'.repeat(32),kind:'worker',name:'worker',url:'http://worker',online:true,inventory:{containers:[],filesystems:[{mount:'/',fs:'ext4',total:1024,used:256}],services:[
   {name:'tetragon',state:'running',detail:'Up 1 hour',checked_at:123},
   {name:'dram-bw',state:'exited',detail:'Exited (1) <script>bad()</script>',checked_at:123}, {name:'rootless-docker',state:'running',checked_at:123}]}};
 function overview(node){return {nodes:[node],online:node.online?1:0,container_count:0,members:[],checked_at:123};}
@@ -23,6 +23,7 @@ function overview(node){return {nodes:[node],online:node.online?1:0,container_co
   assert(html.includes('data-state="running"')&&html.includes('已停止'));
   assert(html.includes('&lt;script&gt;')&&!html.includes('<script>'));
   assert(html.includes('检查于 123'));
+  assert(html.includes('在线容量')&&html.includes('aria-valuenow="25.0"'),'live capacity on a fresh worker');
   sandbox.api=async()=>{throw Error('network down');};
   await sandbox.window.ClusterUI.refresh();
   html=element('clusterNodes').innerHTML;

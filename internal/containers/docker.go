@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+type dockerClient struct{ run command }
+
 type command func(context.Context, string, []string, string) (string, error)
 
 func runDocker(ctx context.Context, endpoint string, args []string, input string) (string, error) {
@@ -95,7 +97,7 @@ type inspection struct {
 	raw    map[string]json.RawMessage
 }
 
-func (h *Handler) daemon(ctx context.Context, endpoint string) (string, error) {
+func (h dockerClient) daemon(ctx context.Context, endpoint string) (string, error) {
 	out, err := h.run(ctx, endpoint, []string{"info", "--format", "{{json .}}"}, "")
 	if err != nil {
 		return "", err
@@ -107,7 +109,7 @@ func (h *Handler) daemon(ctx context.Context, endpoint string) (string, error) {
 	return info.ID, nil
 }
 
-func (h *Handler) inspect(ctx context.Context, endpoint, ref string) (inspection, error) {
+func (h dockerClient) inspect(ctx context.Context, endpoint, ref string) (inspection, error) {
 	var c inspection
 	if !validName.MatchString(ref) && !fullID.MatchString(ref) {
 		return c, fmt.Errorf("容器名或 ID 无效")

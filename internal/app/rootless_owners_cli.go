@@ -70,7 +70,7 @@ func rootlessOwnersCLI(ctx context.Context, args []string) error {
 		return fmt.Errorf("数据库尚未升级，请先停止 worker 并运行 alpha-updater --database-only --data-dir DIR；目标版本见 alpha-updater --help")
 	}
 	if *list {
-		rows, err := gpu.RootlessOwnerships(db)
+		rows, err := db.RootlessOwnerships()
 		if err != nil {
 			return err
 		}

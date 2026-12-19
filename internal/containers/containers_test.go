@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -582,5 +583,30 @@ func TestFingerprintEmptyDNS(t *testing.T) {
 			}
 		}
 		host[key] = before
+	}
+}
+
+func TestAutoPortSkipsListenerAndReservedPorts(t *testing.T) {
+	listener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	start := listener.Addr().(*net.TCPAddr).Port
+	if start >= 65533 {
+		t.Skip("no range above ephemeral port")
+	}
+	used := reservedPorts{start + 1: true, 65535: true}
+	if _, err = used.choose(start, start); err == nil {
+		t.Fatal("explicit busy port accepted")
+	}
+	if _, err = used.choose(start+1, start); err == nil {
+		t.Fatal("explicit reserved port accepted")
+	}
+	if selected, err := used.choose(0, start); err != nil || selected < start+2 || used[selected] {
+		t.Fatal(selected, err)
+	}
+	if _, err = used.choose(0, 65535); err == nil {
+		t.Fatal("exhausted range accepted")
 	}
 }

@@ -44,14 +44,26 @@ func (s ShareNode) validate() error {
 	return nil
 }
 
-func (h *Handler) share(id string) (ShareNode, error) {
+func ShareEntrance(db *sql.DB, host, port string) (bool, error) {
+	var shared bool
+	err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM bastion_tailscale WHERE ssh_host=? AND CAST(status_port AS TEXT)=?)", host, port).Scan(&shared)
+	return shared, err
+}
+
+const selectShares = "SELECT id,name,enabled,ssh_host,ssh_port,status_port,control_url FROM bastion_tailscale"
+
+func (s *ShareNode) columns() []any {
+	return []any{&s.ID, &s.Name, &s.Enabled, &s.SSHHost, &s.SSHPort, &s.StatusPort, &s.ControlURL}
+}
+
+func (h *accessPool) share(id string) (ShareNode, error) {
 	var s ShareNode
-	err := h.DB.SQL.QueryRow("SELECT id,name,enabled,ssh_host,ssh_port,status_port,control_url FROM bastion_tailscale WHERE id=?", id).Scan(&s.ID, &s.Name, &s.Enabled, &s.SSHHost, &s.SSHPort, &s.StatusPort, &s.ControlURL)
+	err := h.DB.SQL.QueryRow(selectShares+" WHERE id=?", id).Scan(s.columns()...)
 	return s, err
 }
 
-func (h *Handler) shares() ([]ShareNode, error) {
-	rows, err := h.DB.SQL.Query("SELECT id,name,enabled,ssh_host,ssh_port,status_port,control_url FROM bastion_tailscale ORDER BY id")
+func (h *accessPool) shares() ([]ShareNode, error) {
+	rows, err := h.DB.SQL.Query(selectShares + " ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +71,7 @@ func (h *Handler) shares() ([]ShareNode, error) {
 	out := []ShareNode{}
 	for rows.Next() {
 		var s ShareNode
-		if err = rows.Scan(&s.ID, &s.Name, &s.Enabled, &s.SSHHost, &s.SSHPort, &s.StatusPort, &s.ControlURL); err != nil {
+		if err = rows.Scan(s.columns()...); err != nil {
 			return nil, err
 		}
 		out = append(out, s)

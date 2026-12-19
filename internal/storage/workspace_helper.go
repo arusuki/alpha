@@ -10,36 +10,55 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// The target mount is read-only. Pin each component before reading the next
-// one so renames and symlinks cannot redirect a request outside the alias.
+const directoryFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC | unix.O_NOFOLLOW
+
 func openWorkspaceDirectory(root, path string) (*os.File, error) {
-	if !strings.HasPrefix(root, "/mnt/") || filepath.Clean(root) != root || !validWorkspacePath(path) {
+	if (!strings.HasPrefix(root, "/mnt/") && !strings.HasPrefix(root, "/opt/alpha-usage/")) || filepath.Clean(root) != root || !validWorkspacePath(path) {
 		return nil, fmt.Errorf("目录路径无效")
 	}
-	const flags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
-	fd, err := syscall.Open(root, flags, 0)
+	fd, err := unix.Open(root, directoryFlags, 0)
 	if err != nil {
 		return nil, err
 	}
-	if path != "" {
-		for _, part := range strings.Split(path, "/") {
-			next, err := syscall.Openat(fd, part, flags, 0)
-			syscall.Close(fd)
-			if err != nil {
-				return nil, err
-			}
-			fd = next
-		}
+	if path == "" {
+		return os.NewFile(uintptr(fd), root), nil
 	}
-	return os.NewFile(uintptr(fd), filepath.Join(root, path)), nil
+	return openBelow(fd, path, filepath.Join(root, path))
+}
+
+// Consume the pinned root. Older kernels or container filters may lack openat2.
+func openBelow(fd int, path, label string) (*os.File, error) {
+	next, err := unix.Openat2(fd, path, &unix.OpenHow{
+		Flags: directoryFlags, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != unix.ENOSYS && err != unix.EPERM {
+		unix.Close(fd)
+		if err != nil {
+			return nil, err
+		}
+		return os.NewFile(uintptr(next), label), nil
+	}
+	for part := range strings.SplitSeq(path, "/") {
+		next, err = unix.Openat(fd, part, directoryFlags, 0)
+		unix.Close(fd)
+		if err != nil {
+			return nil, err
+		}
+		fd = next
+	}
+	return os.NewFile(uintptr(fd), label), nil
 }
 
 // WorkspaceHelper runs inside the resource-limited operations container.
 func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 4 {
+	if len(args) == 1 && args[0] == "index" {
+		return watchWorkspace(ctx)
+	}
+	if len(args) != 4 || args[0] != "list" {
 		return fmt.Errorf("需要操作、挂载别名、相对目录和偏移量")
 	}
 	offset, err := strconv.Atoi(args[3])
@@ -51,14 +70,7 @@ func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("无法进入目录：%w", err)
 	}
 	defer dir.Close()
-	switch args[0] {
-	case "list":
-		return listWorkspace(dir, offset, out)
-	case "measure":
-		return measureWorkspace(ctx, dir, out)
-	default:
-		return fmt.Errorf("运维操作无效")
-	}
+	return listWorkspace(dir, offset, out)
 }
 
 func listWorkspace(dir *os.File, offset int, out io.Writer) error {
@@ -99,32 +111,6 @@ func listWorkspace(dir *os.File, offset int, out io.Writer) error {
 	if err := syscall.Fstatfs(int(dir.Fd()), &fs); err != nil {
 		return err
 	}
-	block := fs.Frsize
-	if block == 0 {
-		block = fs.Bsize
-	}
-	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100, "total": fs.Blocks * uint64(block), "used": (fs.Blocks - fs.Bfree) * uint64(block), "available": fs.Bavail * uint64(block)})
-}
-
-func measureWorkspace(ctx context.Context, dir *os.File, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	c := defaultConfig()
-	c.MaxDepth, c.MaxNodes = 1, 4096
-	scanner := newScanner(c, []MountInfo{})
-	scanner.RequireReadOnly = true
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	root, err := scanner.walk(ctx, fmt.Sprintf("/proc/self/fd/%d/.", dir.Fd()), ticker.C)
-	if err != nil {
-		return err
-	}
-	if root.Reason != "" {
-		return fmt.Errorf("读取目录失败：%s", root.Reason)
-	}
-	entries := []object{}
-	for _, n := range root.Children {
-		entries = append(entries, object{"name": n.Name, "kind": n.Kind, "allocated": n.Allocated, "errors": n.Errors})
-	}
-	return json.NewEncoder(out).Encode(object{"allocated": root.Allocated, "entries": entries, "errors": root.Errors, "visited": scanner.Visited})
+	total, used, available := capacity(fs)
+	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100, "total": total, "used": used, "available": available})
 }

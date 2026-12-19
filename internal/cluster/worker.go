@@ -20,7 +20,7 @@ import (
 	"project-alpha/internal/updates"
 )
 
-const Protocol = 15
+const Protocol = 16
 
 var identifier = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
@@ -33,12 +33,11 @@ type Container struct {
 	ObservedAt string `json:"observed_at,omitempty"`
 }
 type Inventory struct {
+	DockerError string                     `json:"docker_error,omitempty"`
 	Services    []containers.ServiceStatus `json:"services"`
 	Host        string                     `json:"host"`
 	Containers  []Container                `json:"containers"`
-	SnapshotID  string                     `json:"snapshot_id,omitempty"`
 	ObservedAt  string                     `json:"observed_at,omitempty"`
-	Active      any                        `json:"active"`
 	Filesystems []Filesystem               `json:"filesystems"`
 	GPU         gpu.Summary                `json:"gpu"`
 }
@@ -61,7 +60,7 @@ type Worker struct {
 	Updates   *updates.Manager
 	ID, Token string
 	Module    platform.Module
-	Inventory func() (Inventory, error)
+	Inventory func(context.Context) (Inventory, error)
 	Services  func(context.Context) []containers.ServiceStatus
 }
 
@@ -89,7 +88,7 @@ func writeError(w http.ResponseWriter, err error) {
 
 func operational(path string) bool {
 	switch path {
-	case "/api/state", httpapi.ScanSettingsPath, "/api/jobs", httpapi.OwnersPath, httpapi.StorageWorkspacePath:
+	case "/api/state", httpapi.OwnersPath, httpapi.StorageWorkspacePath:
 		return true
 	}
 	for _, prefix := range []string{httpapi.ContainersPath, "/api/process", "/api/gpu"} {
@@ -97,7 +96,7 @@ func operational(path string) bool {
 			return true
 		}
 	}
-	return httpapi.ScanJobRoute.MatchString(path)
+	return false
 }
 
 func (h *Worker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +154,7 @@ func (h *Worker) dispatch(w http.ResponseWriter, r *http.Request, user platform.
 		return h.Updates.Dispatch(w, r)
 	}
 	if r.URL.Path == httpapi.InventoryPath && r.Method == "GET" {
-		value, err := h.Inventory()
+		value, err := h.Inventory(r.Context())
 		if err == nil && h.Services != nil {
 			value.Services = h.Services(r.Context())
 		}

@@ -36,8 +36,6 @@ func (h *Control) updateDispatch(w http.ResponseWriter, r *http.Request, user pl
 			if err := httpapi.DecodeBody(w, r, &input); err != nil {
 				return 0, nil, err
 			}
-			h.updateTokenMu.Lock()
-			defer h.updateTokenMu.Unlock()
 			if err := h.Updates.SaveGitHubToken(input.Revision, input.Token, input.Clear); err != nil {
 				return 0, nil, err
 			}
@@ -86,24 +84,52 @@ func (h *Control) updateDispatch(w http.ResponseWriter, r *http.Request, user pl
 	return status, result, nil
 }
 
-func (h *Control) pushGitHubToken(ctx context.Context, n Node, token string) error {
+// A sender reads the current credential only after the previous request to
+// this node finishes. A slow worker cannot hold up rotations on other nodes.
+func (h *Control) syncGitHubToken(ctx context.Context, n Node) error {
+	done := make(chan struct{})
+	for {
+		prior, busy := h.tokenFlights.LoadOrStore(n.ID, done)
+		if !busy {
+			break
+		}
+		select {
+		case <-prior.(chan struct{}):
+		case <-ctx.Done():
+			h.failedTokens.Store(n.ID, struct{}{})
+			return ctx.Err()
+		}
+	}
+	defer func() {
+		h.tokenFlights.Delete(n.ID)
+		close(done)
+	}()
+	current, err := h.node(n.ID)
+	if err != nil {
+		return err
+	}
+	if current != n {
+		return httpapi.NewError(409, "节点已变更，请重试")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var out json.RawMessage
-	err := h.call(ctx, n, "PUT", updates.Path+"/github-token", map[string]string{"token": token}, platform.User{ID: h.identity, Username: "update-control", Role: "admin"}, &out)
+	token := h.Updates.GitHubToken()
+	err = h.call(ctx, n, "PUT", updates.Path+"/github-token", map[string]string{"token": token}, platform.User{ID: h.identity, Username: "update-control", Role: "admin"}, &out)
 	if err != nil {
+		h.failedTokens.Store(n.ID, struct{}{})
 		return httpapi.NewError(502, "GitHub Token 下发失败，请检查节点连接与服务版本")
+	}
+	h.failedTokens.Delete(n.ID)
+	// A rotation may have timed out waiting for this send. Keep its retry
+	// visible even when the older credential arrived successfully.
+	if token != h.Updates.GitHubToken() {
+		h.failedTokens.Store(n.ID, struct{}{})
+		return httpapi.NewError(409, "GitHub Token 已变更，等待重新下发")
 	}
 	return nil
 }
 
-func (h *Control) syncGitHubToken(ctx context.Context, n Node) error {
-	h.updateTokenMu.RLock()
-	defer h.updateTokenMu.RUnlock()
-	return h.pushGitHubToken(ctx, n, h.Updates.GitHubToken())
-}
-
-// The caller holds updateTokenMu (shared for delivery, exclusive for rotation).
 func (h *Control) pushGitHubTokens(ctx context.Context) []string {
 	nodes, err := h.nodes("")
 	if err != nil {
@@ -111,7 +137,6 @@ func (h *Control) pushGitHubTokens(ctx context.Context) []string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	token := h.Updates.GitHubToken()
 	failed := make([]bool, len(nodes))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 8)
@@ -122,9 +147,10 @@ func (h *Control) pushGitHubTokens(ctx context.Context) []string {
 				defer func() { <-slots }()
 			case <-ctx.Done():
 				failed[i] = true
+				h.failedTokens.Store(n.ID, struct{}{})
 				return
 			}
-			failed[i] = h.pushGitHubToken(ctx, n, token) != nil
+			failed[i] = h.syncGitHubToken(ctx, n) != nil
 		})
 	}
 	wg.Wait()
@@ -172,12 +198,7 @@ func (h *Control) releaseNotice(ctx context.Context, raw json.RawMessage) (any, 
 }
 
 func (h *Control) syncUpdateNode(ctx context.Context, n Node) {
-	// Independent nodes can deliver concurrently, while token rotations wait for
-	// in-flight sends and prevent any old credential from arriving afterwards.
-	h.updateTokenMu.RLock()
-	defer h.updateTokenMu.RUnlock()
-	token := h.Updates.GitHubToken()
-	if err := h.pushGitHubToken(ctx, n, token); err != nil {
+	if err := h.syncGitHubToken(ctx, n); err != nil {
 		return
 	}
 	for _, notice := range h.Updates.PendingForNode(n.ID) {

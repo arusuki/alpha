@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -260,7 +261,7 @@ func TestMonitorStops(t *testing.T) {
 	m := testMonitor(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	live := NewMonitor(ctx, m.db)
+	live := NewMonitor(ctx, m.db, containers.Inventory)
 	done := make(chan struct{})
 	go func() {
 		live.Close()

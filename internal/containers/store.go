@@ -2,6 +2,7 @@
 package containers
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -156,4 +157,31 @@ func (h *Handler) saveTx(tx *sql.Tx, r Record, actor string) error {
 		}
 	}
 	return platform.Audit(tx, actor, "container."+r.Origin, r.Name+" ("+r.ID+")")
+}
+
+// Inventory reads the shared owner map and managed names at the same revision.
+func Inventory(ctx context.Context, db *platform.Database) (map[string]string, map[string]string, error) {
+	tx, err := db.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	owners, err := platform.ContainerOwners(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := tx.Query("SELECT id,name FROM managed_containers")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	names := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err = rows.Scan(&id, &name); err != nil {
+			return nil, nil, err
+		}
+		names[id] = name
+	}
+	return owners, names, rows.Err()
 }

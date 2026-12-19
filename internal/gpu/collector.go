@@ -171,7 +171,9 @@ func readProcess(root string, p *Process, boot float64) {
 	}
 }
 
-func collect(ctx context.Context, db *platform.Database) ([]Device, string, error) {
+type ContainerLookup func(context.Context, *platform.Database) (map[string]string, map[string]string, error)
+
+func collect(ctx context.Context, db *platform.Database, lookup ContainerLookup) ([]Device, string, error) {
 	raw, err := command(ctx, "nvidia-smi", "-q", "-x")
 	if err != nil {
 		return nil, "", fmt.Errorf("无法读取 NVIDIA GPU，请检查节点驱动和 nvidia-smi: %w", err)
@@ -180,7 +182,7 @@ func collect(ctx context.Context, db *platform.Database) ([]Device, string, erro
 	if err != nil {
 		return nil, "", err
 	}
-	ownerMap, names, err := readContainerOwners(db)
+	ownerMap, names, err := lookup(ctx, db)
 	if err != nil {
 		return nil, "", err
 	}
@@ -228,19 +230,4 @@ func applyContainerOwners(devices []Device, names, ownerMap map[string]string) {
 			}
 		}
 	}
-}
-
-func readContainerOwners(db *platform.Database) (map[string]string, map[string]string, error) {
-	owners, err := platform.Rows(db.SQL, `SELECT o.container_id,o.owner,COALESCE(m.name,'') AS name FROM (`+platform.ContainerOwnersSQL+`) o LEFT JOIN managed_containers m ON m.id=o.container_id`)
-	if err != nil {
-		return nil, nil, err
-	}
-	ownerMap := map[string]string{}
-	names := map[string]string{}
-	for _, r := range owners {
-		id := r["container_id"].(string)
-		ownerMap[id] = r["owner"].(string)
-		names[id] = r["name"].(string)
-	}
-	return ownerMap, names, nil
 }

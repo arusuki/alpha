@@ -18,6 +18,16 @@ type memberPasswordNodeResult struct {
 	containers.PasswordResetResult
 }
 
+func passwordChange(w http.ResponseWriter, r *http.Request, req any, gate *sync.Mutex) error {
+	if err := httpapi.DecodeBody(w, r, req); err != nil {
+		return err
+	}
+	if !gate.TryLock() {
+		return httpapi.NewError(409, "使用者资源操作正在执行，请稍后重试")
+	}
+	return nil
+}
+
 func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "不支持该方法")
@@ -25,12 +35,9 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 	var req struct {
 		Password string `json:"password"`
 	}
-	if err := httpapi.DecodeBody(w, r, &req); err != nil {
-		return 0, nil, err
-	}
 	gate := h.memberGate(id)
-	if !gate.TryLock() {
-		return 0, nil, httpapi.NewError(409, "使用者资源操作正在执行，请稍后重置密码")
+	if err := passwordChange(w, r, &req, gate); err != nil {
+		return 0, nil, err
 	}
 	defer gate.Unlock()
 	nodes, err := h.nodes("worker")

@@ -101,7 +101,7 @@ func TestMultipleKeyRegistrationPreservesExistingData(t *testing.T) {
 	if err = db.SQL.QueryRow("SELECT ssh_public_key FROM members WHERE id=?", first.ID).Scan(&key); err != nil || key != resourceTestKey {
 		t.Fatalf("lost key: %s %v", key, err)
 	}
-	if _, err = members.NewHandler(db).RegisterRegistry(req, first.ResourceToken); err != nil {
+	if _, err = members.NewHandler(db).RegisterRegistry(t.Context(), req, first.ResourceToken); err != nil {
 		t.Fatal("lost resource token", err)
 	}
 	req.Username = "bravo"

@@ -16,8 +16,6 @@ var upgradeHistoryJSON []byte
 
 const retainedDatabaseUpdates = 3
 
-const DirectoryJobIndex = "CREATE INDEX idx_directory_job ON jobs(json_extract(config,'$.base_job_id'),created_at DESC) WHERE trigger='incremental';"
-
 type taggedDatabaseUpdate struct {
 	Tag  string `json:"tag"`
 	From int    `json:"from"`
@@ -32,7 +30,7 @@ type databaseUpgrade struct {
 }
 
 // Consecutive versions form one chain, shared by startup and the updater.
-var databaseUpgrades = []databaseUpgrade{{47, 48}, {48, 49}, {49, 50}, {50, 51}, {51, 52}}
+var databaseUpgrades = []databaseUpgrade{{47, 48}, {48, 49}, {49, 50}, {50, 51}, {51, 52}, {52, 53}}
 
 func (step databaseUpgrade) apply(tx *sql.Tx) error {
 	switch step.From {
@@ -45,7 +43,7 @@ func (step databaseUpgrade) apply(tx *sql.Tx) error {
 		return upgradeInterconnect(tx)
 	case 50:
 		return archiveRetiredFeatures(tx)
-	case 51:
+	case 51, 52:
 		var role string
 		if err := tx.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
 			return err
@@ -53,7 +51,15 @@ func (step databaseUpgrade) apply(tx *sql.Tx) error {
 		if role != "worker" {
 			return nil
 		}
-		_, err := tx.Exec(archiveStorage + DirectoryJobIndex)
+		if step.From == 52 {
+			// Retain historical rows in place, including opaque metadata and foreign keys.
+			_, err := tx.Exec(`ALTER TABLE settings RENAME TO archived_scan_settings;
+ ALTER TABLE jobs RENAME TO archived_scan_jobs;
+ ALTER TABLE snapshot_records RENAME TO archived_snapshot_records;
+ ALTER TABLE snapshot_nodes RENAME TO archived_snapshot_nodes;`)
+			return err
+		}
+		_, err := tx.Exec(archiveStorage)
 		return err
 	default:
 		return fmt.Errorf("unknown database upgrade from schema %d", step.From)

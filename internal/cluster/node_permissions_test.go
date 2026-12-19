@@ -67,7 +67,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	}
 	req.Containers = []members.ContainerChoice{{NodeID: a.ID, Mode: "skip"}}
 	token := strings.Repeat("e", 64)
-	m, err := f.control.Members.RegisterRegistry(req, token)
+	m, err := f.control.Members.RegisterRegistry(t.Context(), req, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,11 +75,11 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	if allocations.Load() != 0 {
 		t.Fatal("skip allocated a container")
 	}
-	if _, err = f.control.Members.RegisterRegistry(req, token); err != nil {
+	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err != nil {
 		t.Fatal("idempotent skip registration", err)
 	}
 	req.Containers[0].Mode = "create"
-	if _, err = f.control.Members.RegisterRegistry(req, token); err == nil {
+	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err == nil {
 		t.Fatal("retry changed registration")
 	}
 	awaitIdle(t, f, m.ID)
@@ -143,7 +143,7 @@ func TestRegistrationWithNoAuthorizedNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := f.control.Members.RegisterRegistry(members.Registration{Username: "alice", Password: "Member-password-123", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}, Containers: []members.ContainerChoice{}}, strings.Repeat("a", 64))
+	m, err := f.control.Members.RegisterRegistry(t.Context(), members.Registration{Username: "alice", Password: "Member-password-123", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}, Containers: []members.ContainerChoice{}}, strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}

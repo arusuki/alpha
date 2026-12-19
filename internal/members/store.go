@@ -311,35 +311,10 @@ func (s *Store) DeleteInvitation(id, actor string) error {
 	})
 }
 
-type ContainerChoice struct {
-	NodeID      string `json:"node_id"`
-	Mode        string `json:"mode"`
-	ContainerID string `json:"container_id"`
-}
-
-func (c ContainerChoice) ValidateRegistration() error {
-	if c.Mode == "skip" && invitationID.MatchString(c.NodeID) && c.ContainerID == "" {
-		return nil
-	}
-	return c.Validate()
-}
-
-func (c ContainerChoice) Validate() error {
-	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(c.NodeID) || (c.Mode != "create" && c.Mode != "adopt") || (c.Mode == "create" && c.ContainerID != "") || (c.Mode == "adopt" && !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(c.ContainerID)) {
-		return httpapi.NewError(400, "每个节点请选择新建或领养；领养须提供完整容器 ID")
-	}
-	return nil
-}
-
-type Registration struct {
-	Containers     []ContainerChoice          `json:"containers"`
-	Password       string                     `json:"password"`
-	SSHKey         string                     `json:"ssh_public_key"`
-	Username       string                     `json:"username"`
-	InvitationCode string                     `json:"invitation_code"`
-	SchemaRevision int                        `json:"schema_revision"`
-	Profile        map[string]json.RawMessage `json:"profile"`
-}
+type (
+	ContainerChoice = httpapi.ContainerChoice
+	Registration    = httpapi.Registration
+)
 
 func validateProfile(fields []Field, values map[string]json.RawMessage) (map[string]string, error) {
 	known := map[string]bool{}
@@ -388,9 +363,7 @@ func (s *Store) RegisterWith(req Registration, reserve func(*sql.Tx, Member) err
 	return s.registerWithToken(req, reserve, "")
 }
 
-// A registry persists this secret before sending a registration. Retrying after
-// a lost reply recovers the same member without consuming another invitation slot.
-func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member) error, token string) (Member, error) {
+func prepareMember(req Registration) (Member, error) {
 	choices := append([]ContainerChoice{}, req.Containers...)
 	seen := map[string]bool{}
 	for _, choice := range choices {
@@ -417,14 +390,57 @@ func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member
 	if keyErr != nil {
 		return m, httpapi.NewError(400, keyErr.Error())
 	}
-	if err := ValidatePassword(req.Password); err != nil {
+	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 		return m, err
 	}
+	m.SSHKey = key
+	return m, nil
+}
+
+func previousRegistration(tx *sql.Tx, token string, req Registration, expected Member) (*Member, error) {
+	var previous Member
+	var profile, schema, invitationHash, previousPassword, previousContainers string
+	err := tx.QueryRow(`SELECT id,username,profile,registration_schema,ssh_public_key,status,invitation_id,created_at,invitation_code_hash,password_hash,registration_containers FROM members WHERE resource_token_hash=?`, hashCode(token)).Scan(&previous.ID, &previous.Username, &profile, &schema, &previous.SSHKey, &previous.Status, &previous.InvitationID, &previous.CreatedAt, &invitationHash, &previousPassword, &previousContainers)
+	if err == nil {
+		if err = json.Unmarshal([]byte(schema), &previous.Schema); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(profile), &previous.Profile); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(previousContainers), &previous.Containers); err != nil {
+			return nil, err
+		}
+		values, e := validateProfile(previous.Schema.Fields, req.Profile)
+		if e != nil || httpapi.JSONText(previous.Containers) != httpapi.JSONText(expected.Containers) || !platform.CheckPassword(req.Password, previousPassword) || previous.Status != "active" || previous.Username != req.Username || previous.SSHKey != expected.SSHKey || previous.Schema.Revision != req.SchemaRevision || invitationHash != hashCode(req.InvitationCode) || httpapi.JSONText(values) != httpapi.JSONText(previous.Profile) {
+			return nil, httpapi.NewError(409, "此注册请求已提交，不能更改注册内容")
+		}
+		previous.NodePermissions, err = ReadNodePermissions(tx, previous.ID)
+		if err != nil {
+			return nil, err
+		}
+		previous.ResourceToken = token
+		previous.Containers = expected.Containers
+		return &previous, nil
+	}
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	return nil, err
+}
+
+// A registry persists this secret before sending a registration. Retrying after
+// a lost reply recovers the same member without consuming another invitation slot.
+func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member) error, token string) (Member, error) {
+	m, err := prepareMember(req)
+	if err != nil {
+		return m, err
+	}
+	choices := m.Containers
 	passwordHash, err := platform.PasswordHash(req.Password, "")
 	if err != nil {
 		return m, err
 	}
-	m.SSHKey = key
 	m.ResourceToken = platform.RandomHex(32)
 	if token != "" {
 		m.ResourceToken = token
@@ -432,34 +448,13 @@ func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member
 	m.Status = "active"
 	err = s.Transaction(func(tx *sql.Tx) error {
 		if token != "" {
-			var previous Member
-			var profile, schema, invitationHash, previousPassword, previousContainers string
-			err := tx.QueryRow(`SELECT id,username,profile,registration_schema,ssh_public_key,status,invitation_id,created_at,invitation_code_hash,password_hash,registration_containers FROM members WHERE resource_token_hash=?`, hashCode(token)).Scan(&previous.ID, &previous.Username, &profile, &schema, &previous.SSHKey, &previous.Status, &previous.InvitationID, &previous.CreatedAt, &invitationHash, &previousPassword, &previousContainers)
-			if err == nil {
-				if err = json.Unmarshal([]byte(schema), &previous.Schema); err != nil {
-					return err
-				}
-				if err = json.Unmarshal([]byte(profile), &previous.Profile); err != nil {
-					return err
-				}
-				if err = json.Unmarshal([]byte(previousContainers), &previous.Containers); err != nil {
-					return err
-				}
-				values, e := validateProfile(previous.Schema.Fields, req.Profile)
-				if e != nil || httpapi.JSONText(previous.Containers) != httpapi.JSONText(choices) || !platform.CheckPassword(req.Password, previousPassword) || previous.Status != "active" || previous.Username != req.Username || previous.SSHKey != key || previous.Schema.Revision != req.SchemaRevision || invitationHash != hashCode(req.InvitationCode) || httpapi.JSONText(values) != httpapi.JSONText(previous.Profile) {
-					return httpapi.NewError(409, "此注册请求已提交，不能更改注册内容")
-				}
-				previous.NodePermissions, err = ReadNodePermissions(tx, previous.ID)
-				if err != nil {
-					return err
-				}
-				previous.ResourceToken = token
-				previous.Containers = choices
-				m = previous
-				return nil
-			}
-			if err != sql.ErrNoRows {
+			previous, err := previousRegistration(tx, token, req, m)
+			if err != nil {
 				return err
+			}
+			if previous != nil {
+				m = *previous
+				return nil
 			}
 		}
 		var err error

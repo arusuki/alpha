@@ -190,7 +190,7 @@ func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) err
 		if _, err := tx.Exec("UPDATE members SET ssh_public_key=? WHERE id=?", value, member); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE member_access SET key_state='pending',error='' WHERE member_id=?", member); err != nil {
+		if err := recordKey(tx, member, "pending"); err != nil {
 			return err
 		}
 		return queue(tx)
@@ -283,6 +283,10 @@ func (h *Handler) removeRevokedKeys(ctx context.Context, s ShareNode, revoked []
 }
 
 func (h *Handler) SyncKeys(ctx context.Context) error {
+	return h.accessJobs.submit(h, accessTask{ctx: ctx, syncKeys: true})
+}
+
+func (h *Handler) syncKeys(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	shares, err := h.shares()
@@ -325,9 +329,17 @@ func (h *Handler) SyncKeys(ctx context.Context) error {
  (SELECT m.id FROM members m JOIN member_access a ON a.member_id=m.id WHERE m.status='active' AND a.tailscale_id=?)`, s.ID); err != nil {
 				return err
 			}
-			_, err = tx.Exec(`UPDATE member_access SET key_state='ready',updated_at=?
- WHERE tailscale_id=? AND member_id IN (SELECT id FROM members WHERE status='active')`, platform.Now(), s.ID)
-			return err
+			last := ""
+			for _, m := range members {
+				if m.Status != "active" || last == m.ID {
+					continue
+				}
+				if err := recordKey(tx, m.ID, "ready"); err != nil {
+					return err
+				}
+				last = m.ID
+			}
+			return nil
 		})
 		if err != nil {
 			problems = append(problems, s.Name+": "+err.Error())

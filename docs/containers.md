@@ -56,7 +56,7 @@
 | POST | `/api/containers/<完整ID>/release` | `{confirm: 完整容器名}`。解除平台管理，不调用 Docker |
 | GET、POST | `/api/containers/permissions` | 检查或修复权限。提交 `action`、`base_dir`、`endpoint`、`sudo_password`。动作选 `docker_group` 或 `directory` |
 
-创建请求中的 `owner` 必须是已登记的 `username`。名称 `data` 保留给共享目录。端口 0 表示自动分配。密码留空时随机生成，只显示一次。自选密码不能含换行、冒号或 NUL。
+创建请求中的 `owner` 必须是已登记的 `username`。名称 `data` 保留给共享目录。端口填 0 时，从配置的 SSH 起始端口向上查找首个可用端口，跳过容器预留和宿主机已占用的端口。密码留空时随机生成，只显示一次。自选密码不能含换行、冒号或 NUL。
 
 ```json
 {

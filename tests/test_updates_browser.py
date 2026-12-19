@@ -78,14 +78,19 @@ try:
         page.get_by_role('button', name='保存更新设置', exact=True).click()
         expect(page.locator('#updateStatus')).to_have_text('更新设置已保存')
         assert writes[-1][0] == 'control' and writes[-1][1]['config']['http_proxy'].endswith(':7890')
+        def save_token():
+            with page.expect_response(lambda res: res.request.method == 'PUT' and res.url.endswith('/api/updates/github-token')) as saved:
+                page.get_by_role('button', name='保存统一 Token', exact=True).click()
+            assert saved.value.status == 200
+            expect(page.locator('#updateToken')).to_be_enabled()
+            expect(page.locator('#updateTokenError')).to_have_text('')
+
         page.locator('#updateToken').fill('shared-test-token')
-        page.get_by_role('button', name='保存统一 Token', exact=True).click()
-        expect(page.locator('#updateTokenFields')).to_be_enabled()
+        save_token()
         expect(page.locator('#updateToken')).to_have_value('')
         expect(page.locator('#updateTokenState')).to_contain_text('已保存统一 Token')
         assert writes[-1][0] == 'shared-token' and shared_token == 'shared-test-token'
-        page.get_by_role('button', name='保存统一 Token', exact=True).click()
-        expect(page.locator('#updateTokenFields')).to_be_enabled()
+        save_token()
         assert writes[-1][1]['token'] == '' and shared_token == 'shared-test-token'
         page.locator('#updateTarget').select_option(node)
         expect(page.locator('#updateWebhook')).to_be_visible()
@@ -100,11 +105,10 @@ try:
         page.get_by_role('button', name='保存更新设置', exact=True).click()
         expect(page.locator('#updateStatus')).to_have_text('更新设置已保存')
         page.locator('#updateToken').fill('rotated-test-token')
-        page.get_by_role('button', name='保存统一 Token', exact=True).click()
-        expect(page.locator('#updateTokenFields')).to_be_enabled()
+        save_token()
         assert writes[-1][0] == 'shared-token' and shared_token == 'rotated-test-token'
         page.locator('#updateClearToken').check()
-        page.get_by_role('button', name='保存统一 Token', exact=True).click()
+        save_token()
         expect(page.locator('#updateTokenState')).to_contain_text('尚未配置统一 Token')
         expect(page.locator('#updateClearToken')).not_to_be_checked()
         assert shared_token == ''

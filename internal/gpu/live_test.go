@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -26,7 +27,7 @@ func TestLiveNVIDIA(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	devices, warning, err := collect(ctx, db)
+	devices, warning, err := collect(ctx, db, containers.Inventory)
 	if err != nil {
 		t.Fatal(err)
 	}

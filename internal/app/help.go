@@ -15,7 +15,6 @@ func printHelp(out io.Writer) {
   share-node                 管理分享节点，查看状态和日志
   containers import          导入已有 Docker 容器
   containers rootless-owner  设置 rootless 子容器归属
-  scan                       扫描磁盘并导出 JSON 快照
   process                    采集或回放进程事件，导出 JSON 进程树
 
 常用参数：
@@ -43,11 +42,3 @@ worker 端口只向总控开放。registry 入口密码须由 8 位 ASCII 字母
 
 选项：
 `
-
-func internalHelp(args []string, out io.Writer, command, synopsis, description string) bool {
-	if len(args) != 1 || args[0] != "-h" && args[0] != "--help" {
-		return false
-	}
-	fmt.Fprintf(out, "用法：\n  project-alpha %s%s\n\n%s\n\n此命令供程序内部调用。\n", command, synopsis, description)
-	return true
-}

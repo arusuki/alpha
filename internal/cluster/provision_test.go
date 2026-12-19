@@ -310,3 +310,40 @@ func registrationChoices(t *testing.T, f *fixture) []members.ContainerChoice {
 	}
 	return out
 }
+
+func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	f.control.provisionCancel()
+	<-f.control.provisionDone
+	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES('node','node','http://localhost','token',0,'worker','10.0.0.1'); INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.Transaction(resumeProvision); err == nil {
+		t.Fatal("failed queue write accepted")
+	}
+	a, err := f.control.Bastion.Access(id)
+	if err != nil || a.InviteState != "creating" {
+		t.Fatal("partial recovery", a, err)
+	}
+	if _, err = f.db.SQL.Exec("DROP TRIGGER stop_queue"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = f.db.Transaction(resumeProvision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pending int
+	if err = f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || pending != 1 {
+		t.Fatal(pending, err)
+	}
+	a, err = f.control.Bastion.Access(id)
+	if err != nil || a.InviteState != "unknown" {
+		t.Fatal(a, err)
+	}
+	if _, _, err := f.control.submit(t.Context(), memberAction{id: id, action: "retry"}); err == nil {
+		t.Fatal("closed provisioner accepted command")
+	}
+}

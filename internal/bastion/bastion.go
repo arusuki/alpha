@@ -38,9 +38,14 @@ type Network interface {
 	DeleteInvite(context.Context, string) error
 }
 
+type accessPool struct {
+	DB         *platform.Database
+	Tailscale  Network
+	accessJobs accessQueue
+}
+
 type Handler struct {
-	DB            *platform.Database
-	Tailscale     Network
+	accessPool
 	mu            sync.Mutex
 	KeyEditor     func(context.Context, string, string) error
 	RemoteCommand func(context.Context, ShareNode, commandRequest) (commandReply, error)
@@ -49,7 +54,7 @@ type Handler struct {
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	h := &Handler{DB: db, Tailscale: tailscale.NewHandler(db)}
+	h := &Handler{accessPool: accessPool{DB: db, Tailscale: tailscale.NewHandler(db)}}
 	cfg, err := h.sshSettings()
 	h.sshConfigErr = err
 	if err == nil {
@@ -64,7 +69,7 @@ func IsRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/bastion/") || tailscale.IsRoute(path)
 }
 
-func (h *Handler) Reserve(tx *sql.Tx, m members.Member) error {
+func Reserve(tx *sql.Tx, m members.Member) error {
 	if _, err := tx.Exec("INSERT INTO member_access(member_id,updated_at) VALUES(?,?)", m.ID, platform.Now()); err != nil {
 		return err
 	}
@@ -91,69 +96,31 @@ type Access struct {
 	StatusPort   int    `json:"status_port"`
 }
 
-func (h *Handler) Access(id string) (Access, error) {
+func (h *accessPool) Access(id string) (Access, error) {
 	var a Access
 	err := h.DB.SQL.QueryRow(`SELECT a.member_id,m.username,COALESCE(a.tailscale_id,''),a.invite_id,a.invite_url,a.invite_state,a.accepted_by,a.key_state,a.error,COALESCE(b.ssh_host,''),COALESCE(b.ssh_port,0),COALESCE(b.status_port,0) FROM member_access a JOIN members m ON m.id=a.member_id LEFT JOIN bastion_tailscale b ON b.id=a.tailscale_id WHERE a.member_id=?`, id).Scan(&a.MemberID, &a.Username, &a.TailscaleID, &a.InviteID, &a.InviteURL, &a.InviteState, &a.AcceptedBy, &a.KeyState, &a.Error, &a.ShareHost, &a.ShareSSHPort, &a.StatusPort)
 	return a, err
 }
 
 func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if !remove {
 		if err := h.DB.Transaction(func(tx *sql.Tx) error { return allocate(tx, id) }); err != nil {
 			return err
 		}
 	}
-	a, err := h.Access(id)
-	if err != nil {
-		return err
-	}
+	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, key: key, remove: remove})
+}
+
+func (h *Handler) applyAccess(ctx context.Context, a Access, key string, remove bool) error {
+	id := a.MemberID
+	var err error
 	var problems []string
-	if remove {
-		if a.InviteState == "creating" || a.InviteState == "unknown" {
-			problems = append(problems, "Tailscale 邀请结果待核对，需管理员关联邀请后再删除")
-		} else if a.InviteState != "deleted" {
-			if a.InviteID != "" {
-				err = h.Tailscale.DeleteInvite(ctx, a.InviteID)
-			}
-			if err == nil {
-				_, err = h.DB.SQL.Exec("UPDATE member_access SET invite_state='deleted',invite_url='' WHERE member_id=?", id)
-			}
-			if err != nil {
-				problems = append(problems, err.Error())
-			}
-		}
-	} else if a.InviteState == "pending" {
-		if a.TailscaleID == "" {
-			problems = append(problems, "暂无可分配的 Tailscale 节点")
-		} else {
-			before, e := h.Tailscale.Invites(ctx, a.TailscaleID)
-			if e == nil {
-				_, e = h.DB.SQL.Exec("UPDATE member_access SET invite_state='creating',invite_before=? WHERE member_id=?", httpapi.JSONText(before), id)
-				if e == nil {
-					invite, createErr := h.Tailscale.CreateInvite(ctx, a.TailscaleID)
-					if createErr != nil {
-						state := "unknown"
-						if tailscale.CreationRejected(createErr) {
-							state = "pending"
-						}
-						_, persistErr := h.DB.SQL.Exec("UPDATE member_access SET invite_state=? WHERE member_id=?", state, id)
-						e = createErr
-						if persistErr != nil {
-							e = persistErr
-						}
-					} else {
-						_, e = h.DB.SQL.Exec("UPDATE member_access SET invite_id=?,invite_url=?,invite_state='invited' WHERE member_id=?", invite.ID, invite.URL, id)
-					}
-				}
-			}
-			if e != nil {
-				problems = append(problems, e.Error())
-			}
-		}
+	if err = applyInvite(ctx, h.DB, h.Tailscale, a, remove); err != nil {
+		problems = append(problems, err.Error())
 	}
-	if remove && a.KeyState != "deleted" || !remove && a.KeyState != "ready" {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if a.KeyState != "deleted" && (remove || a.KeyState != "ready") {
 		value := key
 		if remove {
 			value = ""
@@ -164,7 +131,7 @@ func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error 
 			if remove {
 				state = "deleted"
 			}
-			_, err = h.DB.SQL.Exec("UPDATE member_access SET key_state=? WHERE member_id=?", state, id)
+			err = h.DB.Transaction(func(tx *sql.Tx) error { return recordKey(tx, id, state) })
 		}
 		if err != nil {
 			problems = append(problems, err.Error())
@@ -181,39 +148,33 @@ func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error 
 }
 
 func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, actor string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	a, err := h.Access(id)
+	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, resolve: resolve, absent: absent, actor: actor, refresh: true})
+}
+
+func refreshInvite(ctx context.Context, db *platform.Database, network Network, a Access, resolve string, absent bool, actor string) error {
+	id := a.MemberID
+	invites, err := network.Invites(ctx, a.TailscaleID)
 	if err != nil {
 		return err
 	}
-	invites, err := h.Tailscale.Invites(ctx, a.TailscaleID)
-	if err != nil {
-		return err
+	var known map[string]bool
+	if absent || resolve != "" {
+		if absent && resolve != "" || a.InviteState != "unknown" && a.InviteState != "creating" {
+			return httpapi.NewError(409, "仅可核对结果未知的邀请")
+		}
+		known, err = previousInvites(db.SQL, id)
+		if err != nil {
+			return err
+		}
 	}
 	if absent {
-		if resolve != "" || (a.InviteState != "unknown" && a.InviteState != "creating") {
-			return httpapi.NewError(409, "仅可确认结果未知且无邀请 ID 的分配")
-		}
-		var beforeRaw string
-		if err = h.DB.SQL.QueryRow("SELECT invite_before FROM member_access WHERE member_id=?", id).Scan(&beforeRaw); err != nil {
-			return err
-		}
-		var before []tailscale.Invite
-		if err = json.Unmarshal([]byte(beforeRaw), &before); err != nil {
-			return err
-		}
-		known := map[string]bool{}
-		for _, v := range before {
-			known[v.ID] = true
-		}
 		for _, v := range invites {
 			if !known[v.ID] {
 				return httpapi.NewError(409, "节点仍有新增邀请，请关联或在 Tailscale 控制台先核对并撤销")
 			}
 		}
-		return h.DB.Transaction(func(tx *sql.Tx) error {
-			if _, e := tx.Exec("UPDATE member_access SET invite_state='pending',error='',updated_at=? WHERE member_id=?", platform.Now(), id); e != nil {
+		return db.Transaction(func(tx *sql.Tx) error {
+			if e := recordInvite(tx, id, "pending", tailscale.Invite{}, ""); e != nil {
 				return e
 			}
 			return platform.Audit(tx, actor, "bastion.invite.absent", id)
@@ -221,8 +182,8 @@ func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, 
 	}
 	target := a.InviteID
 	if resolve != "" {
-		if a.InviteState != "unknown" && a.InviteState != "creating" {
-			return httpapi.NewError(409, "仅可核对结果未知的邀请")
+		if known[resolve] {
+			return httpapi.NewError(409, "该邀请在本次分配前已存在")
 		}
 		target = resolve
 	}
@@ -233,27 +194,12 @@ func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, 
 		if !tailscale.ValidInvite(v) {
 			return httpapi.NewError(409, "邀请必须是有效的单次分享")
 		}
-		if resolve != "" {
-			var raw string
-			if err = h.DB.SQL.QueryRow("SELECT invite_before FROM member_access WHERE member_id=?", id).Scan(&raw); err != nil {
-				return err
-			}
-			var before []tailscale.Invite
-			if err = json.Unmarshal([]byte(raw), &before); err != nil {
-				return err
-			}
-			for _, old := range before {
-				if old.ID == v.ID {
-					return httpapi.NewError(409, "该邀请在本次分配前已存在")
-				}
-			}
-		}
 		state := "invited"
 		if v.Accepted {
 			state = "accepted"
 		}
-		return h.DB.Transaction(func(tx *sql.Tx) error {
-			_, e := tx.Exec("UPDATE member_access SET invite_id=?,invite_url=?,invite_state=?,accepted_by=?,error='',updated_at=? WHERE member_id=?", v.ID, v.URL, state, v.AcceptedBy.LoginName, platform.Now(), id)
+		return db.Transaction(func(tx *sql.Tx) error {
+			e := recordInvite(tx, id, state, v, "")
 			if platform.IsConstraint(e) {
 				return httpapi.NewError(409, "该邀请已关联其他使用者")
 			}

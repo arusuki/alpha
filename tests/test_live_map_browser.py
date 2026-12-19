@@ -1,151 +1,100 @@
-"""One committed view per refresh, with opt-in sync only in an open directory."""
+"""Online storage requires no previous record and stays navigable on narrow screens."""
 import json
-from pathlib import Path
-from urllib.parse import urlparse, parse_qs
-
+from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
 from playwright.sync_api import sync_playwright, expect
-from browser_support import NodeHandler, NODE_PATH, launch_options, start_server, snapshot_view
 
-gib = 1024**3
-record = 'a'*32
-sample = json.loads((Path(__file__).parent/'fixtures/snapshot.json').read_text())
-sample.update(job_id=record, revision=0, scan={'omitted_references': 0})
-
-
-def node(path, size, children=None, **extra):
-    return dict(name=path.split('/')[-1], path=path, kind='directory', allocated=size*gib,
-                apparent=size*gib, files=1, errors=0, children=children or [], **extra)
-
-
-data = node('/data', 30, omitted_entries=100)
-host = node('/host-data', 30, omitted_entries=100)
-sample['tree'] = node('@root', 60, [data, host])
-sample['tree'].update(kind='root', name='已扫描存储')
-container = sample['containers'][0]
-container.update(upper_path='/data', mounts=[], log_path=None, writable_layer=dict(
-    allocated=30*gib, apparent=30*gib, status='complete', permission_denied=False))
-sample['containers'] = [container]
-sample['resources'] = [dict(path='/data', kinds=['writable'], containers=[container['id']])]
-sample['filesystems'] = [dict(device='1', mount='/', fs='ext4', total=100*gib, used=70*gib,
-                              available=30*gib, scanned=60*gib, unexplained=10*gib)]
-base = dict(id=record, status='completed', trigger='manual', created_at=1, finished_at=2,
-            created_by='admin', allocated=60*gib, config={}, snapshot_revision=0)
-state = dict(recent=[base], record_revision=0, active=None, latest=base, interval_minutes=0, scan_mode='normal')
-requests, scans = [], []
-
-
-def finish(parent):
-    job = state['active']
-    assert job['incremental_path'] == parent['path']
-    path = parent['path']
-    parent.update(omitted_entries=0, children=[
-        node(path+'/MNIST-v2', 20, omitted_entries=40),
-        node(path+'/images', 5, omitted_entries=10),
-        node(path+'/models', 5, omitted_entries=8)])
-    sample['revision'] += 1
-    sample['updated_at'] = '2026-09-13T12:00:00Z'
-    job.update(status='completed', finished_at=4)
-    state['directory_job'] = job
-    state['active'] = None
-    state['record_revision'] = base['snapshot_revision'] = sample['revision']
+calls = []
+long_name = 'checkpoint-' + 'a'*180
+volume = dict(mount='/data', fs='ext4', total=10000, used=6800, available=3000)
+targets = [dict(id=name, name=name, owner='owner-'+name[-14:], sources=[dict(destination='/'), dict(destination='/workspace')])
+           for name in ['training-'+'a'*100, 'other']]
 
 
 class Handler(NodeHandler):
     def do_GET(self):
         if self.control_request():
             return
-        parsed = urlparse(self.path)
-        requests.append(parsed.path)
-        if parsed.path == '/api/session':
+        if self.path == '/api/session':
             return self.respond(dict(user=dict(id='admin', username='admin', role='admin'), csrf='test'))
-        if parsed.path == '/api/state':
-            return self.respond(state)
-        if parsed.path.endswith('/view'):
-            return self.respond(snapshot_view(sample, parse_qs(parsed.query).get('path', [''])[0]))
+        if self.path == '/api/state':
+            return self.respond(dict(filesystems=[volume]))
         return self.serve_asset()
 
     def do_POST(self):
-        if not self.path.endswith('/expand'):
+        if self.path != '/api/storage/workspace':
             return self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        scans.append(body)
-        job = dict(id='b'*32, status='running', trigger='incremental', created_at=3, created_by='admin',
-                   base_job_id=record, incremental_path=body['path'],
-                   progress=dict(entries=100, phase='directory'))
-        state.update(active=job, directory_job=None)
-        self.respond(job, 202)
+        calls.append(body)
+        if body['action'] == 'open':
+            return self.respond(dict(targets=targets, session='live'))
+        assert body['action'] == 'list'
+        if body.get('after'):
+            return self.respond(dict(changed=True))
+        if body.get('expand') and not body['path']:
+            return self.respond(dict(entries=rows, revision='building', measuring=True, observed_at=1800000000))
+        if body.get('offset'):
+            return self.respond(dict(entries=[dict(name='last.bin',kind='file')], observed_at=1800000000, more=False))
+        if body['source'] or body['path']:
+            return self.respond(dict(entries=[dict(name='model.bin',kind='file',allocated=64)], observed_at=1800000000))
+        result = dict(measurement=dict(entries=rows, allocated=40960, observed_at=4102444700))
+        result.update(entries=rows, more=True, available=3000, observed_at=1800000000,can_expand=True)
+        self.respond(result)
 
 
+rows = [dict(name=long_name,kind='directory',allocated=24576),
+        dict(name='models',kind='directory', allocated=8192),
+        dict(name='weights<n>.bin',kind='file',allocated=4096)]
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
         browser = p.chromium.launch(**launch_options())
-        page = browser.new_page(viewport=dict(width=1440, height=1000))
-        errors = []
-        page.on('pageerror', lambda error: errors.append(str(error)))
-        page.goto('http://127.0.0.1:'+str(server.server_port)+NODE_PATH)
-        page.locator('.platform-nav [data-page=overview]').click()
-        page.wait_for_function('platform.loaded!==null && !platform.resultLoad')
-        expect(page.locator('#taskScanned')).to_have_text('60 GiB')
-        expect(page.locator('#taskCapacityNote')).to_contain_text('30 GiB')
-        page.locator('#containerChart [data-container]').first.click()
-        gray = page.locator('.map-tile').filter(has_text='子目录待分析的历史占用')
-        gray.click()
-        expect(page.locator('#directoryStatus')).to_contain_text('100 项已遍历')
-        assert page.evaluate('snapshot.revision') == 0
-        expect(gray).to_contain_text('30 GiB')
-        expect(page.locator('#refreshDirectory')).to_be_disabled()
-        page.locator('#mapSearch').fill('MNIST')
-        finish(data)
-        page.wait_for_function('snapshot.revision===1 && !platform.changesLoad')
-        expect(page.locator('#mapSearch')).to_be_focused()
-        expect(page.locator('#mapSearch')).to_have_value('MNIST')
-        expect(page.locator('.map-tile')).to_contain_text('66.7%')
-        page.locator('#mapSearch').fill('')
-        expect(page.locator('.map-tile')).to_have_count(3)
-        sync = page.locator('#directorySync')
-        expect(sync).not_to_be_checked()
-        sync.check()
-        page.evaluate('syncState()')
-        assert len(scans) == 1
-        page.evaluate('''() => {
-            explorer.sync.next=0;
-            Object.defineProperty(document,'hidden',{value:true,configurable:true});
-            syncOpenDirectory();
-            delete document.hidden;
-            platform.active={status:'running'};
-            syncOpenDirectory();
-            platform.active=null;
-        }''')
-        assert page.evaluate('explorer.sync.next') == 0
-        assert len(scans) == 1
-        page.evaluate('syncState()')
-        expect(page.locator('#directoryStatus')).to_contain_text('100 项已遍历')
-        assert scans[-1] == dict(path='/data', revision=1, depth=3)
-        page.evaluate('syncState()')
-        assert len(scans) == 2
-        finish(data)
-        page.wait_for_function('snapshot.revision===2 && !platform.changesLoad')
-        expect(sync).to_be_checked()
-        page.locator('.map-tile').filter(has_text='MNIST-v2').click()
-        expect(page.locator('.map-tile')).to_contain_text('20 GiB')
-        expect(sync).not_to_be_checked()
-        page.locator('[data-storage-up]').click()
-        expect(sync).not_to_be_checked()
-        page.keyboard.press('Escape')
-        page.locator('.host-explorer-entry').click()
-        page.locator('.map-tile').filter(has_text='/host-data').click()
-        page.locator('#refreshDirectory').click()
-        expect(page.locator('#directoryStatus')).to_contain_text('100 项已遍历')
-        finish(host)
-        page.wait_for_function('snapshot.revision===3')
-        assert page.evaluate('selected===HOST')
-        expect(page.locator('#directoryMap')).to_contain_text('MNIST-v2')
-        page.set_viewport_size(dict(width=390, height=844))
-        assert page.locator('#containerDialog').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
-        assert not any(r.endswith(('/snapshot', '/changes', '/events')) for r in requests)
+        page = browser.new_page()
+        errors, requests = [], []
+        page.on('pageerror',lambda err:errors.append(str(err)))
+        page.on('request',lambda req:requests.append(req.url))
+        page.goto('http://127.0.0.1:'+str(server.server_port)+NODE_PATH+'#overview')
+        expect(page.locator('.usage-ring')).to_contain_text('40 KiB')
+        expect(page.locator('.usage-keys')).to_contain_text('60%')
+        assert not page.locator('dialog[open]').count()
+        assert page.locator('[data-slot=target]').bounding_box()['height'] < 60
+        assert not any('/api/jobs' in url or '/api/settings' in url for url in requests)
+        for width in [1440,1024,851,768,390,320]:
+            page.set_viewport_size(dict(width=width,height=650))
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),width
+            assert page.locator('.live-panel,.usage-key,.live-list li,.live-list button,.usage-ring').evaluate_all(
+                'els=>els.every(el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)'),width
+        expect(page.locator('.live-target-name')).to_have_text(targets[0]['owner'])
+        assert page.locator('[data-slot=target]').evaluate('e=>getComputedStyle(e).whiteSpace')=='nowrap'
+        page.emulate_media(reduced_motion='reduce')
+        page.set_viewport_size(dict(width=1160,height=820))
+        ring=page.locator('.usage-ring').bounding_box()
+        page.mouse.move(ring['x']+ring['width']*.916,ring['y']+ring['height']*.5)
+        expect(page.locator('.usage-lead.active')).to_be_visible()
+        expect(page.locator('.usage-key.linked')).to_contain_text(long_name)
+        assert page.locator('.usage-lead.active path').get_attribute('d').startswith('M')
+        page.locator('.usage-key[data-dir=models]').hover()
+        expect(page.locator('[data-arc="1"]')).to_have_class('linked')
+        page.mouse.move(1,1)
+        assert not page.locator('.usage-lead.active').count()
+        assert page.locator('.usage-ring svg').evaluate('el=>getComputedStyle(el).animationName')=='none'
+        page.locator('.usage-key[data-dir="'+long_name+'"]').click()
+        expect(page.locator('.live-list')).to_contain_text('model.bin')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.locator('[data-crumb="0"]').click()
+        page.locator('[data-action=next]').click()
+        expect(page.locator('.live-list')).to_contain_text('last.bin')
+        page.locator('[data-action=prev]').click()
+        page.locator('[data-action=expand]').click()
+        expect(page.locator('[data-slot=progress]')).to_contain_text('正在建立')
+        expect(page.locator('[data-slot=progress]')).to_contain_text('变化时自动更新',timeout=6500)
+        assert any(q.get('after') for q in calls)
+        page.locator('[data-source="1"]').click()
+        expect(page.locator('.live-list')).to_contain_text('model.bin')
+        assert not page.locator('.usage-ring').count()
+        page.locator('[data-slot=target]').select_option('other')
+        expect(page.locator('.usage-ring')).to_be_visible()
+        assert calls[-1]['container']=='other'
         assert not errors, errors
         browser.close()
-        print('Directory refresh, idle sync, navigation, mobile and version polling passed.')
 finally:
     server.shutdown()

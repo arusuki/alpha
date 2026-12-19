@@ -16,13 +16,6 @@ func passwordStorageError() error {
 	return httpapi.NewError(500, "使用者密码密钥或密文不可用；请恢复数据目录中的 member-password.key（权限须为 0600）及原密文，或使用新数据目录")
 }
 
-func ValidatePassword(password string) error {
-	if len(password) < 12 || len(password) > 256 || strings.ContainsAny(password, "\x00\r\n:") {
-		return httpapi.NewError(400, "密码需为 12–256 字节，不能含换行、冒号或 NUL")
-	}
-	return nil
-}
-
 func (s *Store) encryptPassword(tx *sql.Tx, id, password string) (string, error) {
 	var existing bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM members)").Scan(&existing); err != nil {
@@ -49,7 +42,7 @@ func (s *Store) InitialPassword(id string) (string, error) {
 	if err != nil {
 		return "", passwordStorageError()
 	}
-	return password, ValidatePassword(password)
+	return password, httpapi.ValidateMemberPassword(password)
 }
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request, username string) (string, error) {
@@ -62,7 +55,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request, username string)
 	if err := httpapi.DecodeBody(w, r, &req); err != nil {
 		return "", err
 	}
-	if err := ValidatePassword(req.Password); err != nil {
+	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 		return "", httpapi.NewError(401, "用户名或密码错误")
 	}
 	return h.store.LoginStatus(username, req.Password)
@@ -129,7 +122,7 @@ func (s *Store) Logout(token string) error {
 }
 
 func (s *Store) ChangePassword(id, old, password string) error {
-	if err := ValidatePassword(old); err != nil {
+	if err := httpapi.ValidateMemberPassword(old); err != nil {
 		return httpapi.NewError(403, "当前密码错误")
 	}
 	return s.setPassword(id, old, password, id, false)
@@ -141,7 +134,7 @@ func (s *Store) ResetPassword(id, password, actor string) error {
 }
 
 func (s *Store) setPassword(id, old, password, actor string, reset bool) error {
-	if err := ValidatePassword(password); err != nil {
+	if err := httpapi.ValidateMemberPassword(password); err != nil {
 		return err
 	}
 	hash, err := platform.PasswordHash(password, "")

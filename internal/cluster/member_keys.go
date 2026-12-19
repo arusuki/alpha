@@ -18,16 +18,15 @@ func (h *Control) changeMemberKeys(w http.ResponseWriter, r *http.Request, id st
 	if err := httpapi.DecodeBody(w, r, &req); err != nil {
 		return 0, nil, err
 	}
-	gate := h.memberGate(id)
-	if !gate.TryLock() {
-		return 0, nil, httpapi.NewError(409, "资源操作正在执行，请稍后修改公钥")
-	}
-	defer gate.Unlock()
-	err := h.Bastion.ChangeMemberKeys(id, req.SSHKey, func(tx *sql.Tx) error {
+	return h.submit(r.Context(), memberAction{id: id, keys: &req.SSHKey})
+}
+
+func updateMemberKeys(h *Control, id, keys string) (int, any, error) {
+	err := h.Bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
 		// Include administrator-assigned containers on workers without a provisioning slot.
 		if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state)
  SELECT ?,id,'pending' FROM cluster_nodes WHERE kind='worker'
- ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error=''`, id); err != nil {
+ ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='' WHERE state IN ('pending','failed','ready')`, id); err != nil {
 			return err
 		}
 		if err := queueMemberWork(tx, id); err != nil {

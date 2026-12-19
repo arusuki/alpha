@@ -1,10 +1,9 @@
 package storage
 
 import (
+	"context"
 	"net/http"
 	"net/url"
-	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -12,171 +11,141 @@ import (
 	"project-alpha/internal/platform"
 )
 
-// This view never sends the host tree or other members' source paths to a member.
-// Usage is computed before filtering so shared bytes keep their real attribution.
-func (s *Handler) memberDisk(r *http.Request, user platform.User) (object, error) {
+func memberDirectory(query url.Values) (workspaceRequest, error) {
+	q := workspaceRequest{Container: query.Get("container"), Session: query.Get("session"), Path: query.Get("path")}
+	invalid := httpapi.NewError(400, "在线目录参数无效")
+	for key, v := range query {
+		if len(v) != 1 {
+			return q, invalid
+		}
+		var err error
+		switch key {
+		case "session", "path", "container":
+		case "usage":
+			if v[0] != "1" {
+				return q, invalid
+			}
+			q.Action = "usage"
+		case "source":
+			q.Source, err = strconv.Atoi(v[0])
+		case "offset":
+			q.Offset, err = strconv.Atoi(v[0])
+		case "after":
+			q.After = v[0]
+		case "expand":
+			q.Expand, err = strconv.ParseBool(v[0])
+		default:
+			return q, invalid
+		}
+		if err != nil {
+			return q, invalid
+		}
+	}
+	if len(query) > 0 && (q.Session == "" || q.Container == "" && q.Action != "usage") || !q.validRead() {
+		return q, invalid
+	}
+	return q, nil
+}
+
+func (s *Handler) memberDisk(r *http.Request, user platform.User) (int, any, error) {
 	owner, ok := strings.CutPrefix(user.Username, "member:")
+	denied := httpapi.NewError(403, "只能浏览自己的运行中容器")
 	if !ok || owner == "" || user.Role != "viewer" {
-		return nil, httpapi.NewError(403, "请通过使用者状态页查看磁盘用量")
+		return 0, nil, denied
 	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
+	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return nil, httpapi.NewError(400, "磁盘查询参数无效")
+		return 0, nil, httpapi.NewError(400, "磁盘查询参数无效")
 	}
-	for key, values := range query {
-		if len(values) != 1 || (key != "container" && key != "path" && key != "offset") || values[0] == "" {
-			return nil, httpapi.NewError(400, "磁盘查询参数无效")
+	q, err := memberDirectory(values)
+	if err != nil {
+		return 0, nil, err
+	}
+	id, err := s.DB.OwnedContainer(r.Context(), owner)
+	if err != nil {
+		return 0, nil, err
+	}
+	if id == "" {
+		if len(values) != 0 {
+			return 0, nil, denied
+		}
+		return 200, object{"targets": []workspaceTarget{}, "filesystems": Filesystems()}, nil
+	}
+	if q.Container != "" && q.Container != id {
+		return 0, nil, denied
+	}
+	status, result, err := s.memberView(r, user, q, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	if q.Action == "usage" || q.After != "" {
+		if _, err := s.workspaceNode.memberTarget(r.Context(), q.Session, id); err != nil {
+			return 0, nil, err
 		}
 	}
-	offset := 0
-	if query.Has("offset") {
-		offset, err = strconv.Atoi(query.Get("offset"))
-		if err != nil || offset < 0 || offset > 1000000 {
-			return nil, httpapi.NewError(400, "目录分页参数无效")
-		}
-	}
-	if (query.Has("path") && !query.Has("container")) || (query.Has("offset") && !query.Has("path")) {
-		return nil, httpapi.NewError(400, "请先选择自己的容器")
-	}
-	latest, err := s.DB.latest()
+	current, err := s.DB.OwnedContainer(r.Context(), owner)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if latest == nil {
-		return nil, httpapi.NewError(404, "暂无磁盘扫描结果，请等待管理员完成节点扫描")
+	if current != id {
+		return 0, nil, denied
 	}
-	view, err := s.readSnapshotView(r, latest.ID)
-	if err != nil {
-		return nil, err
-	}
-	return memberDiskView(view.snapshot, view.usage, owner, query.Get("container"), query.Get("path"), offset)
+	return status, result, nil
 }
 
-func memberDiskView(snapshot *Snapshot, u *usageIndex, owner, container, path string, offset int) (object, error) {
-	result := object{"observed_at": snapshot.FinishedAt, "updated_at": snapshot.UpdatedAt}
-	if container == "" {
-		filesystems := []object{}
-		for _, fs := range snapshot.Filesystems {
-			filesystems = append(filesystems, object{"mount": fs["mount"], "fs": fs["fs"], "total": fs["total"], "used": fs["used"], "available": fs["available"]})
-		}
-		rows := []object{}
-		for _, row := range u.rankedContainers() {
-			c := row.Container
-			rows = append(rows, object{"id": c.ID, "name": c.Name, "owner": ownerName(c), "exclusive": row.Exclusive, "shared": row.Shared, "known": row.Known, "partial": row.Partial, "expandable": ownerName(c) == owner})
-		}
-		result["filesystems"], result["containers"] = filesystems, rows
-		result["exclusive"], result["shared"], result["unrelated"] = u.Exclusive, u.Shared, u.Unrelated
-		return result, nil
+func (s *Handler) memberView(r *http.Request, user platform.User, q workspaceRequest, id string) (int, any, error) {
+	if q.Action == "usage" {
+		return s.usageQuery(r.Context(), q, id)
 	}
-	row := u.Containers[container]
-	if row == nil || ownerName(row.Container) != owner {
-		return nil, httpapi.NewError(403, "只能展开自己的容器用量")
+	if q.Container == "" {
+		return s.memberTargets(r, user, id)
 	}
-	roots := memberDiskRoots(snapshot, container)
-	allowed := func(path string) bool {
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-			return false
+	status, v, err := s.workspaceNode.readDirectory(r.Context(), q)
+	if err != nil {
+		if e, ok := err.(*httpapi.Error); ok && e.Status == 400 {
+			return 0, nil, e
 		}
-		for _, root := range roots {
-			if within(path, root) {
-				return true
-			}
-		}
-		return false
+		return 0, nil, httpapi.NewError(409, "目录不可用或节点挂载已更新，请重新连接")
 	}
-	// An inode reference may point outside the member's resource roots. Do not
-	// expose that target or follow it into a different container/host directory.
-	summary := func(path string) object {
-		n := u.Nodes[path]
-		value := object{"path": path, "name": filepath.Base(path), "known": false, "expandable": false}
-		if n == nil {
-			return value
-		}
-		resolved := u.resolve(path)
-		canResolve := resolved != nil && allowed(resolved.Path)
-		if canResolve {
-			n = resolved
-		}
-		value["known"] = !n.SizeUnknown && !n.Scanning && n.Kind != "unreadable" && n.Kind != "excluded"
-		// References navigate to their target, but occupy only their own
-		// inode-deduplicated bytes in the parent directory's capacity map.
-		value["allocated"] = u.Nodes[path].Allocated
-		value["partial"] = u.Incomplete[n.Path] || n.Omitted > 0
-		value["expandable"] = canResolve && n.Kind == "directory"
-		return value
+	result := v.(object)
+	if result["measurement_error"] != nil {
+		result["measurement_error"] = "统计未完成，请重试或进入子目录"
 	}
-	if path == "" {
-		sources := []object{}
-		for _, root := range roots {
-			v := summary(root)
-			v["label"] = "日志与元数据"
-			if row.Container.UpperPath != nil && root == *row.Container.UpperPath {
-				v["label"] = "可写层 /"
-			}
-			for _, mount := range row.Container.Mounts {
-				if mount.Source != nil && *mount.Source == root {
-					v["label"] = mount.Destination + " · " + mount.Type
-				}
-			}
-			sources = append(sources, v)
-		}
-		result["sources"] = sources
-		result["exclusive"], result["shared"] = row.Exclusive, row.Shared
-		result["writable_layer"] = row.Container.WritableLayer
-		return result, nil
-	}
-	if !allowed(path) {
-		return nil, httpapi.NewError(403, "只能查看自己容器的用量目录")
-	}
-	n := u.resolve(path)
-	if n != nil && !allowed(n.Path) {
-		return nil, httpapi.NewError(403, "该引用指向容器用量范围之外")
-	}
-	result["node"] = summary(path)
-	result["self_and_omitted_allocated"] = int64(0)
-	result["other_entries_allocated"] = int64(0)
-	entries := []object{}
-	if n != nil {
-		result["node"].(object)["allocated"] = n.Allocated
-		children := append([]*Node{}, n.Children...)
-		slices.SortStableFunc(children, func(a, b *Node) int {
-			if a.Allocated > b.Allocated {
-				return -1
-			}
-			if a.Allocated < b.Allocated {
-				return 1
-			}
-			return strings.Compare(a.Path, b.Path)
-		})
-		visible := []*Node{}
-		for _, child := range children {
-			if allowed(child.Path) {
-				visible = append(visible, child)
-			}
-		}
-		var childBytes, pageBytes int64
-		for _, child := range visible {
-			childBytes += child.Allocated
-		}
-		for _, child := range visible[min(offset, len(visible)):min(offset+50, len(visible))] {
-			entries = append(entries, summary(child.Path))
-			pageBytes += child.Allocated
-		}
-		result["self_and_omitted_allocated"] = max(int64(0), n.Allocated-childBytes)
-		result["other_entries_allocated"] = max(int64(0), childBytes-pageBytes)
-		result["has_more"] = offset+50 < len(visible)
-	}
-	result["entries"], result["offset"] = entries, offset
-	return result, nil
+	return status, result, nil
 }
 
-func memberDiskRoots(snapshot *Snapshot, container string) []string {
-	roots := []string{}
-	entrances := snapshot.filesystemEntrances()
-	for _, resource := range snapshot.Resources {
-		if slices.Contains(resource.Containers, container) && !resource.accessOnly(entrances) && filepath.IsAbs(resource.Path) && resource.Path != "/" {
-			roots = appendUnique(roots, resource.Path)
+func (node *nodeWorkspace) memberTarget(ctx context.Context, session, id string) (workspaceTarget, error) {
+	current := node.current.Load()
+	if current != nil && current.Session == session {
+		for _, target := range current.Targets {
+			if target.ID == id && target.matches(ctx, node) {
+				return target, nil
+			}
 		}
 	}
-	return roots
+	return workspaceTarget{}, httpapi.NewError(409, "当前容器未运行或挂载已变化，请联系管理员更新节点挂载")
+}
+
+func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) (int, any, error) {
+	_, data, err := s.manageWorkspace(r.Context(), user.Username, workspaceRequest{Action: "open"})
+	if err != nil {
+		return 0, nil, httpapi.NewError(503, "在线目录暂不可用，请联系管理员检查节点挂载")
+	}
+	session := data.(*workspaceSession)
+	target, err := s.workspaceNode.memberTarget(r.Context(), session.Session, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	sources := make([]object, len(target.Sources))
+	for i, source := range target.Sources {
+		sources[i] = object{"destination": source.Destination}
+	}
+	usage, err := s.diskUsage(r.Context(), session, "", id)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, object{
+		"targets": []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": sources}},
+		"session": session.Session, "filesystems": Filesystems(), "usage": usage,
+	}, nil
 }
