@@ -244,7 +244,7 @@ try:
         expect(page.locator('#diskPanel .live-list')).to_contain_text('model.bin')
         page.locator('#diskPanel [data-crumb="0"]').click()
         expect(page.locator('#diskPanel .live-list')).to_contain_text('workspace')
-        assert not page.locator('#diskPanel [data-copy], #diskPanel [data-sync]').count()
+        assert not page.locator('#diskPanel [data-owner], #diskPanel [data-sync]').count()
         assert page.locator('#diskPanel img').count() == 0
         assert all(q.get('container', ['mine']) == ['mine'] for q in disk_calls)
         page.locator('#diskPanel').screenshot(path='/tmp/alpha-status-disk-desktop.png')

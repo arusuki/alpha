@@ -6,9 +6,10 @@ const OnlineDisk = (() => {
   const markup=`<div class="online-disks" data-slot="volumes"></div>
     <section class="live-panel">
       <div class="live-top"><button data-action="home" hidden>← 整盘</button><label>按归属进入<select aria-label="按归属进入" data-slot="target"></select></label>
-        <div data-slot="actions"></div>
+        <span data-slot="owner"></span>
         <button data-action="connect">重新连接</button></div>
       <div class="live-target-name" data-slot="fullName"></div>
+      <div class="live-mounts" role="status" data-slot="mounts"></div>
       <p class="live-info" role="status" data-slot="notice"></p>
       <section data-slot="overview" hidden>
         <nav class="usage-volumes" data-slot="partitions" aria-label="分区"></nav>
@@ -146,11 +147,12 @@ const OnlineDisk = (() => {
       rows=[];path=[];
       figureHTML=null;
       view.browser.hidden=view.overview.hidden=action('home').hidden=true;
+      action('connect').textContent='重新连接';
       view.target.replaceChildren();
       view.distribution.rendered=view.breakdown.rendered=null;
       for(const key of ['distribution','breakdown','heading','limits','partitions'])view[key].replaceChildren();
       view.target.removeAttribute("title");
-      for(const key of ['volumes','fullName','chart','files','actions','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
+      for(const key of ['volumes','fullName','chart','files','owner','mounts','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
     }
     function fail(error){
       view.notice.textContent=error.message;
@@ -172,6 +174,8 @@ const OnlineDisk = (() => {
         if(!data.usage&&data.filesystems)view.volumes.innerHTML=DiskCapacity.cards(data.filesystems);
         if(admin)document.getElementById('nodeDisks').hidden=!!data.usage;
         session=data;
+        if(admin)action('connect').textContent='刷新容器列表';
+        if(data.changed)admin?.mountChange(view.mounts,session);
         if(admin&&data.usage?.poll)tuning=admin.pollControl(view.poll,session);
         const choices=data.targets.filter(t=>t.sources.length);
         view.target.replaceChildren(...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
@@ -180,8 +184,7 @@ const OnlineDisk = (() => {
         const keep=choices.find(t=>t.id===previous);
         if(data.usage&&!keep)return home();
         if(!choices.length){
-          view.notice.textContent=data.changed?'节点挂载发生变化，请更新挂载。':'没有可浏览的运行中容器。';
-          admin?.render(view.actions,session,null);
+          view.notice.textContent='没有可浏览的运行中容器。';
           return;
         }
         select(keep||choices[0],keep?previousSource:null,keep?previousPath:[]);
@@ -194,9 +197,10 @@ const OnlineDisk = (() => {
       view.chart.replaceChildren();
       view.overview.hidden=false;
       view.target.value='';
+      view.target.removeAttribute('title');
       view.fullName.textContent='';
-      view.notice.textContent=session.changed?'容器已变化，请更新节点挂载。':'';
-      admin?.render(view.actions,session,null);
+      view.notice.textContent='';
+      view.owner.replaceChildren();
       summary.update(session.usage);
       watchDisk();
     }
@@ -229,6 +233,7 @@ const OnlineDisk = (() => {
       const label=view.target.selectedOptions[0].text;
       view.target.title=label;
       view.fullName.textContent=label;
+      admin?.ownerControl(view.owner,t);
       view.browser.hidden=false;
       const found=t.sources.findIndex(s=>s.destination===destination);
       navigate(found<0?0:found,found<0?[]:parts);
@@ -247,9 +252,8 @@ const OnlineDisk = (() => {
       view.sources.innerHTML=target.sources.map((s,i)=>`<button data-source="${i}" aria-pressed="${i===index}">${s.destination==='/'?'根文件系统':esc(s.destination)}</button>`).join('');
       view.scope.textContent=current().destination==='/'?'包含镜像层，独立挂载请切换查看':'独立挂载';
       view.crumbs.innerHTML=[current().destination,...path].map((s,i)=>`<button data-crumb="${i}" ${i===path.length?'aria-current="location"':''}>${esc(s)}</button>`).join('<span>›</span>');
-      view.notice.textContent=session.changed?'容器已变化，请更新节点挂载。':target.warning||'';
+      view.notice.textContent=target.warning||'';
       view.notice.classList.remove('live-error');
-      admin?.render(view.actions,session,target,[current().alias,...path].join('/'));
       action('prev').disabled=action('next').disabled=action('expand').hidden=true;
       view.coverage.textContent='';
       read(parts.length>0);
@@ -309,6 +313,7 @@ const OnlineDisk = (() => {
         if(revision)timer=setTimeout(()=>read(false,offset,revision),100);
       }catch(error){
         if(controller.signal.aborted)return;
+        if(error.status===409&&admin&&session.changed&&session.usage)return home();
         if(revision && error.status===409){
           view.progress.textContent='挂载已更新，正在重新连接…';
           timer=setTimeout(()=>open(),1200);

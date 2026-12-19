@@ -124,11 +124,7 @@ func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) 
 		if target.ID != id {
 			continue
 		}
-		sources := make([]object, len(target.Sources))
-		for i, source := range target.Sources {
-			sources[i] = object{"destination": source.Destination}
-		}
-		result["targets"] = []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": sources}}
+		result["targets"] = []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": target.Sources}}
 		result["session"] = session.Session
 		usage, err := s.diskUsage(r.Context(), session, "", id)
 		if err != nil {

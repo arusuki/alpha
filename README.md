@@ -38,7 +38,7 @@ Copy `bin/project-alpha` to the same path on the compute node. You can run both 
 
 Open the node and select **存储**. The worker reads partition capacity directly. Administrators can select a running container and drill down through its read-only directory view. The directory list appears first, followed by the size distribution. Members can use the same view for their own container on their status page.
 
-The worker needs Docker CLI access and a local [workspace image](docs/records.md#浏览在线文件) to browse containers.
+The worker needs Docker CLI access and a local [workspace image](docs/records.md#只读挂载) to browse containers.
 
 ## Documentation
 

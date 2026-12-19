@@ -39,8 +39,8 @@ func (plan *workspacePlan) prepareMounts(disks []Filesystem) {
 		}
 		plan.targets = append(plan.targets, t)
 		for _, s := range t.Sources {
-			plan.bind(s.source, s.Alias)
-			aliases[s.source] = s.Alias
+			plan.bind(s.source, s.alias)
+			aliases[s.source] = s.alias
 		}
 	}
 	for _, t := range all {

@@ -140,6 +140,10 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	if len(first["targets"].([]any)) != 2 {
 		t.Fatal(first)
 	}
+	targets := httpapi.JSONText(first["targets"])
+	if !strings.Contains(targets, `"destination":"/workspace"`) || strings.Contains(targets, `"alias"`) || strings.Contains(targets, "/mnt/") || strings.Contains(targets, "/srv/") {
+		t.Fatal("expected only container paths", targets)
+	}
 	p.Expect(201, "POST", "/api/users", object{"username": "second", "password": "Another-password-123", "role": "admin"}, nil)
 	p.Login(false, "second", "Another-password-123")
 	slices.Reverse(d.ids)
@@ -322,7 +326,7 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	}
 	for _, target := range s.Targets {
 		for _, src := range target.Sources {
-			if _, err := node.docker(ctx, "exec", id, "touch", src.Alias+"/no-write"); err == nil {
+			if _, err := node.docker(ctx, "exec", id, "touch", src.alias+"/no-write"); err == nil {
 				t.Fatal("writable ops mount")
 			}
 		}

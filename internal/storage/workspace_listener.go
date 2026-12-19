@@ -68,7 +68,7 @@ func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
 	for _, t := range s.Targets {
 		for _, src := range t.Sources {
 			key := t.key(src)
-			link.aliases[key] = src.Alias
+			link.aliases[key] = src.alias
 		}
 	}
 	pool.mu.Lock()
@@ -213,13 +213,13 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	}
 	id := strings.TrimSpace(out)
 	if !containerPattern.MatchString(id) {
-		return nil, fmt.Errorf("Docker 未返回运维容器完整 ID")
+		return nil, fmt.Errorf("Docker 未返回采集容器完整 ID")
 	}
 	listener.SetDeadline(time.Now().Add(5 * time.Second))
 	conn, err := listener.AcceptUnix()
 	if err != nil {
 		_, _ = node.docker(context.Background(), "rm", "-f", id)
-		return nil, fmt.Errorf("运维容器未连接到 worker：%w", err)
+		return nil, fmt.Errorf("采集容器未连接到 worker：%w", err)
 	}
 	s := &workspaceSession{Session: id, Targets: plan.targets, digest: plan.digest, resources: plan.resources}
 	node.indexes.attach(s, conn)
@@ -249,7 +249,7 @@ func (h *Handler) Start(parent context.Context) {
 			}
 			_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
 			if err != nil {
-				log.Printf("节点只读运维容器暂不可用：%v", err)
+				log.Printf("节点只读采集容器暂不可用：%v", err)
 				select {
 				case <-ctx.Done():
 					return
@@ -271,7 +271,7 @@ func (h *Handler) Close() {
 	defer node.lifecycle.Unlock()
 	if s := node.current.Load(); s != nil && node.indexes.connected(s.Session) {
 		if err := h.stopWorkspace(context.Background(), "worker", s); err != nil {
-			log.Printf("关闭运维容器：%v", err)
+			log.Printf("关闭采集容器：%v", err)
 		}
 	}
 	if conn := node.indexes.detach(); conn != nil {

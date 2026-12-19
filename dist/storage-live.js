@@ -12,32 +12,31 @@ window.StorageWorkspace=(()=>{
   const route='/api/storage/workspace';
   const active=()=>platform.page==='overview'&&platform.user?.role==='admin'&&!document.hidden;
   const request=(body,signal)=>api(route,{method:'POST',body:JSON.stringify(body),signal});
-  function render(area,session,target,path){
-    area.innerHTML=`<details><summary>运维操作</summary>
-      <div>常驻只读挂载 · 交互终端每次限时 15 分钟</div>
-      ${target?'<button data-copy>复制进入目录的命令</button><button data-owner>设置归属</button>':''}
-      <button data-sync>更新节点挂载</button>
-    </details>`;
-    if(target){
-      area.querySelector('[data-copy]').onclick=async e=>{
-        const cmd="docker --host unix:///var/run/docker.sock exec -it -w '"+path.replaceAll("'","'\\''")+"' "+session.session+" /usr/bin/timeout --foreground --signal=KILL 900s /bin/sh";
-        try{await AlphaClipboard.writeText(cmd);e.target.textContent='已复制';}catch{message(cmd);}
-      };
-      area.querySelector('[data-owner]').onclick=()=>{
-        ownerId=target.id;
-        $('ownerContainer').textContent=target.owner||'未归属 · '+target.id.slice(0,8);
-        $('ownerInput').value=target.owner||'';
-        $('ownerDialog').showModal();
-      };
-    }
-    area.querySelector('[data-sync]').onclick=()=>sync(session);
+  function ownerControl(area,target){
+    area.innerHTML='<button data-owner>设置容器归属</button>';
+    area.querySelector('button').onclick=()=>{
+      ownerId=target.id;
+      $('ownerContainer').textContent=(target.owner||'未归属')+' · '+target.id.slice(0,8);
+      $('ownerInput').value=target.owner||'';
+      $('ownerDialog').showModal();
+    };
   }
-  async function sync(session){
-    if(!confirm('挂载有变化时会重建共享容器并断开交互终端，继续吗？'))return;
-    try{
-      await request({action:'sync',session:session.session});
-      if(active())return disk.open();
-    }catch(error){message(error.message);}
+  function mountChange(area,session){
+    area.innerHTML='<span>容器或挂载已变化，目录列表尚未更新。</span><button data-sync>更新挂载</button>';
+    const button=area.querySelector('button');
+    button.onclick=async()=>{
+      if(!confirm('更新此节点的只读挂载？目录浏览会短暂中断，业务容器会继续运行。'))return;
+      button.disabled=true;
+      button.textContent='正在更新…';
+      try{
+        await request({action:'sync',session:session.session});
+        if(button.isConnected)await disk.open();
+      }catch(error){
+        button.disabled=false;
+        button.textContent='更新挂载';
+        message(error.message);
+      }
+    };
   }
   function bindDial(dial,edit){
     const input=dial.querySelector('input');
@@ -137,7 +136,7 @@ window.StorageWorkspace=(()=>{
       close(){controller.abort();area.hidden=true;area.replaceChildren();}
     };
   }
-  const disk=OnlineDisk.create(root,{active,request,admin:{render,pollControl}});
+  const disk=OnlineDisk.create(root,{active,request,admin:{ownerControl,mountChange,pollControl}});
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)disk.pause();
     else if(active())disk.resume();
