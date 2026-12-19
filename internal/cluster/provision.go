@@ -547,9 +547,6 @@ func assignMemberContainer(ctx context.Context, h *Control, id, nodeID string) (
 }
 
 func (h *Control) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if !strings.HasPrefix(r.URL.Path, "/api/members/me/") {
-		return 0, nil, nil
-	}
 	id, e := h.memberID(r)
 	if e != nil {
 		return 0, nil, e

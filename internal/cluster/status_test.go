@@ -21,7 +21,7 @@ func TestMemberStatusPageAndIsolation(t *testing.T) {
 	bobToken := statusLogin(t, f, "bob", "Member-password-123")
 	awaitIdle(t, f, bob)
 	w, s := worker(t, strings.Repeat("1", 32), Inventory{
-		Host: "compute-one", Active: map[string]string{"secret": "private-scan-detail"},
+		Host: "compute-one",
 		Containers: []Container{
 			{ID: "alice-container", Name: "alice-existing", Owner: "alice", Managed: true},
 			{ID: "bob-container", Name: "bob-private", Owner: "bob", Managed: true},
@@ -76,7 +76,7 @@ func TestMemberStatusPageAndIsolation(t *testing.T) {
 		t.Fatalf("status did not use configured addresses: %+v", view)
 	}
 	n := view.Nodes[0]
-	if !n.Online || n.Host != "compute-one" || n.ContainerCount != 2 || !n.Scanning || len(n.Containers) != 1 || n.Containers[0].Name != "alice-existing" || n.State != "unallocated" {
+	if !n.Online || n.Host != "compute-one" || n.ContainerCount != 2 || len(n.Containers) != 1 || n.Containers[0].Name != "alice-existing" || n.State != "unallocated" {
 		t.Fatalf("bad live status: %+v", n)
 	}
 	n = view.Nodes[1]

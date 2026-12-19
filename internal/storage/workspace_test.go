@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ const workspaceRoute = "/api/storage/workspace"
 type workspaceDocker struct {
 	t                 *testing.T
 	owner, id, digest string
+	listener          net.Conn
 	starts, stops     int
 	ids               []string
 	names, started    map[string]string
@@ -44,7 +46,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 			if d.id == "" {
 				return "", fmt.Errorf("No such container: %s", opsName)
 			}
-			return strings.Join([]string{d.id, "running", time.Now().UTC().Format(time.RFC3339Nano), d.owner, d.digest}, " "), nil
+			return strings.Join([]string{d.id, "running", d.owner, d.digest}, " "), nil
 		}
 		var out strings.Builder
 		for _, id := range args[4:] {
@@ -64,7 +66,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 			d.t.Fatal("second ops container created")
 		}
 		cmd := strings.Join(args, " ")
-		for _, flag := range []string{"--name " + opsName, "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "bind-recursive=disabled"} {
+		for _, flag := range []string{"--name " + opsName, "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory 128m", "--entrypoint " + opsHelper, "workspace-helper index"} {
 			if !strings.Contains(cmd, flag) {
 				d.t.Fatalf("missing %s: %s", flag, cmd)
 			}
@@ -77,10 +79,18 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 				}
 			}
 		}
-		if strings.Contains(cmd, "docker.sock") || strings.Contains(cmd, "src=/,") {
+		if strings.Contains(cmd, "docker.sock") || strings.Contains(cmd, "src=/,") || strings.Count(cmd, "readonly,bind-recursive=disabled") != len(d.ids)*2 {
 			d.t.Fatal(cmd)
 		}
 		for _, arg := range args {
+			if strings.HasSuffix(arg, ",dst="+indexSocket+",readonly") {
+				path := strings.Split(strings.TrimPrefix(arg, "type=bind,src="), ",")[0]
+				conn, err := net.Dial("unix", path)
+				if err != nil {
+					return "", err
+				}
+				d.listener = conn
+			}
 			if value, ok := strings.CutPrefix(arg, planLabel+"="); ok {
 				d.digest = value
 			}
@@ -101,6 +111,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 		if args[2] != d.id {
 			d.t.Fatal("removed unrelated container", args)
 		}
+		d.listener.Close()
 		d.stops++
 		d.id = ""
 		return "", nil
@@ -136,8 +147,9 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	if reused["session"] != id || reused["changed"] != false || d.starts != 1 {
 		t.Fatal(reused)
 	}
-	// A restarted worker must recover the same instance, not start another.
-	p.api.workspaceNode.current.Store(nil)
+	if _, ok := reused["expires"]; ok {
+		t.Fatal("the workspace must not expire")
+	}
 	p.Expect(200, "GET", workspaceRoute, nil, nil)
 	q := object{"action": "list", "session": id, "source": 1, "path": "docs"}
 	p.Expect(400, "POST", workspaceRoute, q, nil)
@@ -152,54 +164,44 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 		q["path"] = path
 		p.Expect(400, "POST", workspaceRoute, q, nil)
 	}
-	p.Expect(409, "POST", workspaceRoute, object{"action": "close", "session": d.ids[0]}, nil)
+	p.Expect(400, "POST", workspaceRoute, object{"action": "close", "session": id}, nil)
 	d.owner = "different-node"
-	p.Expect(409, "POST", workspaceRoute, object{"action": "close", "session": id}, nil)
+	p.Expect(409, "POST", workspaceRoute, object{"action": "sync", "session": id}, nil)
 	d.owner = "node-1"
-	p.Expect(200, "POST", workspaceRoute, object{"action": "close", "session": id}, nil)
-	p.Expect(409, "POST", workspaceRoute, q, nil)
+	p.Expect(200, "POST", workspaceRoute, open, nil)
 	p.Expect(201, "POST", "/api/users", object{"username": "reader", "password": "Reader-password-123", "role": "viewer"}, nil)
 	p.Login(false, "reader", "Reader-password-123")
 	p.Expect(403, "GET", workspaceRoute, nil, nil)
 	p.Expect(403, "POST", workspaceRoute, open, nil)
+	p.api.Close()
 	if d.starts != 1 || d.stops != 1 {
 		t.Fatal(d.starts, d.stops)
 	}
 }
 
-func TestWorkspaceUsagePollDoesNotReadDirectory(t *testing.T) {
+func TestIdleWorkerStartsWithoutIndexing(t *testing.T) {
 	p, d := workspacePlatform(t)
-	plan := p.Expect(200, "GET", workspaceRoute, nil, nil)
-	if plan["total"] != float64(2) || plan["available"] != float64(2) || plan["containers"] != nil {
-		t.Fatal(plan)
+	ids := d.ids
+	d.ids = nil
+	_, value, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	session := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)["session"].(string)
-	q := object{"action": "list", "usage_only": true, "session": session, "container": d.ids[0], "source": 1, "path": "docs"}
-	node := &p.api.workspaceNode
-	node.run = func(context.Context, []string, int) (string, error) {
-		t.Fatal("cache poll invoked Docker")
-		return "", nil
+	session := value.(*workspaceSession)
+	if session.Targets == nil || len(session.Targets) != 0 || d.starts != 1 {
+		t.Fatal(session)
 	}
-	key := measurementKey{session, "/mnt/train/workspace", "docs"}
-	node.measurements.running = &key
-	pending := p.Expect(200, "POST", workspaceRoute, q, nil)
-	if pending["measuring"] != true || pending["entries"] != nil {
-		t.Fatal(pending)
+	d.ids = ids
+	p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
+	if d.starts != 2 || d.stops != 1 {
+		t.Fatal("expected exactly one active container")
 	}
-	node.measurements.running = nil
-	node.measurements.recent = []workspaceMeasurement{{key: key, data: object{"allocated": 4096}}}
-	done := p.Expect(200, "POST", workspaceRoute, q, nil)
-	if done["measurement"].(object)["allocated"] != float64(4096) || done["entries"] != nil {
-		t.Fatal(done)
+	pool := &p.api.workspaceNode.indexes
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if len(pool.sources) != 0 {
+		t.Fatal("directory traversal before the first view")
 	}
-	q["refresh_usage"] = true
-	p.Expect(400, "POST", workspaceRoute, q, nil)
-	q["action"] = "measure"
-	p.Expect(400, "POST", workspaceRoute, q, nil)
-	delete(q, "refresh_usage")
-	q["action"] = "list"
-	q["session"] = "expired"
-	p.Expect(409, "POST", workspaceRoute, q, nil)
 }
 
 func TestWorkspaceConcurrentOpen(t *testing.T) {
@@ -258,51 +260,6 @@ func TestWorkspaceReconcileMembership(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMeasurementsFollowAliasAndSession(t *testing.T) {
-	node := &nodeWorkspace{}
-	done := make(chan struct{})
-	node.run = func(_ context.Context, args []string, _ int) (string, error) {
-		<-done
-		return httpapi.JSONText(object{"alias": args[7]}), nil
-	}
-	key := measurementKey{"session", "/mnt/one/workspace", "docs"}
-	other := measurementKey{"session", "/mnt/two/workspace", "docs"}
-	node.measurements.attach(node, key, true, object{})
-	busy := object{}
-	node.measurements.attach(node, other, true, busy)
-	if busy["busy"] != true || busy["measurement"] != nil {
-		t.Fatal(busy)
-	}
-	close(done)
-	for _, item := range []measurementKey{key, other} {
-		node.measurements.attach(node, item, true, object{})
-		for deadline := time.Now().Add(time.Second); ; {
-			result := object{}
-			node.measurements.attach(node, item, false, result)
-			if result["measurement"] != nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("measurement missing", result)
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	for _, item := range []measurementKey{key, other} {
-		result := object{}
-		node.measurements.attach(node, item, false, result)
-		if !strings.Contains(httpapi.JSONText(result), item.alias) {
-			t.Fatal(result)
-		}
-	}
-	key.session = "new"
-	result := object{}
-	node.measurements.attach(node, key, false, result)
-	if result["measurement"] != nil {
-		t.Fatal("stale results reused")
-	}
-}
-
 func TestDockerWorkspaceIntegration(t *testing.T) {
 	if os.Getenv("PROJECT_ALPHA_TEST_WORKSPACE") != "1" {
 		t.Skip("opt in to local Docker workspace integration")
@@ -314,6 +271,11 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	// Scope discovery to this test's disposable containers on shared hosts.
 	label := "alpha.workspace-test=" + platform.RandomHex(10)
 	node.run = func(ctx context.Context, args []string, timeout int) (string, error) {
+		for i, arg := range args {
+			if arg == opsName {
+				args[i] = opsName + "-" + strings.Split(label, "=")[1]
+			}
+		}
 		if args[2] == "ps" {
 			args = append(args, "--filter", "label="+label)
 		}
@@ -341,7 +303,7 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	}
 	w := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
 	id := w["session"].(string)
-	t.Cleanup(func() { _, _ = node.docker(context.Background(), "rm", "-f", id) })
+	t.Cleanup(p.api.Close)
 	s := node.current.Load()
 	if len(s.Targets) != 2 {
 		t.Fatal(s.Targets)
@@ -364,5 +326,36 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 				t.Fatal("writable ops mount")
 			}
 		}
+	}
+}
+
+func TestWorkerRestoresListenerAfterFailedSync(t *testing.T) {
+	p, d := workspacePlatform(t)
+	first := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
+	d.started[d.ids[0]] = "restarted"
+	failOnce := true
+	recovered := make(chan struct{})
+	p.api.workspaceNode.run = func(ctx context.Context, args []string, timeout int) (string, error) {
+		if args[2] != "run" {
+			return d.run(ctx, args, timeout)
+		}
+		if failOnce {
+			failOnce = false
+			return "", fmt.Errorf("transient launch failure")
+		}
+		id, err := d.run(ctx, args, timeout)
+		close(recovered)
+		return id, err
+	}
+	p.api.Start(t.Context())
+	p.Expect(409, "POST", workspaceRoute, object{"action": "sync", "session": first["session"]}, nil)
+	select {
+	case <-recovered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("listener did not recover without a browser")
+	}
+	ready := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)
+	if ready["session"] == first["session"] || d.starts != 2 || d.stops != 1 {
+		t.Fatal(ready, d.starts, d.stops)
 	}
 }

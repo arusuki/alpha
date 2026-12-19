@@ -40,8 +40,10 @@ type Module interface {
 	Dispatch(http.ResponseWriter, *http.Request, User) (int, any, error)
 }
 
+// ErrSessionRequired routes a request through the platform session and CSRF checks.
+var ErrSessionRequired = errors.New("request requires a platform session")
+
 // PublicModule handles explicitly public routes after Host and Origin validation.
-// A zero status and nil error leave the request to the authenticated dispatcher.
 type PublicModule interface {
 	DispatchPublic(http.ResponseWriter, *http.Request) (int, any, error)
 }
@@ -74,13 +76,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"/disk-capacity.js": "disk-capacity.js", "/disk-capacity.css": "disk-capacity.css",
 		"/gpu.js": "gpu.js", "/gpu.css": "gpu.css",
 		"/": "index.html", "/usage.js": "usage.js",
-		"/snapshot-loader.js": "snapshot-loader.js",
-		"/navigation.js":      "navigation.js",
-		"/scan-history.js":    "scan-history.js",
-		"/scan-settings.js":   "scan-settings.js",
-		"/scan-schedule.js":   "scan-schedule.js",
-		"/clipboard.js":       "clipboard.js",
-		"/app.js":             "app.js", "/platform.js": "platform.js", "/settings.js": "settings.js", "/updates.js": "updates.js", "/mihomo.js": "mihomo.js",
+		"/navigation.js": "navigation.js",
+		"/clipboard.js":  "clipboard.js",
+		"/app.js":        "app.js", "/platform.js": "platform.js", "/settings.js": "settings.js", "/updates.js": "updates.js", "/mihomo.js": "mihomo.js",
 		"/interconnect.js": "interconnect.js", "/interconnect.css": "interconnect.css",
 		"/dashboard.js": "dashboard.js", "/process.js": "process.js", "/services.js": "services.js", "/containers.js": "containers.js",
 		"/style.css": "style.css", "/workspace.css": "workspace.css",
@@ -213,7 +211,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) (int, any, err
 	}
 	if public, ok := s.Module.(PublicModule); ok {
 		status, value, err := public.DispatchPublic(w, r)
-		if status != 0 || err != nil {
+		if !errors.Is(err, ErrSessionRequired) {
 			return status, value, err
 		}
 	}

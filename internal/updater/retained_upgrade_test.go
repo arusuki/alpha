@@ -95,6 +95,9 @@ INSERT INTO member_cli_sync VALUES('kept-member','worker','pending','',1,2);`); 
 							checkArchivedRows(t, db, before)
 						}
 						for table, rows := range before {
+							if !rollback && role == "worker" {
+								table = archivedStorageTable(table)
+							}
 							after, e := platform.Rows(db.SQL, `SELECT * FROM "`+table+`"`)
 							if e != nil || !reflect.DeepEqual(rows, after) {
 								t.Fatal("existing data changed", table, e)
@@ -212,4 +215,14 @@ func checkArchivedRows(t *testing.T, db *platform.Database, before map[string][]
 		}
 		delete(before, name)
 	}
+}
+
+func archivedStorageTable(name string) string {
+	switch name {
+	case "jobs", "settings":
+		return "archived_scan_" + name
+	case "snapshot_nodes", "snapshot_records":
+		return "archived_" + name
+	}
+	return name
 }

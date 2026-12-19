@@ -8,7 +8,7 @@ import (
 //go:embed rootless_owners.sql
 var rootlessOwnersSchema string
 
-// ContainerOwnersSQL is the live view shared by GPU, disk snapshots and inventory.
+// ContainerOwnersSQL is the live view shared by GPU, online storage and inventory.
 // Quota checks still query owners alone, never this expanded view.
 const ContainerOwnersSQL = `SELECT container_id,owner FROM owners
  UNION ALL SELECT r.container_id,o.owner FROM rootless_container_owners r JOIN owners o ON o.container_id=r.owner_container_id`

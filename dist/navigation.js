@@ -1,7 +1,7 @@
 'use strict';
 function pageModules() {
   return {
-    settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
+    overview:window.StorageWorkspace, settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
     interconnect:window.InterconnectUI, processes:window.ProcessUI, gpus:window.GPUUI,
     containers:window.ContainersUI, services:window.ServicesUI, members:window.MembersUI,
     bastion:window.BastionUI, cluster:window.ClusterUI
@@ -19,36 +19,28 @@ const headings={
     members:['CLUSTER / MEMBERS','集群使用者','管理注册表、邀请码和节点权限。'],
     containers:['CONTAINER MANAGEMENT','容器管理','创建、启停容器，查看 SSH 连接信息。'],
     dashboard:['WORKSPACE OVERVIEW','总面板','查看当前节点的资源和运行状态。'],
-    overview:['STORAGE / SPACE USAGE','空间用量','查看分区、目录和容器的磁盘占用。'],
-    history:['STORAGE / SCAN HISTORY','扫描记录','查看过去的磁盘用量。'],
-    'scan-settings':['STORAGE / CONFIGURATION','扫描配置','设置扫描目录、时间和记录保留数量。'],
+    overview:['STORAGE / SPACE USAGE','空间用量','按归属查看整盘占用，选择用户进入存储明细。'],
     processes:['PROCESS MANAGEMENT','进程管理','查看进程树和所属容器。'],
     settings:['WORKSPACE / SETTINGS','设置','管理工作台账号和权限。']
   };
 function showPage(page,navigate=true) {
   if(!platform.user || !Object.hasOwn(headings,page))return;
-  if(['services','scan-settings','update-settings','mihomo','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
+  if(['services','update-settings','mihomo','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
   const central=['cluster','allocations','bastion','interconnect','members','update-settings','mihomo','settings'].includes(page);
   if(platform.nodeID&&central){window.location.href='/#'+page;return;}
   if(!platform.nodeID&&!central)return;
   const changed=platform.page!==page;
   platform.page=page;
-  if(page!=='overview')stopDirectorySync();
   $('console').dataset.page=page;
-  const storage=['overview','history','scan-settings'].includes(page);
+  const storage=page==='overview';
   $('pageEyebrow').textContent=headings[page][0];$('pageTitle').textContent=headings[page][1];
   $('pageDescription').textContent=headings[page][2];$('moduleCrumb').textContent=storage?'存储':headings[page][1];
   document.title=`project alpha · ${headings[page][1]}`;
   document.querySelectorAll('.platform-page').forEach(el=>el.hidden=el.id!==`page-${page}`);
   document.querySelectorAll('.platform-nav [data-page]').forEach(el=>{const active=el.dataset.page===(storage?'overview':page);el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});
-  document.querySelectorAll('#storageNav [data-page]').forEach(el=>el.setAttribute('aria-current',el.dataset.page===page?'page':'false'));
-
-  $('storageNav').hidden=!storage;$('storageMonitor').hidden=!['overview','history'].includes(page);
-  $('scanActions').hidden=!['overview','history'].includes(page);$('hostInfo').hidden=!storage;$('dashboardRefresh').hidden=page!=='dashboard';
-  if(navigate && changed){window.history?.pushState(null,'',`#${page}`);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
-  if(changed && ['overview','dashboard','history'].includes(page) && platform.poll)syncState().catch(e=>{if(platform.user)message(e.message);});
-  if(page==='history' && changed)loadHistory().catch(e=>message(e.message));
-  if(page==='scan-settings' && !platform.config) loadSettings().catch(e=>message(e.message));
+  $('dashboardRefresh').hidden=page!=='dashboard';
+  if(navigate && changed){window.history?.pushState(null,'','#'+page);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
+  if(changed && ['overview','dashboard'].includes(page) && platform.poll)syncState().catch(e=>message(e.message));
   activatePage(page);
 }
 function activatePage(page) {
@@ -58,7 +50,6 @@ function activatePage(page) {
     else if(module?.leave)module.leave();
     else if(name==='gpus'||name==='processes')module?.close?.();
   }
-  if(page==='dashboard')window.DashboardUI?.render();
   if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
 }
 window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));

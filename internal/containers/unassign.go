@@ -12,21 +12,13 @@ func UnassignOwner(db *platform.Database, tx *sql.Tx, username string) error {
  WHERE owner=? AND EXISTS(SELECT 1 FROM owners WHERE container_id=managed_containers.id AND owner<>?)`, username, username); err != nil {
 		return err
 	}
-	// Empty overrides must survive future scans of immutable Docker labels,
-	// including containers present only in historical snapshots.
-	ids, err := db.ScannedOwnerIDs(tx, username, true)
-	if err != nil {
-		return err
-	}
 	rows, err := platform.Rows(tx, `SELECT container_id FROM owners WHERE owner=?
  UNION SELECT id FROM managed_containers WHERE owner=?`, username, username)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		ids[row["container_id"].(string)] = true
-	}
-	for id := range ids {
+		id := row["container_id"].(string)
 		if err = db.SetContainerOwner(tx, id, ""); err != nil {
 			return err
 		}

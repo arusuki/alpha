@@ -46,8 +46,10 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 	}
 	// Also exercise the last released schema through both real entry points.
 	for _, tc := range cases {
-		tc.version = 51
-		cases = append(cases, tc)
+		for _, v := range []int{51, 52} {
+			tc.version = v
+			cases = append(cases, tc)
+		}
 	}
 	// Unsupported versions use ordinary data with a rejected version marker;
 	// no expired schema fixtures or migrations are retained.
@@ -94,15 +96,25 @@ INSERT INTO registry_sessions VALUES('token','invitation','csrf','resource','{}'
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.role == "worker" && tc.version >= oldest && tc.version <= 51 {
+				if tc.role == "worker" && tc.version >= oldest && tc.version <= 52 {
+					schema, e := os.ReadFile("testdata/storage-v52.sql")
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, err = db.SQL.Exec(string(schema)); err != nil {
+						t.Fatal(err)
+					}
 					_, err = db.SQL.Exec(`UPDATE settings SET value=json_set(value,'$.interval_minutes',30,'$.schedule_mode','interval'),schedule_last_run=100;
 INSERT INTO jobs(id,status,trigger,created_by,created_at,finished_at,config) VALUES('saved-scan','completed','scheduled','scheduler',100,200,'{}');
 INSERT INTO snapshot_records VALUES('saved-scan',1,'/','{"revision":1,"directory_analyses":{"/kept":{"files":5}}}');
 INSERT INTO snapshot_nodes VALUES('saved-scan','/kept','/',0,'{"allocated":9}',NULL);
-DROP INDEX idx_directory_job;
+`)
+					if err == nil && tc.version < 52 {
+						_, err = db.SQL.Exec(`DROP INDEX idx_directory_job;
 CREATE TABLE snapshot_changes (job_id TEXT NOT NULL REFERENCES snapshot_records(job_id) ON DELETE CASCADE,path TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(job_id,path));
 CREATE INDEX idx_snapshot_changes_revision ON snapshot_changes(job_id,revision);
 INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
+					}
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -159,16 +171,16 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 						tables = append(tables, row["name"].(string))
 					}
 				}
-				if tc.role == "worker" {
+				if tc.role == "worker" && !unsupported {
 					tables = append(tables, "jobs", "snapshot_records", "snapshot_nodes")
-					if tc.conflict && !unsupported {
+					if tc.conflict && tc.version < 52 {
 						tables = append(tables, "snapshot_changes")
 					}
 				}
 				before := make(map[string][]map[string]any)
 				for _, table := range tables {
 					before[table] = read("SELECT * FROM " + table + " ORDER BY 1")
-					if table == "snapshot_records" && !tc.conflict {
+					if table == "snapshot_records" && !tc.conflict && tc.version < 52 {
 						before[table][0]["metadata"] = `{"revision":1}`
 					}
 					if table == "jobs" && !tc.conflict {
@@ -220,21 +232,30 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 					t.Fatalf("schema %d, want %d: %v", version, wantVersion, err)
 				}
 				for _, table := range tables {
-					if !reflect.DeepEqual(before[table], read("SELECT * FROM "+table+" ORDER BY 1")) {
+					name := table
+					if tc.role == "worker" && !tc.conflict {
+						switch table {
+						case "jobs":
+							name = "archived_scan_jobs"
+						case "snapshot_records", "snapshot_nodes":
+							name = "archived_" + table
+						}
+					}
+					if !reflect.DeepEqual(before[table], read("SELECT * FROM "+name+" ORDER BY 1")) {
 						t.Fatalf("migration changed existing %s data", table)
 					}
 				}
 				if !tc.conflict {
 					if tc.role == "worker" {
 						if len(read("SELECT name FROM sqlite_master WHERE name IN ('snapshot_changes','idx_snapshot_changes_revision')")) != 0 ||
-							len(read("SELECT name FROM sqlite_master WHERE name='idx_directory_job'")) != 1 ||
-							len(read("SELECT data FROM migration_archive WHERE source='snapshot_changes' AND json_extract(data,'$.path')='/kept' AND json_extract(data,'$.revision')=1")) != 1 ||
-							len(read("SELECT data FROM migration_archive WHERE source='directory_analyses' AND json_extract(data,'$.directory_analyses./kept.files')=5")) != 1 {
+							len(read("SELECT name FROM sqlite_master WHERE name IN ('jobs','snapshot_nodes','snapshot_records','settings')")) != 0 ||
+							tc.version < 52 && (len(read("SELECT data FROM migration_archive WHERE source='snapshot_changes' AND json_extract(data,'$.path')='/kept' AND json_extract(data,'$.revision')=1")) != 1 ||
+								len(read("SELECT data FROM migration_archive WHERE source='directory_analyses' AND json_extract(data,'$.directory_analyses./kept.files')=5")) != 1) {
 							t.Fatal("missing storage archive or wrong schema after migration")
 						}
 						var raw string
 						var cursor float64
-						if err := db.SQL.QueryRow("SELECT value,schedule_last_run FROM settings WHERE id=1").Scan(&raw, &cursor); err != nil {
+						if err := db.SQL.QueryRow("SELECT value,schedule_last_run FROM archived_scan_settings WHERE id=1").Scan(&raw, &cursor); err != nil {
 							t.Fatal(err)
 						}
 						var config map[string]any

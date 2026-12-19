@@ -1,21 +1,27 @@
 package app
 
 import (
-	"encoding/json"
+	"context"
 	"os"
 	"sort"
+	"time"
 
 	"project-alpha/internal/cluster"
-	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/storage"
 )
 
-// inventory decodes only summary fields, without materializing the snapshot tree.
-// A single transaction keeps ownership and managed records at the same revision.
 func inventory(db *platform.Database) (cluster.Inventory, error) {
 	out := cluster.Inventory{Containers: []cluster.Container{}, Filesystems: []cluster.Filesystem{}}
 	out.Host, _ = os.Hostname()
+	out.ObservedAt = time.Now().UTC().Format(time.RFC3339)
+	for _, fs := range storage.Filesystems() {
+		out.Filesystems = append(out.Filesystems, cluster.Filesystem{Mount: fs.Mount, FS: fs.FS, Total: &fs.Total, Used: &fs.Used})
+	}
+	live, err := storage.Containers(context.Background())
+	if err != nil {
+		out.DockerError = "无法读取 Docker 运行状态"
+	}
 	tx, err := db.SQL.Begin()
 	if err != nil {
 		return out, err
@@ -26,26 +32,8 @@ func inventory(db *platform.Database) (cluster.Inventory, error) {
 	if err != nil {
 		return out, err
 	}
-	scan, err := db.LatestScan(tx)
-	if err != nil {
-		return out, err
-	}
-	out.SnapshotID = scan.ID
-	if scan.ID != "" {
-		var snapshot struct {
-			Containers  []storage.Container  `json:"containers"`
-			FinishedAt  string               `json:"finished_at"`
-			Filesystems []cluster.Filesystem `json:"filesystems"`
-		}
-		if err = json.Unmarshal(scan.Data, &snapshot); err != nil {
-			return out, httpapi.NewError(503, "该扫描结果文件无法读取")
-		}
-		out.ObservedAt = snapshot.FinishedAt
-		out.Filesystems = append(out.Filesystems, snapshot.Filesystems...)
-		storage.ApplyContainerOwners(snapshot.Containers, ownerMap)
-		for _, c := range snapshot.Containers {
-			byID[c.ID] = cluster.Container{ID: c.ID, Name: c.Name, Owner: c.Owner, State: c.State, ObservedAt: snapshot.FinishedAt}
-		}
+	for _, c := range live {
+		byID[c.ID] = cluster.Container{ID: c.ID, Name: c.Name, State: c.State, Owner: ownerMap[c.ID], ObservedAt: out.ObservedAt}
 	}
 	rows, err := tx.Query("SELECT id,name,owner FROM managed_containers")
 	if err != nil {
@@ -66,13 +54,6 @@ func inventory(db *platform.Database) (cluster.Inventory, error) {
 	}
 	if err := rows.Err(); err != nil {
 		return out, err
-	}
-	jobs, err := platform.Rows(tx, "SELECT id,status,progress FROM jobs WHERE status IN ('queued','running','cancelling') LIMIT 1")
-	if err != nil {
-		return out, err
-	}
-	if len(jobs) > 0 {
-		out.Active = jobs[0]
 	}
 	if err = tx.Commit(); err != nil {
 		return out, err

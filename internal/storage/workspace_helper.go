@@ -10,13 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 )
 
 // The target mount is read-only. Pin each component before reading the next
 // one so renames and symlinks cannot redirect a request outside the alias.
 func openWorkspaceDirectory(root, path string) (*os.File, error) {
-	if !strings.HasPrefix(root, "/mnt/") || filepath.Clean(root) != root || !validWorkspacePath(path) {
+	if (!strings.HasPrefix(root, "/mnt/") && !strings.HasPrefix(root, "/opt/alpha-usage/")) || filepath.Clean(root) != root || !validWorkspacePath(path) {
 		return nil, fmt.Errorf("目录路径无效")
 	}
 	const flags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
@@ -39,7 +38,10 @@ func openWorkspaceDirectory(root, path string) (*os.File, error) {
 
 // WorkspaceHelper runs inside the resource-limited operations container.
 func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) != 4 {
+	if len(args) == 1 && args[0] == "index" {
+		return surveyWorkspace(ctx)
+	}
+	if len(args) != 4 || args[0] != "list" {
 		return fmt.Errorf("需要操作、挂载别名、相对目录和偏移量")
 	}
 	offset, err := strconv.Atoi(args[3])
@@ -51,14 +53,7 @@ func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("无法进入目录：%w", err)
 	}
 	defer dir.Close()
-	switch args[0] {
-	case "list":
-		return listWorkspace(dir, offset, out)
-	case "measure":
-		return measureWorkspace(ctx, dir, out)
-	default:
-		return fmt.Errorf("运维操作无效")
-	}
+	return listWorkspace(dir, offset, out)
 }
 
 func listWorkspace(dir *os.File, offset int, out io.Writer) error {
@@ -99,32 +94,6 @@ func listWorkspace(dir *os.File, offset int, out io.Writer) error {
 	if err := syscall.Fstatfs(int(dir.Fd()), &fs); err != nil {
 		return err
 	}
-	block := fs.Frsize
-	if block == 0 {
-		block = fs.Bsize
-	}
-	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100, "total": fs.Blocks * uint64(block), "used": (fs.Blocks - fs.Bfree) * uint64(block), "available": fs.Bavail * uint64(block)})
-}
-
-func measureWorkspace(ctx context.Context, dir *os.File, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	c := defaultConfig()
-	c.MaxDepth, c.MaxNodes = 1, 4096
-	scanner := newScanner(c, []MountInfo{})
-	scanner.RequireReadOnly = true
-	ticker := time.NewTicker(50 * time.Millisecond)
-	defer ticker.Stop()
-	root, err := scanner.walk(ctx, fmt.Sprintf("/proc/self/fd/%d/.", dir.Fd()), ticker.C)
-	if err != nil {
-		return err
-	}
-	if root.Reason != "" {
-		return fmt.Errorf("读取目录失败：%s", root.Reason)
-	}
-	entries := []object{}
-	for _, n := range root.Children {
-		entries = append(entries, object{"name": n.Name, "kind": n.Kind, "allocated": n.Allocated, "errors": n.Errors})
-	}
-	return json.NewEncoder(out).Encode(object{"allocated": root.Allocated, "entries": entries, "errors": root.Errors, "visited": scanner.Visited})
+	total, used, available := capacity(fs)
+	return json.NewEncoder(out).Encode(object{"entries": rows, "more": len(names) > 100, "total": total, "used": used, "available": available})
 }

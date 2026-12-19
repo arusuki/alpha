@@ -1,0 +1,178 @@
+package storage
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestPhysicalAttributionAndPrivacy(t *testing.T) {
+	resources := []diskResource{
+		{path: "/models", alias: "/mnt/one", kind: "挂载", mount: "/", id: "container-a"},
+		{path: "/models", alias: "/mnt/two", kind: "挂载", mount: "/", id: "container-b"},
+		{path: "/models/team", alias: "/mnt/team", kind: "挂载", mount: "/", id: "container-c"},
+		{path: "/image", alias: "/mnt/layer", kind: "镜像层", mount: "/"},
+		{path: "/data/user", alias: "/mnt/user", kind: "挂载", mount: "/data", id: "container-c"},
+	}
+	a := newTally()
+	a.start(resources)
+	if len(a.roots) != 4 {
+		t.Fatal("same directory counted twice")
+	}
+	for path, n := range a.roots {
+		s := tallySample{Direct: 100}
+		if path == "/models" {
+			s.Dirs = map[string]uint64{"team": 4}
+		}
+		a.update(n, s)
+	}
+	if a.roots["/models"].pending != 0 {
+		t.Fatal("nested source scheduled twice")
+	}
+	owners := map[string]string{"container-a": "alice", "container-b": "alice", "container-c": "bob"}
+	disks := []Filesystem{{Mount: "/", Used: 500}, {Mount: "/data", Used: 150}}
+	s := &workspaceSession{resources: resources}
+	o := a.overview(s, disks, owners, "")
+	d := o.Disks[0]
+	if len(d.Groups) != 3 || d.Difference != 200 || o.Disks[1].Difference != 50 || d.Pending != 0 {
+		t.Fatal(o)
+	}
+	for _, key := range []string{"owner/alice", "host/Host", "shared/跨用户共享"} {
+		if g := d.byName[key]; g == nil || g.Allocated != 100 {
+			t.Fatal("wrong share", key, d.Groups)
+		}
+	}
+	personal := a.overview(s, disks, owners, "container-a")
+	raw, _ := json.Marshal(personal)
+	for _, private := range []string{"bob", "container-c", "container-b", "/models", "/image"} {
+		if strings.Contains(string(raw), private) {
+			t.Fatal("leaked private attribution", private, string(raw))
+		}
+	}
+}
+
+func TestTallyRoundsAndHardLinkOwnership(t *testing.T) {
+	r := []diskResource{
+		{path: "/a", alias: "/mnt/a", kind: "可写层", mount: "/", id: "a"},
+		{path: "/b", alias: "/mnt/b", kind: "日志及容器数据", mount: "/", id: "b"},
+	}
+	a := newTally()
+	a.start(r)
+	if count := len(a.next(time.Now())); count != 2 {
+		t.Fatal(count)
+	}
+	links := map[fileKey]int64{{3, 10}: 4096}
+	a.complete([]tallySample{{Direct: 512, Links: links}, {Direct: 512, Links: links}})
+	view := func() *usageDisk {
+		return a.overview(&workspaceSession{resources: r}, []Filesystem{{Mount: "/", Used: 10000}}, map[string]string{"a": "alice", "b": "bob"}, "").Disks[0]
+	}
+	disk := view()
+	if disk.Difference != 4880 || disk.byName["shared/跨用户共享"].Allocated != 4096 {
+		t.Fatal(disk)
+	}
+	na := a.roots["/a"]
+	a.update(na, tallySample{Direct: 512})
+	disk = view()
+	if disk.Difference != 4880 || disk.byName["owner/bob"].Allocated != 4608 {
+		t.Fatal("link not transferred", disk)
+	}
+	a.update(na, tallySample{Direct: 512, Dirs: map[string]uint64{"deep": 7}})
+	if view().Pending != 1 {
+		t.Fatal("unmeasured directory was shown as complete")
+	}
+	a.update(na.children["deep"], tallySample{Failed: true})
+	if view().Gaps != 1 {
+		t.Fatal("missing coverage not reported")
+	}
+	a.update(na, tallySample{Direct: 512})
+	if disk = view(); disk.Gaps != 0 || disk.Difference != 4880 {
+		t.Fatal("removal", disk)
+	}
+}
+
+func TestMountPlanExcludesFilesystemRootAndMergedLayer(t *testing.T) {
+	target := inspectedTarget{ID: "alpha", Name: "hidden", Status: "running", Driver: map[string]string{"MergedDir": "/docker/merged", "UpperDir": "/docker/diff", "LowerDir": "/layers/base/diff"}, LogPath: "/logs/id/output.log"}
+	target.Mounts = append(target.Mounts, struct{ Type, Source, Destination string }{"bind", "/data", "/data"})
+	plan := workspacePlan{targets: []workspaceTarget{target.target()}}
+	plan.prepareMounts([]Filesystem{{Mount: "/"}, {Mount: "/data"}})
+	if len(plan.resources) != 3 {
+		t.Fatal(plan.resources)
+	}
+	for _, r := range plan.resources {
+		if r.path == "/data" || r.path == "/docker/merged" {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestFairRechecksWithGrowingQueueAndWideDirectory(t *testing.T) {
+	a := newTally()
+	a.start([]diskResource{{path: "/hot", alias: "/mnt/hot"}, {path: "/cold", alias: "/mnt/cold"}})
+	now := time.Now()
+	if len(a.next(now)) != 2 || len(a.next(now)) != 0 {
+		t.Fatal("concurrent batches")
+	}
+	if !a.complete([]tallySample{{More: true, Direct: 3}, {Direct: 1}}) {
+		t.Fatal("initial batch")
+	}
+	if a.roots["/hot"].bytes != 0 {
+		t.Fatal("published partial directory")
+	}
+	paths := a.next(now.Add(2 * recheckDelay))
+	if len(paths) != 2 || !paths[0].Resume || paths[1].Alias != "/mnt/cold" {
+		t.Fatal(paths)
+	}
+	a.complete([]tallySample{{Direct: 7}, {Direct: 2}})
+	if a.roots["/hot"].bytes != 10 || a.roots["/cold"].bytes != 2 {
+		t.Fatal("starved root")
+	}
+	for i := range 100 {
+		a.add(a.roots["/hot"], string(rune(65+i)), uint64(i+1))
+	}
+	paths = a.next(now.Add(3 * recheckDelay))
+	if len(paths) != scanSlots || paths[1].Alias != "/mnt/cold" {
+		t.Fatal(paths)
+	}
+}
+
+func TestVisibleLinksAcrossFoldAndPhysicalRoots(t *testing.T) {
+	a := newTally()
+	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}})
+	a.addBrowserRoot("/merged", "/mnt/m")
+	root := a.roots["/data"]
+	links := map[fileKey]int64{{Device: 1, Inode: 17}: 4096}
+	a.update(a.roots["/merged"], tallySample{Links: links})
+	a.update(root, tallySample{Dirs: map[string]uint64{"x": 1, "y": 2}})
+	a.update(root.children["x"], tallySample{Links: links})
+	a.update(root.children["y"], tallySample{Links: links})
+	if root.bytes != 4096 || a.roots["/merged"].bytes != 4096 {
+		t.Fatal("browser stole physical attribution")
+	}
+	idx := newMountIndex()
+	refreshTestPage(idx, "", diskStat{Name: "x", Kind: "directory", Inode: 1}, diskStat{Name: "y", Kind: "directory", Inode: 2})
+	idx.rollup(root)
+	if idx.tree.root.total != 4096 {
+		t.Fatal("folded total")
+	}
+	refreshTestPage(idx, "y", diskStat{Name: ".", Kind: "directory", Inode: 2}, diskStat{Name: "file", Kind: "file", Device: 1, Inode: 17, Bytes: 4096})
+	idx.rollup(root)
+	if idx.tree.root.total != 4096 || idx.tree.find("x").total != 0 {
+		t.Fatal("visible file charged twice")
+	}
+}
+
+func TestFailedDirectoryRetainsCreditUntilRecovery(t *testing.T) {
+	a := newTally()
+	a.start([]diskResource{{path: "/data", alias: "/mnt/d"}})
+	root := a.roots["/data"]
+	a.update(root, tallySample{Direct: 512})
+	a.update(root, tallySample{Failed: true})
+	if root.gaps != 1 || root.bytes != 512 {
+		t.Fatal(root)
+	}
+	a.update(root, tallySample{Direct: 1024})
+	if root.gaps != 0 || root.bytes != 1024 {
+		t.Fatal(root)
+	}
+}

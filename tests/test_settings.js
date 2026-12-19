@@ -3,7 +3,7 @@
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 const html=fs.readFileSync('dist/index.html','utf8');
 assert(html.includes('src="/settings.js"'));
-assert(html.includes('data-page="scan-settings"'));
+assert(!html.includes('data-page="scan-settings"'));
 assert(html.includes('data-page="settings"'));
 const elements=new Map();
 function element(id){
@@ -13,7 +13,7 @@ function element(id){
 }
 
 let accountLoads=0;
-const sandbox={window:{},$:element,platform:{user:{username:'admin',role:'admin'}},loadAccounts:async()=>{accountLoads++;}};
+const sandbox={window:{},$:element,platform:{user:{username:'admin',role:'admin'}},api:async path=>{if(path==='/api/users')accountLoads++;return {users:[],events:[]};}};
 vm.runInNewContext(fs.readFileSync('dist/settings.js','utf8'),sandbox);
 const settings=sandbox.window.SettingsUI;
 settings.open();

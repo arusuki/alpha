@@ -75,7 +75,7 @@ docker compose -f deploy/services.yaml start rootless-docker
 
 仅管理 socket 提供 `GET /_rootless/origins?container_id=<完整ID>`。参数可重复，每批最多 128 个 ID。缺少记录或绕过代理时来源未知。**若容器已创建但审计写入失败，先核对返回的容器 ID 和审计目录，不要直接重试创建。**
 
-[GPU](gpu.md)和[磁盘](accounting.md)按来源容器的登记归属识别成员，手动关联优先。磁盘读取使用当前归属，GPU 历史保留采样时归属。两个引擎按 inode 去重。rootless 资源不可读时扫描失败。`--include-docker-root` 包含两个数据根，不能把它们当作普通 Host 目录清理。
+[GPU](gpu.md) 按来源容器的登记归属识别成员，手动关联优先。历史保留采样时归属。在线目录只列出宿主机 Docker 的业务容器，不会进入 rootless 子引擎。
 
 ## registry 代理
 

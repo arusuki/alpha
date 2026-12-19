@@ -52,7 +52,6 @@ type memberNodeStatus struct {
 	Host            string               `json:"host"`
 	ContainerCount  int                  `json:"container_count"`
 	ObservedAt      string               `json:"observed_at,omitempty"`
-	Scanning        bool                 `json:"scanning"`
 	Containers      []Container          `json:"containers"`
 	Candidates      []containerCandidate `json:"candidates"`
 	CandidatesError string               `json:"candidates_error,omitempty"`
@@ -63,9 +62,6 @@ var statusAPIRoute = regexp.MustCompile(`^/api/status/([a-z][a-z0-9_-]{2,31})(/c
 // statusPublic binds the username in both reads and applications to the login session's member.
 // The HTML shell is public; a username alone never grants access to resources.
 func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if !strings.HasPrefix(r.URL.Path, "/api/status/") {
-		return 0, nil, nil
-	}
 	parts := statusAPIRoute.FindStringSubmatch(r.URL.Path)
 	if parts == nil {
 		return 0, nil, httpapi.NewError(404, "接口不存在")
@@ -101,7 +97,7 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, "/api/gpu/overview", "GPU", "hours", "step", "end")
 	}
 	if parts[2] == "/disk" {
-		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, httpapi.MemberDiskPath, "磁盘", "container", "path", "offset")
+		return h.memberQuery(r, platform.User{ID: id, Username: "member:" + username, Role: "viewer"}, httpapi.MemberDiskPath, "磁盘", "container", "path", "offset", "source", "session", "after", "expand", "usage")
 	}
 	if parts[2] == "/logout" {
 		return 200, map[string]bool{"ok": true}, store.Logout(token)
@@ -201,7 +197,7 @@ func (h *Control) memberStatus(ctx context.Context, id string) (int, any, error)
 			n.Host = inventory.Host
 			n.ContainerCount = len(inventory.Containers)
 			n.ObservedAt = inventory.ObservedAt
-			n.Scanning = inventory.Active != nil
+
 			// Only the caller's containers leave control, including containers
 			// assigned by an administrator outside the registration workflow.
 			for _, c := range inventory.Containers {

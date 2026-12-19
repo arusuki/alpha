@@ -72,7 +72,7 @@ worker 需要 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及�
 
 改库时同步修改初始化 schema、`DatabaseVersion` 和 `internal/platform/upgrade_history.go`。用完整 Git 历史和 tags 运行 `go generate ./internal/platform`。窗口前移后移除低于 `base_schema` 的旧迁移、升级测试和专用样本，保留越界拒绝测试。两个升级入口共用迁移链。
 
-本次存储接口变更需要总控和节点使用匹配的协议版本，请一并更新。升级 worker 时，旧的目录变更记录和文件分析会保存在 `migration_archive` 的 `snapshot_changes` 和 `directory_analyses` 条目中。已有扫描记录、目录节点和容器归属继续可用。
+总控和 worker 需一并更新以匹配在线存储协议。升级时原地保留旧数据，历史设置、任务、快照和目录节点分别归档到 `archived_scan_settings`、`archived_scan_jobs`、`archived_snapshot_records` 和 `archived_snapshot_nodes`。旧目录变更和文件分析保存在 `migration_archive` 中。`results/` 下的历史文件保持原样。在线页面不使用这些数据。
 
 已手动安装匹配的程序且只需升级数据库时，停服后运行以下命令。它使用本地 updater，校验角色并取得服务锁。需要迁移时先备份。此模式不联网，不检查容器，也不替换程序。
 

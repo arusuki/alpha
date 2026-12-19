@@ -1,13 +1,12 @@
 package platform
 
 import (
+	"context"
 	"database/sql"
 
 	"project-alpha/internal/httpapi"
 )
 
-// CheckContainerOwner includes the latest scanned containers that have not yet
-// been imported. Explicit overlays override Docker labels, including empty ones.
 func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	if owner == "" {
 		return nil
@@ -16,14 +15,6 @@ func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM owners WHERE owner=? AND container_id<>?)`, owner, id).Scan(&conflict)
 	if err != nil {
 		return err
-	}
-	if !conflict {
-		ids, err := d.ScannedOwnerIDs(tx, owner, false)
-		if err != nil {
-			return err
-		}
-		delete(ids, id)
-		conflict = len(ids) > 0
 	}
 	if conflict {
 		return httpapi.NewError(409, "该使用者在此 node 已有容器；每个用户每个节点最多一个容器")
@@ -49,4 +40,13 @@ func ContainerOwners(q Queryer) (map[string]string, error) {
 		owners[row["container_id"].(string)] = row["owner"].(string)
 	}
 	return owners, nil
+}
+
+func (d *Database) OwnedContainer(ctx context.Context, owner string) (string, error) {
+	var id string
+	err := d.SQL.QueryRowContext(ctx, "SELECT container_id FROM owners WHERE owner=?", owner).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return id, err
 }

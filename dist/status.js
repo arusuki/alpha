@@ -54,13 +54,15 @@
     $('gpuNode').value=state.gpuNode||'';$('gpuNode').disabled=!nodes.length;
     if(previous!==state.gpuNode){gpuUI.reset();if(state.gpuOpen)gpuUI.open();}
   }
-  const diskUI=MemberDiskUI.create($('statusDiskView'),{
+  const diskUI=OnlineDisk.create($('statusDiskView'),{
     active:()=>!!state.token&&state.diskOpen&&!!state.diskNode&&!document.hidden,
-    request:async(query,options)=>{
+    request:async({action,...params},signal)=>{
+      const query=new URLSearchParams(params);
+      if(action==='usage')query.set('usage','1');
       const epoch=state.epoch;query.set('node_id',state.diskNode);
-      const response=await fetch(endpoint+'/disk?'+query,{...options,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
+      const response=await fetch(endpoint+'/disk?'+query,{signal,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
       let data;try{data=await response.json();}catch{throw Error('服务返回的数据无效，请刷新重试');}
-      if(!response.ok){if(epoch===state.epoch&&response.status===401)clearSession(data.error);throw Error(data.error||'磁盘查询失败');}
+      if(!response.ok){if(epoch===state.epoch&&response.status===401)clearSession(data.error);throw Object.assign(Error(data.error||'磁盘查询失败'),{status:response.status});}
       return data;
     }
   });
@@ -102,6 +104,27 @@
       <div class="candidate-list">${candidates.map(c=>option(c.id,c.name,`${c.id.slice(0,12)}${(c.claimed_by||c.owner)?' · '+(c.claimed_by||c.owner):''}`,c.claimed)).join('')||`<p class="choice-empty">${node.candidates_error?'暂时无法读取已有容器':'暂无已有容器，可以选择新建'}</p>`}</div>
     </fieldset>`;
   }
+  function applyButton(n,applying){
+    return `<button class="apply" data-apply="${esc(n.node_id)}" data-available="${n.online}" aria-label="${esc((n.state==='failed'?'重试':'申请')+' '+n.node_name+' 的容器')}" ${state.busy||!n.online?'disabled':''}>${applying?'正在分配…':!n.online?'节点离线':n.state==='failed'?'重试分配':'申请容器'}<span aria-hidden="true">${applying?'…':'→'}</span></button>`;
+  }
+  function allocationPanel(n){
+      const own=containers(n),hasContainer=own.length>0||n.state==='ready';
+      const canApply=n.allowed&&n.state!=='ready'&&['unallocated','failed','deleted'].includes(n.state);
+      const applying=n.node_id===state.applying;
+      const allocation=applying?'正在分配':hasContainer&&!n.mode&&n.state==='unallocated'?'已有容器，待领养':hasContainer?'已分配容器':labels[n.state]||n.state;
+      return `<div class="allocation"><div class="allocation-heading"><strong>${esc(allocation)}</strong></div>
+          ${canApply&&!n.mode?containerChoices(n):''}
+          ${canApply&&n.mode?`<p class="node-note">原选择：${n.mode==='adopt'?'领养 · '+esc(n.target_id):'新建一个'}；重试将继续原分配。</p>`:''}
+          ${!n.allowed?'<p class="node-note">此节点已撤销容器分配权限，已有容器和数据保留。</p>':''}
+          ${n.candidates_error?`<p class="node-note">已有容器列表暂不可用：${esc(n.candidates_error)}</p>`:''}
+          ${own.length?`<ul class="container-list">${own.map(c=>`<li><code>${esc(c.name||c.id)}</code><small>${esc(c.state||'已登记 · 运行状态待采集')}</small></li>`).join('')}</ul>`:''}
+          ${n.port?`<p class="node-note">SSH · root @ ${esc(n.internal_ip)} · 端口 ${esc(n.port)}</p>`:''}
+          ${!hasContainer&&!n.online?'<p class="node-note">节点恢复在线后可申请。</p>':''}
+          ${['pending','running'].includes(n.state)?'<p class="node-note">申请处理中，状态会自动更新。</p>':''}
+          ${n.error?`<p class="error">${esc(n.error)}</p>`:''}
+          ${canApply?applyButton(n,applying):''}
+        </div>`;
+  }
   function render(){
     const data=state.data;
     $('memberIdentity').textContent=data.username+' · '+data.member_id;
@@ -118,27 +141,12 @@
     const focused={apply:active?.dataset?.apply,choice:active?.dataset?.choice,value:active?.value};
     const choices=new Map(Array.from(document.querySelectorAll('[data-choice]:checked')).map(el=>[el.dataset.choice,el.value]));
     $('statusNodes').innerHTML=data.nodes.map((n,index)=>{
-      const own=containers(n),hasContainer=own.length>0||n.state==='ready';
-      const canApply=n.allowed&&n.state!=='ready'&&['unallocated','failed','deleted'].includes(n.state);
-      const applying=n.node_id===state.applying;
-      const allocation=applying?'正在分配':hasContainer&&!n.mode&&n.state==='unallocated'?'已有容器，待领养':hasContainer?'已分配容器':labels[n.state]||n.state;
       return `<article class="node" data-node="${esc(n.node_id)}">
         <div class="node-top"><span class="node-index">NODE / ${String(index+1).padStart(2,'0')}</span><span class="connection ${n.online?'':'offline'}">${n.online?'在线':'离线 / 不可用'}</span></div>
         <div><h3>${esc(n.node_name)}</h3><p class="address">内网 IP · ${esc(n.internal_ip)}</p></div>
-        <dl class="details"><div><dt>主机</dt><dd>${esc(n.host||'未知')}</dd></div><div><dt>节点容器总数</dt><dd>${n.online?esc(n.container_count):'未知'}</dd></div><div><dt>扫描任务</dt><dd>${n.online?(n.scanning?'进行中':'空闲'):'未知'}</dd></div><div><dt>最近采集</dt><dd>${esc(n.observed_at||'尚无采集记录')}</dd></div></dl>
+        <dl class="details"><div><dt>主机</dt><dd>${esc(n.host||'未知')}</dd></div><div><dt>节点容器总数</dt><dd>${n.online?esc(n.container_count):'未知'}</dd></div><div><dt>最近采集</dt><dd>${esc(n.observed_at?new Date(n.observed_at).toLocaleString('zh-CN'):'尚无采集记录')}</dd></div></dl>
         ${n.connection_error?`<p class="node-note">${esc(n.connection_error)}</p>`:''}
-        <div class="allocation"><div class="allocation-heading"><strong>${esc(allocation)}</strong></div>
-          ${canApply&&!n.mode?containerChoices(n):''}
-          ${canApply&&n.mode?`<p class="node-note">原选择：${n.mode==='adopt'?'领养 · '+esc(n.target_id):'新建一个'}；重试将继续原分配。</p>`:''}
-          ${!n.allowed?'<p class="node-note">此节点已撤销容器分配权限，已有容器和数据保留。</p>':''}
-          ${n.candidates_error?`<p class="node-note">已有容器列表暂不可用：${esc(n.candidates_error)}</p>`:''}
-          ${own.length?`<ul class="container-list">${own.map(c=>`<li><code>${esc(c.name||c.id)}</code><small>${esc(c.state||'已登记 · 运行状态待采集')}</small></li>`).join('')}</ul>`:''}
-          ${n.port?`<p class="node-note">SSH · root @ ${esc(n.internal_ip)} · 端口 ${esc(n.port)}</p>`:''}
-          ${!hasContainer&&!n.online?'<p class="node-note">节点恢复在线后可申请。</p>':''}
-          ${['pending','running'].includes(n.state)?'<p class="node-note">申请处理中，状态会自动更新。</p>':''}
-          ${n.error?`<p class="error">${esc(n.error)}</p>`:''}
-          ${canApply?`<button class="apply" data-apply="${esc(n.node_id)}" data-available="${n.online}" aria-label="${esc((n.state==='failed'?'重试':'申请')+' '+n.node_name+' 的容器')}" ${state.busy||!n.online?'disabled':''}>${applying?'正在分配…':!n.online?'节点离线':n.state==='failed'?'重试分配':'申请容器'}<span aria-hidden="true">${applying?'…':'→'}</span></button>`:''}
-        </div></article>`;
+        ${allocationPanel(n)}</article>`;
     }).join('')||'<p class="empty">暂时没有节点，管理员添加后会在这里显示。</p>';
     for(const el of document.querySelectorAll('[data-choice]'))el.checked=el.value===choices.get(el.dataset.choice)&&el.dataset.unavailable!=='true';
     controls();
@@ -238,7 +246,7 @@
     fetch(endpoint+'/logout',{method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+token}}).catch(()=>{});
   });
   $('statusNodes').addEventListener('click',event=>{const button=event.target.closest('[data-apply]');if(button&&!button.disabled)apply(button.dataset.apply);});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.close();}else{refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.open();}});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.pause();}else{refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.resume();}});
   window.addEventListener('pagehide',()=>{state.epoch++;clearTimeout(state.timer);gpuUI.close();diskUI.close();state.request?.abort();});
   window.addEventListener('pageshow',event=>{if(event.persisted){state.busy=false;state.applying=null;refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.open();}});
   $('memberIdentity').textContent='使用者 · '+username;

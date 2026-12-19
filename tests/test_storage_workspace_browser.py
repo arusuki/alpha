@@ -48,27 +48,30 @@ def check():
         cli.write_text(f"""#!/usr/bin/python3
 import os,sys
 cmd = {shutil.which('docker')!r}
-args = sys.argv[1:]
+args = [{root.name!r}+'-ops' if a=='project-alpha-ops' else a for a in sys.argv[1:]]
 if 'ps' in args:
     args.extend(['--filter', 'label='+{label!r}])
 os.execv(cmd, [cmd]+args)
 """)
         cli.chmod(0o700)
         control, _ = start(stack, binary, root, 'control')
-        worker, token = start(stack, binary, root, 'worker')
 
         def workload(name):
             data = root / name
             (data / 'models').mkdir(parents=True)
             (data / 'models' / ('weights-'+name)).write_bytes(b'a' * 32768)
+            deep = data / 'models' / 'archive'
+            deep.mkdir()
+            (deep / 'hidden.bin').write_bytes(b'z'*1048576)
             (data / (name+'.txt')).write_text('test')
             cid = docker('run', '--rm', '--detach', '--pull', 'never', '--network', 'none',
                          '--name', root.name+'-'+name, '--label', label, '--mount',
-                         f'type=bind,src={data},dst=/workspace', 'alpine:latest', 'sleep', '200')
+                         f'type=bind,src={data},dst=/workspace', 'alpine:latest', 'sleep', '660')
             stack.callback(docker, 'rm', '-f', cid)
             return cid
 
         target, other = workload('alpha'), workload('beta')
+        worker, token = start(stack, binary, root, 'worker')
         with sqlite3.connect(root / 'worker' / 'platform.sqlite3') as db:
             owner = db.execute("SELECT instance_id FROM service_identity WHERE id=1").fetchone()[0]
 
@@ -80,6 +83,21 @@ os.execv(cmd, [cmd]+args)
                 docker('rm', '-f', session)
 
         stack.callback(cleanup_workspace)
+        for _ in range(80):
+            if sessions():
+                break
+            time.sleep(.1)
+        initial, = sessions()
+        def listener(session):
+            procs = docker('top', session, '-eo', 'pid,args').splitlines()[1:]
+            assert len(procs)==1 and 'workspace-helper index' in procs[0], procs
+            return procs[0].split()[0]
+        pid = listener(initial)
+        def watches(session):
+            result = docker('exec',session,'sh','-c',
+                'for f in /proc/1/fd/*; do if [ "$(readlink "$f")" = anon_inode:inotify ]; then grep -c "^inotify" /proc/1/fdinfo/"${f##*/}" || :; fi; done')
+            return sum(map(int, result.split()))
+        assert watches(initial)==0
         p = stack.enter_context(sync_playwright())
         browser = p.chromium.launch(**launch_options())
         stack.callback(browser.close)
@@ -96,65 +114,167 @@ os.execv(cmd, [cmd]+args)
         actions = []
         page.on('request', lambda r: actions.append(r.post_data_json)
                 if r.url.endswith('/storage/workspace') and r.method == 'POST' else None)
+        page.goto(control+'/#members')
+        page.locator('#memberCreateInvitation').click()
+        expect(page.locator('#memberInvitationDialog')).to_be_visible()
+        registered = context.request.post(control+'/api/members/register',data=dict(
+            username='alice',password='Member-password-123',schema_revision=1,profile={},
+            invitation_code=page.locator('#memberInvitationCode').input_value(),
+            containers=[dict(node_id=node,mode='skip')],
+            ssh_public_key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f'))
+        assert registered.ok,registered.text()
+        with sqlite3.connect(root/'worker'/'platform.sqlite3') as db:
+            db.execute("INSERT INTO owners VALUES(?, 'alice')",(target,))
         page.goto(control+'/nodes/'+node+'/#overview')
-        page.locator('#openLiveStorage').click()
-        expect(page.locator('#livePlan')).to_contain_text('2 个可挂载')
-        page.locator('#liveStart').click()
-        expect(page.locator('#liveFiles')).to_contain_text('models/', timeout=12000)
-        expect(page.locator('#liveAlias')).to_contain_text('/'+root.name+'-alpha/workspace')
+        files = page.locator('.live-list')
+        picker = page.locator('[data-slot=target]')
+        expect(page.locator('[data-slot=heading]')).to_contain_text('按归属')
+        expect(page.locator('[data-slot=overview]')).to_contain_text('Host')
+        expect(picker).not_to_contain_text(root.name)
+        expect(page.locator('[data-slot=overview]')).to_contain_text('alice')
+        cold = time.monotonic()
+        page.locator('.usage-key').filter(has_text='alice').click()
+        page.locator('button.usage-key').filter(has_text='/workspace').click()
+        expect(files).to_contain_text('models/', timeout=12000)
         live, = sessions()
-        assert set(docker('exec', live, 'ls', '/mnt').split()) == {root.name+'-alpha', root.name+'-beta'}
-        try:
-            expect(page.locator('#liveMap')).to_contain_text('models/', timeout=12000)
-        except AssertionError:
-            print(page.locator('#liveNote').inner_text(), page.locator('#liveError').inner_text(), errors)
-            raise
-        assert '%' in page.locator('#liveMap').inner_text()
-        assert sum(bool(a.get('refresh_usage')) for a in actions) == 1
-        assert any(a.get('usage_only') for a in actions) and all(a['action']!='measure' for a in actions)
-        page.locator('#liveAuto').uncheck()
-        page.locator('#liveMap button').filter(has_text='models').click()
-        expect(page.locator('#liveFiles')).to_contain_text('weights')
-        docker('exec', target, 'touch', '/workspace/models/new.ckpt', '/tmp/new.ckpt')
-        page.locator('#liveReload').click()
-        expect(page.locator('#liveFiles')).to_contain_text('new.ckpt')
-        page.locator('#liveMeasure').click()
-        expect(page.locator('#liveMap')).to_contain_text('weights', timeout=10000)
-        assert sum(bool(a.get('refresh_usage')) for a in actions) == 2
-        page.locator('#liveTarget').select_option(other)
-        expect(page.locator('#liveFiles')).to_contain_text('beta.txt')
-        expect(page.locator('#liveAlias')).to_contain_text('/'+root.name+'-beta/workspace')
-        page.locator('#liveFiles button').filter(has_text='models/').click()
-        expect(page.locator('#liveFiles')).to_contain_text('weights-beta')
-        expect(page.locator('#liveFiles')).not_to_contain_text('new.ckpt')
-        expect(page.locator('#liveMap')).not_to_be_visible()
+        assert live == initial
+        assert set(docker('exec', live, 'ls', '/mnt').split()) == {root.name+'-alpha',root.name+'-beta'}
+        expect(page.locator('.usage-keys')).to_contain_text('models',timeout=30000)
+        print('First view ms',round((time.monotonic()-cold)*1000),flush=True)
+        expect(page.locator('[data-slot=chart] .usage-ring')).to_contain_text('MiB',timeout=20000)
+        expect(page.locator('[data-slot=coverage]')).to_be_empty()
+        route = control+'/api/cluster/nodes/'+node+'/api/storage/workspace'
+        def view(path='',session=live):
+            res=context.request.post(route,headers={'X-CSRF-Token':setup.json()['csrf']},
+                data=dict(action='list',session=session,container=target,source=1,path=path))
+            assert res.ok,res.text()
+            return res.json()
+        before=view()
+        assert before['measurement']['pending']==0
+        (root/'alpha'/'models'/'archive'/'before-open.bin').write_bytes(b'x'*2097152)
+        expect(page.locator('[data-slot=chart] .usage-ring')).to_contain_text('3.0',timeout=75000)
+        assert view()['measurement']['allocated']==before['measurement']['allocated']+2097152
+        (root/'alpha'/'models'/'archive'/'before-open.bin').unlink()
+        expect(page.locator('[data-slot=chart] .usage-ring')).to_contain_text('1.0',timeout=75000)
+        after_delete=view()
+        assert after_delete['measurement']['allocated']==before['measurement']['allocated']
+        warm=time.monotonic()
+        models=view('models')
+        print('Cached child ms',round((time.monotonic()-warm)*1000),flush=True)
+        assert models['measurement']['observed_at']<=after_delete['measurement']['observed_at']
+        assert not models['measuring']
+        page.locator('.usage-key[data-dir=models]').click()
+        expect(page.locator('.usage-ring')).to_contain_text('MiB')
+        expect(files).to_contain_text('weights-alpha')
+        assert view()['measurement']['pending']==0
+        personal=browser.new_page()
+        personal.on('pageerror',lambda exc:errors.append(str(exc)))
+        personal.goto(control+'/status/alice')
+        personal.locator('#loginPassword').fill('Member-password-123')
+        personal.locator('#loginSubmit').click()
+        personal.locator('#toggleDisk').click(timeout=12000)
+        personal.locator('[data-slot=target]').select_option(target,timeout=12000)
+        personal.locator('[data-source="1"]').click(timeout=12000)
+        expect(personal.locator('.usage-ring')).to_contain_text('MiB')
+        assert personal.locator('[data-slot=target] option').count()==2
+        personal.locator('.usage-key[data-dir=models]').click()
+        expect(personal.locator('.live-list')).to_contain_text('weights-alpha')
+        started=time.monotonic()
+        docker('exec',target,'sh','-c','dd if=/dev/zero of=/workspace/models/new.ckpt bs=4096 count=512 2>/dev/null; touch /tmp/new.ckpt')
+        expect(files).to_contain_text('new.ckpt',timeout=75000)
+        expect(personal.locator('.live-list')).to_contain_text('new.ckpt')
+        expect(personal.locator('.usage-keys')).to_contain_text('2 MiB')
+        print('Write to both UIs ms',round((time.monotonic()-started)*1000),flush=True)
+        assert any(a.get('after') for a in actions)
+        docker('exec',target,'mv','/workspace/models/archive','/workspace/models/renamed')
+        expect(files).to_contain_text('renamed/',timeout=75000)
+        expect(page.locator('.usage-keys')).to_contain_text('1 MiB')
+        page.locator('.live-list [data-dir=renamed]').click()
+        expect(files).to_contain_text('hidden.bin')
+        docker('exec',target,'touch','/workspace/models/renamed/event-after-rename')
+        expect(files).to_contain_text('event-after-rename',timeout=75000)
+        assert view()['measurement']['pending']==0
+        picker.select_option(other)
+        page.locator('[data-source="1"]').click()
+        expect(files).to_contain_text('beta.txt')
+        expect(files).not_to_contain_text('new.ckpt')
         assert sessions() == [live]
-        page.locator('#liveTarget').select_option(target)
-        expect(page.locator('#liveFiles')).to_contain_text('alpha.txt')
-        page.locator('#liveHide').click()
-        page.locator('#openLiveStorage').click()
-        expect(page.locator('#liveFiles')).to_contain_text('models/')
-        assert sum(a['action']=='open' for a in actions) == 1
-        page.locator('#liveSources button').filter(has_text='合并视图').click()
-        page.locator('#liveFiles button').filter(has_text='tmp/').click()
-        expect(page.locator('#liveFiles')).to_contain_text('new.ckpt')
+        picker.select_option(target)
+        page.locator('.live-list [data-dir=tmp]').click()
+        expect(files).to_contain_text('new.ckpt',timeout=75000)
+        assert listener(live)==pid and watches(live)==0
+        page.locator('[data-slot=actions] summary').click()
+        expect(page.locator('[data-slot=actions]')).to_contain_text('15 分钟')
+        assert not page.locator('[data-stop]').count()
+        page.evaluate('AlphaClipboard.writeText=async value=>{window.command=value}')
+        page.locator('[data-copy]').click()
+        assert '/usr/bin/timeout --foreground --signal=KILL 900s /bin/sh' in page.evaluate('window.command')
         third = workload('gamma')
-        page.locator('#liveSync').click()
-        expect(page.locator('#liveChanges')).to_be_visible()
+        page.locator('[data-action=connect]').click()
+        expect(page.locator('.live-info')).to_contain_text('容器已变化')
         assert sessions() == [live]
-        page.once('dialog', lambda d: d.accept())
-        page.locator('#liveSync').click()
-        expect(page.locator('#liveChanges')).not_to_be_visible(timeout=12000)
-        page.locator('#liveTarget').select_option(third)
-        expect(page.locator('#liveFiles')).to_contain_text('gamma.txt')
+        page.locator('[data-slot=actions] summary').click()
+        page.once('dialog',lambda d:d.accept())
+        page.locator('[data-sync]').click()
+        picker.select_option(third,timeout=12000)
+        page.locator('[data-source="1"]').click()
+        expect(files).to_contain_text('gamma.txt')
         rebuilt, = sessions()
+        for _ in range(60):
+            restored=view(session=rebuilt)
+            if restored.get('measurement'):
+                break
+            time.sleep(.1)
+        assert restored['measurement']['pending']==0
+        docker('exec',target,'touch','/workspace/models/after-sync')
+        expect(personal.locator('.live-list')).to_contain_text('after-sync',timeout=75000)
+        personal.close()
+        stable=restored['revision']
+        pid=listener(rebuilt)
         assert rebuilt != live and sum(a['action']=='sync' for a in actions) == 1
         page.set_viewport_size(dict(width=390, height=844))
-        assert page.locator('#liveStorage').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
-        page.once('dialog', lambda d: d.accept())
-        page.locator('#liveStop').click()
-        expect(page.locator('#liveChoose')).to_be_visible()
-        assert not sessions()
+        assert page.locator('#onlineStorage').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
+        page.goto('about:blank')
+        assert sessions()==[rebuilt]
+        docker('exec',target,'touch','/workspace/models/renamed/while-closed')
+        time.sleep(35)
+        assert listener(rebuilt)==pid and watches(rebuilt)==0
+        page.goto(control+'/nodes/'+node+'/#overview')
+        expect(page.locator('[data-slot=target] option')).to_have_count(4)
+        reopened,=sessions()
+        cached = view('models/renamed',reopened)
+        assert any(row['name']=='while-closed' for row in cached['entries'])
+        assert cached['revision'].split('/')[0]==stable.split('/')[0]
+        assert reopened==rebuilt
+        picker.select_option(target)
+        page.locator('[data-source="1"]').click()
+        expect(files).to_contain_text('alpha.txt')
+        expect(page.locator('.usage-keys')).to_contain_text('models')
+        docker('kill',rebuilt)
+        for _ in range(100):
+            if sessions() and sessions()!=[rebuilt]:
+                break
+            time.sleep(.1)
+        recovered,=sessions()
+        assert recovered!=rebuilt and listener(recovered)!=pid and watches(recovered)==0
+        docker('exec',target,'touch','/workspace/after-recovery')
+        expect(files).to_contain_text('after-recovery',timeout=75000)
+        untouched=view('models/renamed',recovered)
+        assert untouched.get('measurement')
+        def listener_cpu():
+            stats=docker('exec',recovered,'sh','-c','cat /proc/1/task/*/schedstat')
+            return sum(int(line.split()[0]) for line in stats.splitlines())/1e6
+        cpu=listener_cpu()
+        started=time.monotonic()
+        for n in range(64):
+            (root/'alpha'/f'burst-{n:02d}').write_bytes(b'x'*4096)
+        expect(files).to_contain_text('burst-63',timeout=75000)
+        elapsed=time.monotonic()-started
+        print('64 writes to browser ms',round(elapsed*1000),
+              'listener CPU ms',round(listener_cpu()-cpu,2),flush=True)
+        entries=view(session=recovered)['entries']
+        assert sum(row['name'].startswith('burst-') for row in entries)==64
+        assert view('models/renamed',recovered)['revision']==untouched['revision']
         assert not errors, errors
         print('Node workspace passed: one instance, three workload aliases, merged root, bind, reuse and explicit sync.')
 

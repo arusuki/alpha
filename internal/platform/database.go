@@ -18,7 +18,7 @@ import (
 )
 
 // DatabaseVersion identifies the combined schema and persisted event formats.
-const DatabaseVersion = 52
+const DatabaseVersion = 53
 
 //go:embed schema.sql
 var schema string

@@ -73,7 +73,7 @@ func (h *Handler) checkAttempts(r *http.Request) error {
 // DispatchPublic exposes only the schema and invitation-backed registration.
 // It runs after the platform Host/Origin guards, without creating a session.
 func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if r.Method == "GET" && r.URL.Path == "/api/members/registration-schema" {
+	if r.Method == "GET" && r.URL.Path == httpapi.RegistrationSchemaPath {
 		v, err := h.store.Schema()
 		return 200, v, err
 	}
@@ -112,7 +112,7 @@ func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, a
 		}
 		return 201, map[string]any{"resource_token": v.ResourceToken, "resource_status": "pending", "id": v.ID, "username": v.Username, "profile": v.Profile, "schema_revision": v.Schema.Revision, "created_at": v.CreatedAt}, nil
 	}
-	return 0, nil, nil
+	return 0, nil, platform.ErrSessionRequired
 }
 
 func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -123,7 +123,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if path == invitationPage || strings.HasPrefix(path, invitationPage+"/") {
 		return h.invitationView(w, r, user.Username)
 	}
-	if path == "/api/members/registration-schema" && r.Method == "PUT" {
+	if path == httpapi.RegistrationSchemaPath && r.Method == "PUT" {
 		var req Schema
 		if err := httpapi.DecodeBody(w, r, &req); err != nil {
 			return 0, nil, err

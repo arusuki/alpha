@@ -180,7 +180,7 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	})
 	node, s := worker(t, strings.Repeat("c", 32), Inventory{Containers: []Container{}}, mod)
 	add(t, f, node, s, "worker")
-	path := "/api/cluster/nodes/" + node.ID + "/api/jobs/" + strings.Repeat("d", 32) + "/view?path=%2Fdata"
+	path := "/api/cluster/nodes/" + node.ID + "/api/storage/workspace?path=%2Fdata"
 	r := httptest.NewRequest("GET", "http://127.0.0.1"+path, nil)
 	r.AddCookie(&http.Cookie{Name: "project_alpha_session", Value: f.token})
 	r.Header.Set("Authorization", "Bearer attacker")
@@ -193,7 +193,7 @@ func TestProxyIdentityPermissionsAndSecrets(t *testing.T) {
 	if called != 1 {
 		t.Fatal("request was not proxied")
 	}
-	for _, path := range []string{"/api/setup", "/api/login", "/api/users", "/api/members", "/api/worker/authorization", "/api/member-disk", "/api/snapshot", "/api/jobs/workspace", "/api/jobs/" + strings.Repeat("d", 32) + "/events"} {
+	for _, path := range []string{"/api/setup", "/api/login", "/api/users", "/api/members", "/api/worker/authorization", "/api/member-disk", "/api/snapshot", "/api/jobs", "/api/settings", "/api/jobs/workspace", "/api/jobs/" + strings.Repeat("d", 32) + "/events"} {
 		requireStatus(t, f.request(t, "GET", "/api/cluster/nodes/"+node.ID+path, nil), 404)
 	}
 	for _, path := range []string{"/", "/index.html", "/api/setup", "/api/users", "/api/members/register"} {
@@ -316,19 +316,4 @@ func TestWorkerUnauthorizedDoesNotInvalidateControlSession(t *testing.T) {
 	if session, err := f.db.Session(f.token); err != nil || session.User.ID != f.user.ID {
 		t.Fatalf("session lost: %v", err)
 	}
-}
-
-func TestProxyRecordDeletion(t *testing.T) {
-	f := setup(t)
-	record := strings.Repeat("c", 32)
-	node, server := worker(t, strings.Repeat("a", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
-		if r.Method != "DELETE" || r.URL.Path != "/api/jobs/"+record {
-			t.Errorf("unexpected worker request: %s %s", r.Method, r.URL.Path)
-		}
-		return 200, map[string]any{"deleted_ids": []string{record}, "cleanup_pending": false}, nil
-	}))
-	add(t, f, node, server, "worker")
-
-	path := "/api/cluster/nodes/" + node.ID + "/api/jobs/" + record
-	requireStatus(t, f.request(t, "DELETE", path, nil), 200)
 }

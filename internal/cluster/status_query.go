@@ -34,7 +34,11 @@ func (h *Control) memberQuery(r *http.Request, user platform.User, endpoint, res
 	if node.Kind != "worker" {
 		return 0, nil, httpapi.NewError(400, resource+"查询仅支持计算节点")
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	timeout := 8 * time.Second
+	if endpoint == httpapi.MemberDiskPath && query.Has("after") {
+		timeout = 28 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	info, err := h.probe(ctx, node)
 	if err != nil {

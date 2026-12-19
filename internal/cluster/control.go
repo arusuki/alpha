@@ -182,11 +182,11 @@ func (h *Control) nodeInfo(ctx context.Context, n Node) (Info, error) {
 }
 
 func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
-	if status, v, e := h.statusPublic(w, r); status != 0 || e != nil {
-		return status, v, e
+	if strings.HasPrefix(r.URL.Path, "/api/status/") {
+		return h.statusPublic(w, r)
 	}
-	if status, v, e := h.memberPublic(w, r); status != 0 || e != nil {
-		return status, v, e
+	if strings.HasPrefix(r.URL.Path, "/api/members/me/") {
+		return h.memberPublic(w, r)
 	}
 	return h.Members.DispatchPublic(w, r)
 }
@@ -227,9 +227,6 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	}
 	if r.URL.Path == "/api/cluster/overview" && r.Method == "GET" {
 		return h.overview(r, user)
-	}
-	if r.URL.Path == "/api/cluster/scan-schedule" && r.Method == "POST" {
-		return h.distributeScanSchedule(w, r, user)
 	}
 	return dispatchNodes(h, w, r, user)
 }
