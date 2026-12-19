@@ -117,6 +117,17 @@ func (h *Handler) config() (Config, error) {
 	return c, c.validate()
 }
 
+type LinkIdentity struct {
+	Owner, Endpoint, Daemon, Network, Fingerprint string
+}
+
+func ReadLinkIdentity(db *sql.DB, id string) (LinkIdentity, error) {
+	var identity LinkIdentity
+	err := db.QueryRow("SELECT owner,endpoint,daemon,json_extract(spec,'$.network'),fingerprint FROM managed_containers WHERE id=?", id).
+		Scan(&identity.Owner, &identity.Endpoint, &identity.Daemon, &identity.Network, &identity.Fingerprint)
+	return identity, err
+}
+
 func (h *Handler) records() ([]Record, error) {
 	rows, err := h.db.SQL.Query("SELECT id,endpoint,daemon,name,owner,spec,fingerprint,origin,gate,initialized,created_at FROM managed_containers ORDER BY name")
 	if err != nil {

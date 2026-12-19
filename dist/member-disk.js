@@ -3,9 +3,11 @@
 // The member transport only returns the caller's authorized mount list.
 const OnlineDisk = (() => {
   const {esc}=DiskCapacity;
-  const markup=`<div class="online-disks" data-slot="volumes"></div>
+  const markup=admin=>`<div class="online-disks" data-slot="volumes"></div>
     <section class="live-panel">
-      <div class="live-top"><button data-action="home" hidden>← 整盘</button><label>按归属进入<select aria-label="按归属进入" data-slot="target"></select></label>
+      <div class="live-top"><button data-action="home" hidden>← 整盘</button>
+        ${admin?'<label>按归属进入<select aria-label="按归属进入" data-slot="target"></select></label>':
+          '<strong data-slot="diskTitle">分区概览</strong><button data-action="mine" disabled>我的目录 →</button>'}
         <div data-slot="actions"></div>
         <button data-action="connect">重新连接</button></div>
       <div class="live-target-name" data-slot="fullName"></div>
@@ -37,18 +39,19 @@ const OnlineDisk = (() => {
     if(!t.owner)return '未归属 · '+short(t.id);
     return t.owner+(targets.filter(row=>row.owner===t.owner).length>1?' · '+short(t.id):'');
   }
-  function overview(root,showSource){
+  function overview(root,admin,targets,showSource){
     const chart=root.querySelector('[data-slot=distribution]'),list=root.querySelector('[data-slot=breakdown]');
     const heading=root.querySelector('[data-slot=heading]'),note=root.querySelector('[data-slot=limits]');
     const nav=root.querySelector('[data-slot=partitions]'),back=root.querySelector('[data-action=all]');
     const {fmt,percentLabel}=DiskCapacity;
     let data,part,selected,picks=[];
-    function update(newData,passive=false){
+    const canOpen=g=>admin||g.kind==='owner'&&g.lines.some(line=>targets().some(t=>t.id===line.container));
+    function update(newData){
       data=newData;
       const disk=data.disks.find(d=>d.mount===part)||data.disks[0];
       if(!disk){
         for(const el of [chart,list,nav,note])el.replaceChildren();
-        chart.rendered=list.rendered=null;
+        list.rendered=null;
         picks=[];selected=part=null;back.hidden=true;
         heading.textContent='没有可用分区';
         return;
@@ -64,26 +67,26 @@ const OnlineDisk = (() => {
         name:'待归属与系统开销',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
       });
       groups.sort((a,b)=>b.allocated-a.allocated);
-      const host=groups.findIndex(g=>g.kind==='host');
-      if(host>6)groups.splice(6,0,...groups.splice(host,1));
-      const group=groups.find(g=>selected===g.kind+'/'+g.name);
+      const pinned=groups.findIndex(admin?g=>g.kind==='host':canOpen);
+      if(pinned>6)groups.splice(6,0,...groups.splice(pinned,1));
+      const group=groups.find(g=>canOpen(g)&&selected===g.kind+'/'+g.name);
       const pending=disk.pending?`还有 ${disk.pending.toLocaleString()} 个目录待统计`:'';
       const gaps=disk.gaps?`${disk.gaps.toLocaleString()} 处未完整覆盖，数值可能滞后`:'';
       const excess=disk.difference<0?'已归属超出当前已用 '+fmt(-disk.difference):'';
       note.textContent=[pending,gaps,excess,'按实际分配块去重',Usage.time(data.updated)].filter(Boolean).join(' · ');
-      if(passive&&chart.querySelector('.linked'))return;
-      chart.parentElement.classList.toggle("updating",passive);
       back.hidden=!group;
       heading.textContent=group?group.name+' · 用量明细':'按归属查看';
       if(group)detail(group);
       else summary(groups,disk);
     }
     function render(title,total,rows,description){
-      const top=rows.slice(0,7);
-      const rest=rows.slice(7);
-      if(rest.length)top.push({name:'其他 '+rest.length+' 项',allocated:rest.reduce((s,r)=>s+r.allocated,0),color:'#a7b0ab',pick:'more'});
-      const html=Usage.chart({items:top,allocated:total,caption:title});
-      if(chart.rendered!==html){chart.innerHTML=html;chart.rendered=html;}
+      const top=rows.length>8?rows.slice(0,7):rows;
+      const rest=rows.slice(top.length);
+      if(rest.length)top.push({
+        name:'其余 '+rest.length+' 项合计',allocated:rest.reduce((s,r)=>s+r.allocated,0),
+        pending:rest.some(r=>r.pending),gaps:rest.some(r=>r.gaps),color:'#8c98a2',pick:'more'
+      });
+      Usage.drawChart(chart,{items:top,allocated:total,caption:title});
       const extra=rest.map(row=>{
         const tag=row.pick==null?'div':'button';
         return `<${tag} class="usage-more" ${row.pick!=null?'data-pick="'+row.pick+'"':''}>
@@ -93,12 +96,16 @@ const OnlineDisk = (() => {
       if(list.rendered!==body){list.innerHTML=body;list.rendered=body;}
     }
     function summary(groups,disk){
-      picks=groups.map(g=>()=>{selected=g.kind+'/'+g.name;update(data);});
+      picks=[];
       const colors=['#b94f2e','#768857','#476a70','#9a644d','#97965c','#665d6e','#c08b54'];
       let index=0;
-      const rows=groups.map((g,i)=>({...g,pick:i,color:g.color||colors[index++%colors.length]}));
+      const rows=groups.map(g=>{
+        const pick=canOpen(g)?picks.push(()=>{selected=g.kind+'/'+g.name;update(data);})-1:null;
+        return {...g,pick,color:g.color||colors[index++%colors.length]};
+      });
       const total=Math.max(disk.used,disk.used-disk.difference);
-      render(disk.difference<0?'已归属合计':'分区已用',total,rows,'点击扇区或名称查看明细。同一用户的共享挂载只计算一次。');
+      const tip=admin?'点击扇区或名称查看明细。':'点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
+      render(disk.difference<0?'已归属合计':'分区已用',total,rows,tip+'同一用户的共享挂载只计算一次。');
     }
     function detail(group){
       picks=[];
@@ -110,7 +117,6 @@ const OnlineDisk = (() => {
       });
       const tips={
         host:'Host 已识别部分仅含镜像与基础层。分区中尚未归属的文件和系统开销另列。',
-        others:'其他用户的文件与挂载明细仅管理员可见。',
         shared:'多个用户共同引用，整盘只计算一次。',
         unknown:'分区已用减去已识别的占用。包括尚未统计的文件、其他宿主机文件、元数据和已删除但仍打开的文件。'
       };
@@ -127,14 +133,14 @@ const OnlineDisk = (() => {
   }
 
   function create(root,{active,request,admin}){
-    let figureHTML,task,timer,session,target,source=0,path=[],offset=0,rows=[],usage,revision;
+    let task,timer,session,target,source=0,path=[],offset=0,rows=[],usage,revision;
     root.classList.add('online-browser');
-    root.innerHTML=markup;
+    root.innerHTML=markup(admin);
     const view=Object.fromEntries([...root.querySelectorAll('[data-slot]')].map(el=>[el.dataset.slot,el]));
     const action=name=>root.querySelector('[data-action="'+name+'"]');
     const current=()=>target.sources[source];
     Usage.interactions(root);
-    const summary=overview(root,(id,index)=>{
+    const summary=overview(root,admin,()=>session.targets,(id,index)=>{
       const choice=session.targets.find(t=>t.id===id);
       if(choice?.sources[index])select(choice,choice.sources[index].destination);
     });
@@ -148,14 +154,18 @@ const OnlineDisk = (() => {
       if(!keepSelection)summary.reset();
       session=target=usage=null;
       rows=[];path=[];
-      figureHTML=null;
       view.browser.hidden=view.overview.hidden=action('home').hidden=true;
-      if(admin)document.getElementById('nodeDisks').hidden=false;
-      view.target.replaceChildren();
-      view.target.disabled=true;
-      view.distribution.rendered=view.breakdown.rendered=null;
+      if(admin){
+        document.getElementById('nodeDisks').hidden=false;
+        view.target.replaceChildren();
+        view.target.disabled=true;
+        view.target.removeAttribute('title');
+      }else{
+        view.diskTitle.hidden=action('mine').hidden=false;
+        action('mine').disabled=true;
+      }
+      view.breakdown.rendered=null;
       for(const key of ['distribution','breakdown','heading','limits','partitions'])view[key].replaceChildren();
-      view.target.removeAttribute("title");
       for(const key of ['volumes','fullName','chart','files','actions','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
     }
     function fail(error){
@@ -182,8 +192,10 @@ const OnlineDisk = (() => {
         if(admin)document.getElementById('nodeDisks').hidden=true;
         session=data;
         const choices=data.targets.filter(t=>t.sources.length);
-        view.target.replaceChildren(new Option('选择用户或实例…',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
-        view.target.disabled=!choices.length;
+        if(admin){
+          view.target.replaceChildren(new Option('选择用户或实例…',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
+          view.target.disabled=!choices.length;
+        }else action('mine').disabled=!choices.length;
         const keep=choices.find(t=>t.id===previous);
         if(keep)select(keep,previousSource,previousPath);
         else home();
@@ -195,8 +207,10 @@ const OnlineDisk = (() => {
       view.browser.hidden=action('home').hidden=true;
       view.chart.replaceChildren();
       view.overview.hidden=false;
-      view.target.value='';
-      view.target.removeAttribute('title');
+      if(admin){
+        view.target.value='';
+        view.target.removeAttribute('title');
+      }else view.diskTitle.hidden=action('mine').hidden=false;
       view.fullName.textContent='';
       view.notice.textContent=session.changed?'容器已变化，请更新节点挂载。':'';
       admin?.render(view.actions,session,null);
@@ -210,7 +224,7 @@ const OnlineDisk = (() => {
         const data=await request({action:'usage',session:session.session,after:session.usage.revision},controller.signal);
         if(controller.signal.aborted||!active())return;
         session.usage=data;
-        summary.update(data,true);
+        summary.update(data);
         timer=setTimeout(watchDisk,1100);
       }catch(error){
         if(controller.signal.aborted)return;
@@ -225,13 +239,12 @@ const OnlineDisk = (() => {
       view.distribution.replaceChildren();
       view.breakdown.replaceChildren();
       view.breakdown.rendered=null;
-      view.distribution.rendered=null;
       action('home').hidden=false;
       target=t;
-      view.target.value=t.id;
-      const label=view.target.selectedOptions[0].text;
-      view.target.title=label;
-      view.fullName.textContent=label;
+      if(admin){
+        view.target.value=t.id;
+        view.target.title=view.fullName.textContent=view.target.selectedOptions[0].text;
+      }else view.diskTitle.hidden=action('mine').hidden=true;
       view.browser.hidden=false;
       const found=t.sources.findIndex(s=>s.destination===destination);
       navigate(found<0?0:found,found<0?[]:parts);
@@ -240,7 +253,6 @@ const OnlineDisk = (() => {
       stop();
       source=index;path=parts;offset=0;revision=null;
       rows=[];usage=null;
-      figureHTML=null;
       view.files.classList.remove('entering');
       view.files.replaceChildren();
       view.page.textContent='';
@@ -267,13 +279,9 @@ const OnlineDisk = (() => {
     function draw(data){
       if(data.measurement){
         usage=data.measurement;
-        const figure=Usage.chart(usage);
-        if(figureHTML!==figure){
-          view.chart.innerHTML=figure;
-          figureHTML=figure;
-        }
+        Usage.drawChart(view.chart,usage);
       }else{
-        usage=null;figureHTML=null;
+        usage=null;
         view.chart.innerHTML=`<div class="usage-wait">${data.measurement_error?'统计未完成':'正在建立目录索引，可先浏览下方文件'}</div>`;
       }
       const html=Usage.files(rows,usage);
@@ -317,7 +325,8 @@ const OnlineDisk = (() => {
       }
     }
     const actions={home,connect:()=>open(),reload:()=>read(),expand:()=>read(true),prev:()=>read(false,offset-100),next:()=>read(false,offset+100)};
-    view.target.onchange=()=>select(session.targets.find(t=>t.id===view.target.value));
+    if(admin)view.target.onchange=()=>select(session.targets.find(t=>t.id===view.target.value));
+    else action('mine').onclick=()=>select(session.targets[0],'/workspace');
     root.addEventListener('click',e=>{
       const key=e.target.closest('button,[data-dir],[data-pick]')?.dataset;
       if(!key)return;

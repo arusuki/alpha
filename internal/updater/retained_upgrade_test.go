@@ -17,7 +17,7 @@ func TestRetainedDatabaseUpgrades(t *testing.T) {
 	writeFile(t, binary, buildTarget(t))
 	for _, entry := range []string{"--database-only", "_migrate"} {
 		for _, role := range []string{"control", "worker", "registry"} {
-			for _, version := range []int{47, 48, 49, 50} {
+			for _, version := range []int{49, 50} {
 				for _, rollback := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/%s/%d/rollback=%v", entry, role, version, rollback), func(t *testing.T) {
 						db := databaseAtVersion(t, role, version)
@@ -25,12 +25,8 @@ func TestRetainedDatabaseUpgrades(t *testing.T) {
 							if _, err := db.SQL.Exec(`INSERT INTO member_invitations VALUES('kept-invite','code-hash','cipher','cohort',10,1,0,'admin',123);
 INSERT INTO cluster_nodes VALUES('worker','kept-worker','http://worker','token',1,'worker','10.0.0.1');
 INSERT INTO member_node_resources VALUES('kept-member','worker','ready','kept-container','workspace',2222,'',123,'create','');
-INSERT INTO member_cli_sync VALUES('kept-member','worker','pending','',1,2);`); err != nil {
-								t.Fatal(err)
-							}
-						}
-						if role == "control" && version >= 49 {
-							if _, err := db.SQL.Exec(`INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"node_ids":[]}');INSERT INTO invitation_node_permissions VALUES('kept-invite','{"all_nodes":true,"node_ids":[]}');`); err != nil {
+INSERT INTO member_cli_sync VALUES('kept-member','worker','pending','',1,2);
+INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"node_ids":[]}');INSERT INTO invitation_node_permissions VALUES('kept-invite','{"all_nodes":true,"node_ids":[]}');`); err != nil {
 								t.Fatal(err)
 							}
 						}
@@ -124,19 +120,11 @@ func databaseAtVersion(t *testing.T, role string, version int) *platform.Databas
  INSERT INTO member_sessions VALUES('session-hash','kept-member',9999999999);
  INSERT INTO assistant_sessions VALUES('chat','user','title','{}','[]',1,2);
  INSERT INTO assistant_memories VALUES('user','[{"memory":"kept"}]',1);
- INSERT INTO agent_settings VALUES(1,'{"model":"kept"}','cipher',13);
+ INSERT INTO agent_settings VALUES(1,'{"model":"kept","provider":"openai"}','cipher',13);
  INSERT INTO agent_cleanups VALUES('cleanup',1,'ready','',1790101330.011263,1790109143.6007156);
  INSERT INTO agent_cleanup_entries VALUES('entry','cleanup','/home/test',1,'summary','detail','pending','');
  INSERT INTO member_assistant_sessions VALUES('chat','kept-member','title','{}','[]',1,2);
  INSERT INTO member_assistant_memories VALUES('kept-member','[]',2)`)
-		if version >= 48 {
-			run(`UPDATE agent_settings SET value=json_set(value,'$.provider','openai')`)
-		}
-		if version >= 49 {
-			if err := db.Transaction(platform.InstallMemberNodePermissions); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
 	if role == "worker" {
 		run(`UPDATE settings SET analysis_user_id='owner',value=json_set(value,'$.auto_agent_analyze',json('true'));

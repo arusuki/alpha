@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/storage/schema.sql (schema 47).
+-- Source: v0.8.5 internal/storage/schema.sql (schema 49).
 CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, schedule_last_run REAL NOT NULL DEFAULT 0, analysis_user_id TEXT NOT NULL DEFAULT '');
 CREATE TABLE jobs (
  id TEXT PRIMARY KEY, status TEXT NOT NULL, trigger TEXT NOT NULL, created_by TEXT NOT NULL,

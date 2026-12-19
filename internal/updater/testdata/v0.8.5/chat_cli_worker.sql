@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/chat_cli_worker.sql (schema 47).
+-- Source: v0.8.5 internal/platform/chat_cli_worker.sql (schema 49).
 CREATE TABLE member_cli_configs (
  username TEXT PRIMARY KEY, member_id TEXT NOT NULL UNIQUE,
  server TEXT NOT NULL, command_path TEXT NOT NULL

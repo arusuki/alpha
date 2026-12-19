@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/tailscale/schema.sql (schema 47).
+-- Source: v0.8.5 internal/tailscale/schema.sql (schema 49).
 CREATE TABLE tailscale_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
  tailnet TEXT NOT NULL, token_ciphertext TEXT NOT NULL

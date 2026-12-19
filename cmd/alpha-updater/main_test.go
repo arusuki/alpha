@@ -28,7 +28,7 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 	if err != nil || !strings.Contains(string(help), fmt.Sprintf("目标数据库版本：%d", platform.DatabaseVersion)) {
 		t.Fatalf("help schema: %v\n%s", err, help)
 	}
-	const oldest = 47
+	const oldest = 49
 	cases := []struct {
 		role       string
 		initialize func(*sql.Tx) error
@@ -53,7 +53,7 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 	}
 	// Unsupported versions use ordinary data with a rejected version marker;
 	// no expired schema fixtures or migrations are retained.
-	for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, platform.DatabaseVersion + 1} {
+	for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, platform.DatabaseVersion + 1} {
 		for _, role := range []string{"control", "worker", "registry"} {
 			initialize := map[string]func(*sql.Tx) error{"control": cluster.Initialize, "worker": app.Initialize, "registry": registry.Initialize}[role]
 			cases = append(cases, struct {
@@ -126,11 +126,6 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 						if _, err = db.SQL.Exec(schema); err != nil {
 							t.Fatal(err)
 						}
-					}
-				}
-				if tc.role == "control" && tc.version >= oldest && tc.version < 49 {
-					if _, err = db.SQL.Exec("DROP TABLE member_node_permissions; DROP TABLE invitation_node_permissions"); err != nil {
-						t.Fatal(err)
 					}
 				}
 				if tc.version == oldest {

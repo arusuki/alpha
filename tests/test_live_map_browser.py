@@ -1,6 +1,6 @@
 """Online storage requires no previous record and stays navigable on narrow screens."""
 import json
-from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
+from browser_support import NodeHandler, NODE_PATH, launch_options, start_server, check_guide
 from playwright.sync_api import sync_playwright, expect
 
 calls = []
@@ -48,6 +48,63 @@ class Handler(NodeHandler):
 rows = [dict(name=long_name,kind='directory',allocated=24576),
         dict(name='models',kind='directory', allocated=8192),
         dict(name='weights<n>.bin',kind='file',allocated=4096)]
+
+
+def check_chart_updates(page):
+    frame = page.evaluate("""() => {
+        const figure = document.createElement('div');
+        figure.className = 'usage-figure';
+        document.querySelector('.live-panel').append(figure);
+        const entries=Array.from({length:100},(_,i)=>({name:'dir'+i,kind:'directory',allocated:i+1}));
+        Usage.drawChart(figure,{entries,allocated:6000});
+        const labels=figure.querySelectorAll('.usage-key');
+        const grouped=labels.length===7 && labels[0].dataset.dir==='dir99' && labels[5].dataset.dir==='dir94'
+            && labels[6].textContent.includes('其他及目录自身') && labels[6].textContent.includes('5.29 KiB');
+        figure.replaceChildren();
+        const name = '"><b>&';
+        const draw = size => Usage.drawChart(figure, {allocated:100, entries:[
+            {name, kind:'directory', allocated:size},
+            {name:'fixed', kind:'directory', allocated:10}
+        ]});
+        draw(50);
+        const key = figure.querySelector('.usage-key'), arc = figure.querySelector('[data-arc]');
+        const width = () => parseFloat(getComputedStyle(key,'::after').width);
+        const first = width(), safe = key.dataset.dir===name && !key.querySelector('b') &&
+            key.querySelector('span').textContent===name+' /' && key.textContent.includes('50%');
+        key.focus({preventScroll:true});
+        draw(75);
+        const transition = key.getAnimations({subtree:true}).find(a=>a.transitionProperty==='width');
+        transition.pause();
+        transition.currentTime = transition.effect.getTiming().duration/2;
+        const middle = width();
+        transition.finish();
+        const last = width();
+        draw(75);
+        const stable = !key.getAnimations({subtree:true}).some(a=>a.transitionProperty==='width' && a.playState!=='finished');
+        draw(25);
+        const shrink = key.getAnimations({subtree:true}).find(a=>a.transitionProperty==='width');
+        shrink.pause();
+        shrink.currentTime = shrink.effect.getTiming().duration/2;
+        const shrinking = width();
+        shrink.finish();
+        const smaller = width();
+        draw(5);
+        const second = figure.querySelector('[data-arc="1"]');
+        const same = key===figure.querySelector('[data-item="1"]') && key===document.activeElement &&
+            arc===figure.querySelector('[data-arc="0"]') && arc.dataset.dir==='fixed' &&
+            second.dataset.dir===name && second.classList.contains('linked') && !arc.classList.contains('linked');
+        const focused = figure.querySelector('.usage-focus strong').textContent;
+        Usage.drawChart(figure,{allocated:0,entries:[]});
+        const empty = !figure.querySelector('[data-arc],.usage-key') && !figure.innerHTML.includes('NaN');
+        figure.remove();
+        return {first,middle,last,shrinking,smaller,safe,stable,same,focused,empty,grouped};
+    }""")
+    assert 0 < frame['first'] < frame['middle'] < frame['last'],frame
+    assert 0 < frame['smaller'] < frame['shrinking'] < frame['last'],frame
+    assert frame['safe'] and frame['stable'] and frame['same'] and frame['empty'],frame
+    assert frame['grouped'] and frame['focused']=='5 B',frame
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -73,17 +130,27 @@ try:
                 'els=>els.every(el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)'),width
         expect(page.locator('.live-target-name')).to_have_text(targets[0]['owner'])
         assert page.locator('[data-slot=target]').evaluate('e=>getComputedStyle(e).whiteSpace')=='nowrap'
+        check_chart_updates(page)
         page.emulate_media(reduced_motion='reduce')
         page.set_viewport_size(dict(width=1160,height=820))
         ring=page.locator('.usage-ring').bounding_box()
-        page.mouse.move(ring['x']+ring['width']*.916,ring['y']+ring['height']*.5)
-        expect(page.locator('.usage-lead.active')).to_be_visible()
+        page.mouse.move(ring['x']+ring['width']*.084,ring['y']+ring['height']*.5)
+        center=page.locator('.usage-focus')
+        expect(center).to_have_css('opacity','1')
+        expect(center).to_contain_text('60%')
         expect(page.locator('.usage-key.linked')).to_contain_text(long_name)
-        assert page.locator('.usage-lead.active path').get_attribute('d').startswith('M')
-        page.locator('.usage-key[data-dir=models]').hover()
-        expect(page.locator('[data-arc="1"]')).to_have_class('linked')
+        check_guide(page)
         page.mouse.move(1,1)
-        assert not page.locator('.usage-lead.active').count()
+        expect(page.locator('.usage-guide.active')).to_have_count(0)
+        expect(page.locator('.usage-total')).to_have_css('opacity','1')
+        page.locator('.usage-key[data-dir=models]').focus()
+        expect(page.locator('[data-arc="1"]')).to_have_class('linked')
+        expect(center).to_contain_text('models')
+        expect(center).to_contain_text('8 KiB')
+        check_guide(page)
+        page.locator('.usage-key[data-dir=models]').blur()
+        expect(page.locator('.linked')).to_have_count(0)
+        expect(page.locator('.usage-guide.active')).to_have_count(0)
         assert page.locator('.usage-ring svg').evaluate('el=>getComputedStyle(el).animationName')=='none'
         page.locator('.usage-key[data-dir="'+long_name+'"]').click()
         expect(page.locator('.live-list')).to_contain_text('model.bin')

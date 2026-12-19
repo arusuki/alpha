@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/bastion/schema.sql (schema 47).
+-- Source: v0.8.5 internal/bastion/schema.sql (schema 49).
 CREATE TABLE bastion_ssh_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), identity_file TEXT NOT NULL DEFAULT '',
  revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>0)

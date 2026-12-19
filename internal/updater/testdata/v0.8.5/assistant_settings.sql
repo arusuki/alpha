@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/assistant_settings.sql (schema 47).
+-- Source: v0.8.5 internal/platform/assistant_settings.sql (schema 49).
 CREATE TABLE assistant_settings (
  id INTEGER PRIMARY KEY CHECK(id=1),
  value TEXT NOT NULL CHECK(json_valid(value)),

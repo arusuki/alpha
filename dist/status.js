@@ -5,7 +5,7 @@
   const username=decodeURIComponent(location.pathname.split('/')[2]);
   const endpoint='/api/status/'+encodeURIComponent(username);
   const storageKey='alpha.member-session.'+username;
-  const state={token:'',data:null,busy:false,epoch:0,timer:null,request:null,keysDirty:false,keysSaving:false,gpuOpen:false,gpuNode:null,diskOpen:false,diskNode:null};
+  const state={token:'',data:null,busy:false,epoch:0,timer:null,request:null,keysDirty:false,keysSaving:false,page:'',node:null};
   const labels={unallocated:'尚无容器',pending:'等待分配',running:'正在分配',ready:'已分配容器',failed:'分配失败',deleting:'正在回收',deleted:'尚无容器'};
   function stored(value){try{if(value===undefined)return sessionStorage.getItem(storageKey)||'';if(value)sessionStorage.setItem(storageKey,value);else sessionStorage.removeItem(storageKey);}catch{}return '';}
   function controls(){
@@ -16,10 +16,13 @@
   }
   function clearSession(message=''){
     state.epoch++;state.request?.abort();state.request=null;
-    state.gpuOpen=false;state.gpuNode=null;gpuUI.reset();$('gpuNode').replaceChildren();
-    state.diskOpen=false;state.diskNode=null;diskUI.reset();$('diskNode').replaceChildren();
-    $('diskPanel').hidden=true;$('toggleDisk').setAttribute('aria-expanded','false');$('toggleDisk').innerHTML='查看磁盘空间用量 <span aria-hidden="true">→</span>';
-    $('gpuPanel').hidden=true;$('toggleGPU').setAttribute('aria-expanded','false');$('toggleGPU').innerHTML='查看节点 GPU 使用情况 <span aria-hidden="true">→</span>';
+    gpuUI.reset();diskUI.reset();state.page='';state.node=null;
+    $('nodeOptions').replaceChildren();delete $('nodeOptions').markup;$('nodePicker').hidden=true;
+    for(const view of views)view.hidden=true;
+    for(const id of ['memberName','memberID','profileName','sshAccessState','sshGuideNote','checkedAt'])$(id).textContent='';
+    $('loginPanel').append($('statusError'));
+    for(const link of links)link.hash=link.dataset.page;
+    for(const details of document.querySelectorAll('#statusContent details[open]'))details.open=false;
     clearTimeout(state.timer);state.token='';state.data=null;state.busy=false;state.applying=null;stored('');
     state.keysDirty=false;state.keysSaving=false;$('keysForm').reset();$('keysError').textContent='';$('keysMessage').textContent='';$('keysSyncState').textContent='';
     $('loginPassword').value='';$('passwordForm').reset();$('passwordError').textContent='';$('loginPanel').hidden=false;$('statusContent').hidden=true;
@@ -37,10 +40,10 @@
     }finally{if(state.request===controller)state.request=null;}
   }
   const gpuUI=GPUUI.create($('statusGPUView'),{
-    active:()=>!!state.token&&state.gpuOpen&&!!state.gpuNode&&!document.hidden,
+    active:()=>!!state.token&&state.page==='gpu'&&!!state.node&&!document.hidden,
     request:async(path,options)=>{
       const epoch=state.epoch;
-      const query=new URLSearchParams(path.split('?')[1]);query.set('node_id',state.gpuNode);
+      const query=new URLSearchParams(path.split('?')[1]);query.set('node_id',state.node);
       const response=await fetch(endpoint+'/gpu?'+query,{...options,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
       let data;try{data=await response.json();}catch{throw Error('服务返回的数据无效，请刷新重试');}
       if(!response.ok){if(epoch===state.epoch&&(response.status===401||response.status===403))clearSession(data.error);throw Error(data.error||'GPU 查询失败');}
@@ -48,26 +51,74 @@
     }
   });
   const diskUI=OnlineDisk.create($('statusDiskView'),{
-    active:()=>!!state.token&&state.diskOpen&&!!state.diskNode&&!document.hidden,
+    active:()=>!!state.token&&state.page==='disk'&&!!state.node&&!document.hidden,
     request:async({action,...params},signal)=>{
       const query=new URLSearchParams(params);
       if(action==='usage')query.set('usage','1');
-      const epoch=state.epoch;query.set('node_id',state.diskNode);
+      const epoch=state.epoch;query.set('node_id',state.node);
       const response=await fetch(endpoint+'/disk?'+query,{signal,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
       let data;try{data=await response.json();}catch{throw Error('服务返回的数据无效，请刷新重试');}
       if(!response.ok){if(epoch===state.epoch&&response.status===401)clearSession(data.error);throw Object.assign(Error(data.error||'磁盘查询失败'),{status:response.status});}
       return data;
     }
   });
-  function renderNodeSelector(key,ui,open){
-    const nodes=state.data.nodes,select=$(key),previous=state[key];
-    if(!nodes.some(n=>n.node_id===previous))state[key]=nodes.find(n=>n.online)?.node_id||nodes[0]?.node_id||null;
-    select.replaceChildren(...nodes.map(n=>new Option(n.node_name+(n.online?'':'（离线）'),n.node_id)));
-    if(!nodes.length)select.add(new Option('暂无计算节点',''));
-    select.value=state[key]||'';
-    select.disabled=!nodes.length;
-    if(previous!==state[key]){ui.reset();if(open&&state[key])ui.open();}
+  const links=Array.from($('memberNav').querySelectorAll('[data-page]'));
+  const views=document.querySelectorAll('[data-view]');
+  const monitors={gpu:gpuUI,disk:diskUI};
+  function renderPicker(nodes){
+    $('nodePicker').hidden=!monitors[state.page];
+    if($('nodePicker').hidden)return;
+    $('pickerTitle').textContent=nodes.length>1?'切换计算节点':'计算节点';
+    const options=$('nodeOptions');
+    if(!nodes.length){options.textContent='暂无可用的计算节点';return;}
+    const previous=document.activeElement?.dataset.switchNode;
+    const buttons=nodes.map(n=>{
+      const selected=n.node_id===state.node;
+      return `<button type="button" data-switch-node="${esc(n.node_id)}" aria-pressed="${selected}" ${nodes.length===1?'disabled':''}>
+        <span class="node-label">${esc(n.node_name)}</span>
+        <span class="connection ${n.online?'':'offline'}">${n.online?'在线':'离线'}</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 10 4 4 8-8"/></svg>
+      </button>`;
+    }).join('');
+    if(options.markup===buttons&&options.childElementCount===nodes.length)return;
+    options.markup=buttons;
+    options.innerHTML=buttons;
+    if(previous)Array.from(options.children).find(el=>el.dataset.switchNode===previous)?.focus({preventScroll:true});
   }
+  function navigate(){
+    if(!state.data)return;
+    const [name,id]=location.hash.slice(1).split('/');
+    const link=links.find(el=>el.dataset.page===name)||links[0];
+    const page=link.dataset.page,nodes=state.data.nodes;
+    const preferred=monitors[page]&&id ? id : state.node;
+    const next=nodes.find(n=>n.node_id===preferred)||
+      nodes.find(n=>n.online&&containers(n).length)||nodes.find(n=>n.online)||nodes[0];
+    const node=next?.node_id||null,changed=page!==state.page;
+    if(!changed&&node===state.node){renderPicker(nodes);return;}
+    monitors[state.page]?.reset();
+    state.page=page;state.node=node;
+    for(const el of links){
+      if(monitors[el.dataset.page])el.hash=el.dataset.page+(node?'/'+node:'');
+      if(el===link)el.setAttribute('aria-current','page');
+      else el.removeAttribute('aria-current');
+    }
+    for(const view of views)view.hidden=view.dataset.view!==page||!!monitors[page]&&!node;
+    $('pageTitle').textContent=link.textContent;
+    renderPicker(nodes);
+    if(monitors[page]&&node)monitors[page].open();
+    if(changed){
+      window.scrollTo(0,0);
+      $('pageTitle').focus({preventScroll:true});
+    }
+  }
+  window.addEventListener('hashchange',navigate);
+  $('memberNav').addEventListener('click',event=>{
+    if(event.target.closest('[aria-current=page]'))window.scrollTo(0,0);
+  });
+  $('nodeOptions').addEventListener('click',event=>{
+    const button=event.target.closest('[data-switch-node]');
+    if(button&&button.dataset.switchNode!==state.node)location.hash=state.page+'/'+button.dataset.switchNode;
+  });
   function containers(node){
     const rows=[...node.containers];
     if(node.container_id&&!rows.some(c=>c.id===node.container_id))rows.unshift({id:node.container_id,name:node.name,state:'',managed:true});
@@ -85,9 +136,10 @@
       config.push('','Host '+alias,'  HostName '+node.internal_ip,'  User root','  Port '+node.port,'  # 自定义私钥路径时，取消下面两行注释并修改路径','  # IdentityFile ~/.ssh/id_ed25519','  # IdentitiesOnly yes','  ProxyJump alpha-jump');
       connections.push({node,alias});
     }
-    $('sshConfig').textContent=config.join('\n')+'\n';
+    $('copySSHConfig').disabled=!config.length;
+    $('sshConfig').textContent=config.length?config.join('\n')+'\n':'尚未分配分享节点，请联系管理员。';
     $('sshCommands').innerHTML=connections.map(({node,alias})=>`<p>${esc(node.node_name)} · <code>ssh ${esc(alias)}</code>${node.online?'':' <span class="muted">（节点离线，恢复后连接）</span>'}</p>`).join('');
-    $('sshGuideNote').textContent=connections.length?'配置已填好跳板地址、节点内网 IP 和容器端口。缺少端口时请联系管理员。':'尚无容器时先在上方申请。已分配但缺少端口时请联系管理员。';
+    $('sshGuideNote').textContent=connections.length?'配置已填好跳板地址、节点内网 IP 和容器端口。缺少端口时请联系管理员。':'尚无容器时先在“我的容器”中申请。已分配但缺少端口时请联系管理员。';
   }
   function containerChoices(node){
     const candidates=node.candidates||[];
@@ -102,13 +154,12 @@
   function applyButton(n,applying){
     return `<button class="apply" data-apply="${esc(n.node_id)}" data-available="${n.online}" aria-label="${esc((n.state==='failed'?'重试':'申请')+' '+n.node_name+' 的容器')}" ${state.busy||!n.online?'disabled':''}>${applying?'正在分配…':!n.online?'节点离线':n.state==='failed'?'重试分配':'申请容器'}<span aria-hidden="true">${applying?'…':'→'}</span></button>`;
   }
-  function allocationPanel(n){
+  function allocationPanel(n,expanded){
       const own=containers(n),hasContainer=own.length>0||n.state==='ready';
       const canApply=n.allowed&&n.state!=='ready'&&['unallocated','failed','deleted'].includes(n.state);
       const applying=n.node_id===state.applying;
       const allocation=applying?'正在分配':hasContainer&&!n.mode&&n.state==='unallocated'?'已有容器，待领养':hasContainer?'已分配容器':labels[n.state]||n.state;
-      return `<div class="allocation"><div class="allocation-heading"><strong>${esc(allocation)}</strong></div>
-          ${canApply&&!n.mode?containerChoices(n):''}
+      return `<div class="allocation"><strong>${esc(allocation)}</strong>
           ${canApply&&n.mode?`<p class="node-note">原选择：${n.mode==='adopt'?'领养 · '+esc(n.target_id):'新建一个'}；重试将继续原分配。</p>`:''}
           ${!n.allowed?'<p class="node-note">此节点已撤销容器分配权限，已有容器和数据保留。</p>':''}
           ${n.candidates_error?`<p class="node-note">已有容器列表暂不可用：${esc(n.candidates_error)}</p>`:''}
@@ -117,33 +168,54 @@
           ${!hasContainer&&!n.online?'<p class="node-note">节点恢复在线后可申请。</p>':''}
           ${['pending','running'].includes(n.state)?'<p class="node-note">申请处理中，状态会自动更新。</p>':''}
           ${n.error?`<p class="error">${esc(n.error)}</p>`:''}
-          ${canApply?applyButton(n,applying):''}
+          ${canApply&&!n.mode?`<details class="request-container" ${expanded?'open':''}>
+            <summary>新建或领养容器</summary>${containerChoices(n)}${applyButton(n,applying)}
+          </details>`:canApply?applyButton(n,applying):''}
         </div>`;
   }
   function render(){
     const data=state.data;
-    $('memberIdentity').textContent=data.username+' · '+data.member_id;
+    $('memberName').textContent=$('profileName').textContent=data.username;
+    $('memberID').textContent='成员 ID · '+data.member_id;
+    if($('loginPanel').contains($('statusError')))$('pageHeader').after($('statusError'));
     $('loginPanel').hidden=true;$('statusContent').hidden=false;
     $('totalNodes').textContent=data.nodes.length;
     $('onlineNodes').textContent=data.nodes.filter(n=>n.online).length;
     $('allocatedNodes').textContent=data.nodes.filter(n=>containers(n).length>0||n.state==='ready').length;
-    $('checkedAt').textContent='更新于 '+new Date(data.checked_at*1000).toLocaleTimeString();
+    $('checkedAt').textContent='节点更新于 '+new Date(data.checked_at*1000).toLocaleTimeString('zh-CN',{hour12:false});
     renderGuide(data);
-    renderNodeSelector('gpuNode',gpuUI,state.gpuOpen);
-    renderNodeSelector('diskNode',diskUI,state.diskOpen);
+    navigate();
     if(!state.keysDirty)$('memberKeys').value=data.ssh_public_key;
     const keyLabels={pending:'等待下发',failed:'下发失败',ready:'已同步'};
     $('keysSyncState').textContent=['跳板 · '+(keyLabels[data.access.key_state]||'等待下发')+(data.access.error?' · '+data.access.error:''),...data.nodes.filter(n=>n.key_state).map(n=>n.node_name+' · '+(keyLabels[n.key_state]||n.key_state)+(n.key_error?' · '+n.key_error:''))].join('\n');
+    renderNodes(data.nodes);
+  }
+  function renderNodes(nodes){
+    const expanded=new Set(Array.from($('statusNodes').querySelectorAll('details[open]'),el=>el.closest('[data-node]').dataset.node));
     const active=document.activeElement;
     const focused={apply:active?.dataset?.apply,choice:active?.dataset?.choice,value:active?.value};
     const choices=new Map(Array.from(document.querySelectorAll('[data-choice]:checked')).map(el=>[el.dataset.choice,el.value]));
-    $('statusNodes').innerHTML=data.nodes.map((n,index)=>{
+    $('statusNodes').innerHTML=nodes.map(n=>{
       return `<article class="node" data-node="${esc(n.node_id)}">
-        <div class="node-top"><span class="node-index">NODE / ${String(index+1).padStart(2,'0')}</span><span class="connection ${n.online?'':'offline'}">${n.online?'在线':'离线 / 不可用'}</span></div>
-        <div><h3>${esc(n.node_name)}</h3><p class="address">内网 IP · ${esc(n.internal_ip)}</p></div>
-        <dl class="details"><div><dt>主机</dt><dd>${esc(n.host||'未知')}</dd></div><div><dt>节点容器总数</dt><dd>${n.online&&!n.connection_error?esc(n.container_count):'未知'}</dd></div><div><dt>最近采集</dt><dd>${esc(n.observed_at?new Date(n.observed_at).toLocaleString('zh-CN'):'尚无采集记录')}</dd></div></dl>
+        <header class="node-top">
+          <svg aria-hidden="true"><use href="#server"/></svg><h2>${esc(n.node_name)}</h2>
+          <span class="connection ${n.online?'':'offline'}">${n.online?'在线':'离线'}</span>
+          <div class="node-links">
+            <a href="#gpu/${esc(n.node_id)}"><svg aria-hidden="true"><use href="#chip"/></svg>GPU 用量</a>
+            <a href="#disk/${esc(n.node_id)}"><svg aria-hidden="true"><use href="#drive"/></svg>存储用量</a>
+          </div>
+        </header>
+        <div class="node-body">
+          <dl class="details">
+            <div><dt>内网 IP</dt><dd>${esc(n.internal_ip||'未知')}</dd></div>
+            <div><dt>主机</dt><dd>${esc(n.host||'未知')}</dd></div>
+            <div><dt>节点容器总数</dt><dd>${n.online&&!n.connection_error?esc(n.container_count):'未知'}</dd></div>
+            <div><dt>最近采集</dt><dd>${esc(n.observed_at?new Date(n.observed_at).toLocaleString('zh-CN'):'尚无采集记录')}</dd></div>
+          </dl>
+          ${allocationPanel(n,expanded.has(n.node_id))}
+        </div>
         ${n.connection_error?`<p class="node-note">${esc(n.connection_error)}</p>`:''}
-        ${allocationPanel(n)}</article>`;
+        </article>`;
     }).join('')||'<p class="empty">暂时没有节点，管理员添加后会在这里显示。</p>';
     for(const el of document.querySelectorAll('[data-choice]'))el.checked=el.value===choices.get(el.dataset.choice)&&el.dataset.unavailable!=='true';
     controls();
@@ -221,18 +293,6 @@
     finally{if(epoch===state.epoch){state.busy=false;controls();schedule();}}
   });
   $('refreshStatus').addEventListener('click',()=>refresh());
-  $('toggleGPU').addEventListener('click',()=>{
-    state.gpuOpen=!state.gpuOpen;$('gpuPanel').hidden=!state.gpuOpen;$('toggleGPU').setAttribute('aria-expanded',String(state.gpuOpen));
-    $('toggleGPU').innerHTML=state.gpuOpen?'收起 GPU 使用情况 <span aria-hidden="true">↑</span>':'查看节点 GPU 使用情况 <span aria-hidden="true">→</span>';
-    if(state.gpuOpen){$('gpuTitle').focus({preventScroll:true});gpuUI.open();}else gpuUI.close();
-  });
-  $('gpuNode').addEventListener('change',()=>{state.gpuNode=$('gpuNode').value;gpuUI.reset();gpuUI.open();});
-  $('toggleDisk').addEventListener('click',()=>{
-    state.diskOpen=!state.diskOpen;$('diskPanel').hidden=!state.diskOpen;$('toggleDisk').setAttribute('aria-expanded',String(state.diskOpen));
-    $('toggleDisk').innerHTML=state.diskOpen?'收起磁盘空间用量 <span aria-hidden="true">↑</span>':'查看磁盘空间用量 <span aria-hidden="true">→</span>';
-    if(state.diskOpen){$('diskTitle').focus({preventScroll:true});diskUI.open();}else diskUI.reset();
-  });
-  $('diskNode').addEventListener('change',()=>{state.diskNode=$('diskNode').value;diskUI.reset();diskUI.open();});
   $('copySSHConfig').addEventListener('click',async()=>{
     const epoch=state.epoch;
     try{await AlphaClipboard.writeText($('sshConfig').textContent);if(epoch===state.epoch)$('sshCopyStatus').textContent='SSH 配置已复制，请追加保存到本机 ~/.ssh/config；仅使用自定义私钥路径时需要修改注释项。';}
@@ -243,9 +303,9 @@
     fetch(endpoint+'/logout',{method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+token}}).catch(()=>{});
   });
   $('statusNodes').addEventListener('click',event=>{const button=event.target.closest('[data-apply]');if(button&&!button.disabled)apply(button.dataset.apply);});
-  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.pause();}else{refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.resume();}});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.pause();}else{refresh();if(state.page==='gpu')gpuUI.open();if(state.page==='disk')diskUI.resume();}});
   window.addEventListener('pagehide',()=>{state.epoch++;clearTimeout(state.timer);gpuUI.close();diskUI.reset();state.request?.abort();});
-  window.addEventListener('pageshow',event=>{if(event.persisted){state.busy=false;state.applying=null;refresh();if(state.gpuOpen)gpuUI.open();if(state.diskOpen)diskUI.open();}});
+  window.addEventListener('pageshow',event=>{if(event.persisted){state.busy=false;state.applying=null;refresh();monitors[state.page]?.open();}});
   $('memberIdentity').textContent='使用者 · '+username;
   state.token=stored();if(state.token)refresh();
 })();

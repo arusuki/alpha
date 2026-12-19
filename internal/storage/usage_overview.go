@@ -92,13 +92,10 @@ func (b *attribution) group(refs []diskResource) (kind, name string) {
 	if first.id == "" {
 		kind = "host"
 	}
-	for _, r := range refs {
+	for _, r := range refs[1:] {
 		if b.identity(r.id) != name {
 			return "shared", "跨用户共享"
 		}
-	}
-	if b.member != "" && kind == "owner" && first.id != b.member {
-		return "others", "其他用户"
 	}
 	return kind, name
 }
@@ -144,7 +141,7 @@ func (b *attribution) add(refs []diskResource, bytes int64, pending, gaps int, l
 	disk.Pending += pending
 	disk.Gaps += gaps
 	disk.Difference -= bytes
-	if kind == "others" {
+	if b.member != "" && (kind != "owner" || r.id != b.member) {
 		return
 	}
 	line := usageLine{Allocated: bytes, Pending: pending, Gaps: gaps, Source: -1}

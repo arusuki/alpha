@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/registry/schema.sql (schema 47).
+-- Source: v0.8.5 internal/registry/schema.sql (schema 49).
 CREATE TABLE registry_control (
  id INTEGER PRIMARY KEY CHECK(id=1), control_id TEXT NOT NULL
 );

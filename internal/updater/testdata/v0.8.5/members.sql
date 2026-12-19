@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/members/schema.sql (schema 47).
+-- Source: v0.8.5 internal/members/schema.sql (schema 49).
 CREATE TABLE member_registration_schema (
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, fields TEXT NOT NULL
 );
@@ -23,3 +23,13 @@ CREATE TABLE member_sessions (
  expires_at REAL NOT NULL
 );
 CREATE INDEX member_sessions_member ON member_sessions(member_id);
+
+-- Source: v0.8.5 internal/platform/member_node_permissions.sql (schema 49).
+CREATE TABLE member_node_permissions (
+ member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+ permissions TEXT NOT NULL CHECK(json_valid(permissions))
+);
+CREATE TABLE invitation_node_permissions (
+ invitation_id TEXT PRIMARY KEY REFERENCES member_invitations(id) ON DELETE CASCADE,
+ permissions TEXT NOT NULL CHECK(json_valid(permissions))
+);

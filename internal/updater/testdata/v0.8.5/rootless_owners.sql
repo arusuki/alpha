@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/rootless_owners.sql (schema 47).
+-- Source: v0.8.5 internal/platform/rootless_owners.sql (schema 49).
 CREATE TABLE rootless_container_owners (
  container_id TEXT PRIMARY KEY CHECK(length(container_id)=64 AND container_id NOT GLOB '*[^a-f0-9]*'),
  owner_container_id TEXT NOT NULL REFERENCES owners(container_id) ON DELETE CASCADE,

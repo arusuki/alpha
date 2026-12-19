@@ -24,11 +24,11 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const fixtureSchema = 47
+const fixtureSchema = 49
 
 func fixtureSQL(t *testing.T, module string) string {
 	t.Helper()
-	b, err := os.ReadFile("testdata/v0.8.4/" + module + ".sql")
+	b, err := os.ReadFile("testdata/v0.8.5/" + module + ".sql")
 	if err != nil {
 		t.Fatal(err)
 	}

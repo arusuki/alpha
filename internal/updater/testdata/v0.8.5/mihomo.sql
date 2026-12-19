@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/mihomo.sql (schema 47).
+-- Source: v0.8.5 internal/platform/mihomo.sql (schema 49).
 CREATE TABLE mihomo_profiles (
  target TEXT PRIMARY KEY, revision INTEGER NOT NULL, config TEXT NOT NULL,
  updated_at REAL NOT NULL

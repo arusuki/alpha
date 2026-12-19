@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/chat_cli_control.sql (schema 47).
+-- Source: v0.8.5 internal/platform/chat_cli_control.sql (schema 49).
 CREATE TABLE chat_cli_settings (
  id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
  server TEXT NOT NULL, command_path TEXT NOT NULL

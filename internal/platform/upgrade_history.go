@@ -30,15 +30,10 @@ type databaseUpgrade struct {
 }
 
 // Consecutive versions form one chain, shared by startup and the updater.
-var databaseUpgrades = []databaseUpgrade{{47, 48}, {48, 49}, {49, 50}, {50, 51}, {51, 52}, {52, 53}}
+var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}}
 
 func (step databaseUpgrade) apply(tx *sql.Tx) error {
 	switch step.From {
-	case 47:
-		// Provider settings were subsequently archived as stored.
-		return nil
-	case 48:
-		return upgradeMemberNodePermissions(tx)
 	case 49:
 		return upgradeInterconnect(tx)
 	case 50:

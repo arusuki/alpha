@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/gpu_schema.go (schema 47).
+-- Source: v0.8.5 internal/platform/gpu_schema.go (schema 49).
 CREATE TABLE gpu_intervals (
  gpu_uuid TEXT NOT NULL, name TEXT NOT NULL, started_at REAL NOT NULL,
  ended_at REAL NOT NULL CHECK(ended_at>started_at), utilization REAL,

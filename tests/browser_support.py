@@ -77,3 +77,15 @@ class NodeHandler(BrowserHandler):
         else:
             return False
         return True
+
+
+def check_guide(page):
+    page.wait_for_function("""() => {
+        const line=document.querySelector('.usage-guide.active path');
+        if(!line)return false;
+        const marker=document.querySelector('.usage-key.linked i').getBoundingClientRect();
+        const point=s=>line.getPointAtLength(s).matrixTransform(line.getScreenCTM());
+        const start=point(0),end=point(line.getTotalLength());
+        return document.elementFromPoint(start.x,start.y)?.matches('[data-arc].linked') &&
+            Math.abs(end.x-marker.left+4)<1 && Math.abs(end.y-marker.top-marker.height/2)<1;
+    }""",timeout=3500)

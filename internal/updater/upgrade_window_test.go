@@ -15,7 +15,7 @@ func TestBuiltUpdaterRejectsExpiredWindow(t *testing.T) {
 	writeFile(t, binary, buildTarget(t))
 	for _, entry := range []string{"--database-only", "_migrate"} {
 		for _, role := range []string{"control", "worker", "registry"} {
-			for _, version := range []int{42, 43, 44, 45, 46} {
+			for _, version := range []int{42, 43, 44, 45, 46, 47, 48} {
 				t.Run(fmt.Sprintf("%s/%s/%d", entry, role, version), func(t *testing.T) {
 					db := populatedOldDatabase(t, role)
 					// An unsupported header must be rejected before any schema is interpreted.

@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
+from browser_support import check_guide
 
 repo = Path(__file__).resolve().parents[1]
 member = 'a' * 32
@@ -57,7 +58,13 @@ def disk_view(query):
     volume = dict(mount='/data', fs='ext4', total=8192, used=4096, available=4096)
     if query['node_id'] == [nodes[3]['node_id']]:
         return dict(targets=[], filesystems=[volume])
-    usage = dict(revision='1', disks=[dict(volume, groups=[], difference=4096)])
+    groups = [
+        dict(kind='owner', name='alice', allocated=128, lines=[
+            dict(name='可写层', container='mine', source=0, allocated=128)]),
+        dict(kind='owner', name='bob', allocated=1024, lines=[]),
+        dict(kind='owner', name='未归属 · abcdef12', allocated=512, lines=[]),
+    ] + [dict(kind='owner', name='member-'+str(i), allocated=256, lines=[]) for i in range(8)]
+    usage = dict(revision='1', disks=[dict(volume, groups=groups, difference=384)])
     if 'usage' in query:
         assert query['usage'] == ['1'] and query['after'] == ['1'] and query['session'] == ['session']
         return usage
@@ -221,14 +228,41 @@ try:
         page.locator('#loginSubmit').click()
         expect(page.locator('#totalNodes')).to_have_text('6')
         assert page.evaluate('sessionStorage.getItem("alpha.member-session.alice")') == token
-        expect(page.locator('#toggleGPU')).to_be_visible()
-        assert page.locator('#toggleGPU').bounding_box()['height'] >= 48
+        def navigate(name):
+            link=page.locator(f'#memberNav [data-page="{name}"]')
+            link.click()
+            expect(link).to_have_attribute('aria-current','page')
+            expect(page.locator('[data-view]:visible')).to_have_count(1)
+            expect(page.locator(f'[data-view="{name}"]')).to_be_visible()
+
+        def node_button(index):
+            return page.locator('[data-switch-node="'+nodes[index]['node_id']+'"]')
+
+        def switch_node(index):
+            node_button(index).click()
+            expect(node_button(index)).to_have_attribute('aria-pressed','true')
+            expect(node_button(index).locator('svg')).to_be_visible()
+            expect(page.locator('#nodeOptions [aria-pressed=true]')).to_have_count(1)
+
+        def expand_request(index):
+            page.locator('[data-node="'+nodes[index]['node_id']+'"] summary').click()
+
+        expect(page.locator('#pageTitle')).to_have_text('我的容器')
+        expect(page.locator('#nodePicker')).to_be_hidden()
         expect(page.locator('#gpuPanel')).to_be_hidden()
-        page.locator('#toggleGPU').click()
-        expect(page.locator('#gpuPanel')).to_be_visible()
-        expect(page.locator('#toggleGPU')).to_have_attribute('aria-expanded', 'true')
+        assert not gpu_calls and not disk_calls
+        page.locator('[data-node="'+nodes[1]['node_id']+'"] a[href^="#gpu/"]').click()
+        expect(page.locator('#gpuEmpty')).to_be_visible()
+        expect(node_button(1)).to_have_attribute('aria-pressed','true')
+        expect(page.locator('#pickerTitle')).to_have_text('切换计算节点')
+        expect(page.locator('#nodeOptions button')).to_have_count(len(nodes))
+        expect(node_button(2)).to_contain_text('离线')
+        assert not page.locator('#nodeOptions img').count()
+        switch_node(0)
         expect(page.locator('#gpuCards')).to_contain_text('42%')
         expect(page.locator('#gpuCards')).to_contain_text('58 °C')
+        expect(page.locator('#gpuMemory')).to_have_text('—')
+        expect(page.locator('#gpuUUID')).to_have_text('GPU-1')
         expect(page.locator('#gpuProcessRows')).to_contain_text('bob')
         expect(page.locator('#gpuProcessRows')).to_contain_text('python train.py')
         expect(page.locator('#gpuProcessRows')).to_contain_text('bob-workspace')
@@ -236,16 +270,55 @@ try:
         expect(page.locator('#gpuCharts')).to_contain_text('bob')
         expect(page.locator('#gpuRanking')).to_contain_text('alice')
         expect(page.locator('#gpuRanking')).to_contain_text('bob')
-        # Disk and GPU panels have separate visibility, selection and requests.
+        for width in (1900, 3840, 1320, 390, 1440):
+            page.set_viewport_size(dict(width=width, height=915))
+            expect(page.locator('#pickerTitle')).to_be_visible()
+            expect(node_button(0).locator('.connection')).to_be_visible()
+            assert node_button(0).bounding_box()['y'] == node_button(1).bounding_box()['y'], width
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+            summary = page.locator('.gpu-summary').bounding_box()
+            devices = page.locator('.gpu-monitor').bounding_box()
+            if width >= 1900:
+                assert summary['x'] >= devices['x'] + devices['width'], width
+                assert devices['width'] <= 1000, width
+            else:
+                assert summary['y'] + summary['height'] <= devices['y'], width
+                assert summary['height'] < 110, width
+        # Both views follow the selected node. Only the visible one should fetch.
         expect(page.locator('#diskPanel')).to_be_hidden()
         assert not disk_calls
-        page.locator('#toggleDisk').click()
-        expect(page.locator('#diskPanel')).to_be_visible()
-        expect(page.locator('#gpuPanel')).to_be_visible()
+        navigate('disk')
+        expect(page.locator('#gpuPanel')).to_be_hidden()
+        expect(node_button(0)).to_have_attribute('aria-pressed','true')
+        expect(page.locator('#pickerTitle')).to_be_visible()
+        expect(node_button(0).locator('svg')).to_be_visible()
         expect(page.locator('#diskPanel [data-slot=partitions]')).to_contain_text('50% 已用')
-        expect(page.locator('#diskPanel select[data-slot=target]')).to_contain_text('alice')
+        expect(page.locator('#diskPanel select[data-slot=target]')).to_have_count(0)
+        expect(page.locator('#diskPanel [data-action=mine]')).to_be_enabled()
         expect(page.locator('#diskPanel [data-slot=browser]')).to_be_hidden()
-        page.locator('#diskPanel [data-slot=target]').select_option('mine')
+        overview = page.locator('#diskPanel [data-slot=overview]')
+        expect(overview.locator('button.usage-key')).to_have_count(2)
+        expect(overview.locator('button.usage-more')).to_have_count(0)
+        expect(overview.locator('.usage-more').last).to_contain_text('member-7')
+        for name in ('bob', '未归属 · abcdef12'):
+            peer = overview.locator('.usage-key').filter(has_text=name)
+            expect(peer).to_have_count(1)
+            assert peer.get_attribute('data-pick') is None
+            arc = overview.locator('[data-arc="'+peer.get_attribute('data-item')+'"]')
+            assert arc.get_attribute('data-pick') is None
+            peer.click()
+            expect(overview.locator('[data-slot=heading]')).to_have_text('按归属查看')
+            expect(overview.locator('.usage-focus')).to_contain_text(name)
+        for width in (1440, 390, 320, 1440):
+            page.set_viewport_size(dict(width=width, height=1200))
+            overview.scroll_into_view_if_needed()
+            for name in ('bob', '未归属 · abcdef12', 'alice'):
+                overview.locator('.usage-key').filter(has_text=name).focus()
+                check_guide(page)
+            assert overview.evaluate('e=>e.scrollWidth<=e.clientWidth+1'),width
+        overview.locator('.usage-key').filter(has_text='alice').click()
+        expect(overview.locator('[data-slot=heading]')).to_have_text('alice · 用量明细')
+        overview.get_by_role('button', name='可写层', exact=False).click()
         expect(page.locator('#diskPanel .usage-ring')).to_be_visible()
         expect(page.locator('#diskPanel .live-list')).to_contain_text('<img src=x onerror=alert(1)>')
         page.locator('#diskPanel .usage-key[data-dir=workspace]').click()
@@ -258,7 +331,15 @@ try:
         page.locator('#diskPanel').screenshot(path='/tmp/alpha-status-disk-desktop.png')
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-        page.locator('#diskPanel').screenshot(path='/tmp/alpha-status-disk-mobile.png')
+        navigate('containers')
+        page.locator('[data-node="'+nodes[0]['node_id']+'"] a[href^="#disk/"]').click()
+        expect(page.locator('#diskPanel')).to_be_visible()
+        expect(node_button(0)).to_have_attribute('aria-pressed','true')
+        switch_node(3)
+        expect(page.locator('#diskPanel .volume')).to_be_visible()
+        switch_node(0)
+        expect(page.locator('#diskPanel .usage-ring')).to_be_visible()
+        page.screenshot(path='/tmp/alpha-status-disk-mobile.png')
         page.set_viewport_size(dict(width=1440, height=1080))
         disk_fail = True
         page.locator('#diskPanel [data-action=connect]').click()
@@ -266,22 +347,26 @@ try:
         expect(page.locator('#diskPanel .live-list')).to_be_empty()
         disk_fail = False
         page.locator('#diskPanel [data-action=connect]').click()
-        page.locator('#diskPanel [data-slot=target]').select_option('mine')
+        page.locator('#diskPanel [data-action=mine]').click()
         expect(page.locator('#diskPanel .live-list')).to_contain_text('workspace')
-        page.locator('#diskNode').select_option(nodes[3]['node_id'])
+        switch_node(3)
         expect(page.locator('#diskPanel .volume')).to_contain_text('50% 已用')
-        expect(page.locator('#diskPanel [data-slot=target]')).to_be_disabled()
+        expect(page.locator('#diskPanel [data-action=mine]')).to_be_disabled()
         expect(page.locator('#diskPanel .live-list')).to_be_empty()
-        page.locator('#diskNode').select_option(nodes[1]['node_id'])
+        switch_node(1)
         expect(page.locator('#diskPanel .live-info')).to_contain_text('磁盘服务不可用')
-        expect(page.locator('#gpuNode')).to_have_value(nodes[0]['node_id'])
-        page.locator('#diskNode').select_option(nodes[2]['node_id'])
+        expect(node_button(1)).to_have_attribute('aria-pressed','true')
+        switch_node(2)
         expect(page.locator('#diskPanel .live-info')).to_contain_text('节点不可达')
-        page.locator('#diskNode').select_option(nodes[0]['node_id'])
-        expect(page.locator('#diskPanel [data-slot=target]')).to_contain_text('alice')
-        page.locator('#toggleDisk').click()
+        switch_node(0)
+        expect(page.locator('#diskPanel [data-action=mine]')).to_be_enabled()
+        switch_node(1)
+        navigate('gpu')
+        expect(node_button(1)).to_have_attribute('aria-pressed','true')
+        expect(page.locator('#gpuEmpty')).to_be_visible()
+        switch_node(0)
+        expect(page.locator('#gpuCards')).to_contain_text('42%')
         expect(page.locator('#diskPanel')).to_be_hidden()
-        expect(page.locator('#gpuPanel')).to_be_visible()
         count = len(disk_calls)
         page.locator('#diskPanel [data-action=connect]').evaluate('(b)=>b.click()')
         page.wait_for_timeout(100)
@@ -298,7 +383,7 @@ try:
         with page.expect_response(lambda r: '/gpu?' in r.url and 'step=300' in r.url):
             page.locator('#gpuStep').select_option('300')
         assert gpu_calls[-1]['node_id'] == [nodes[0]['node_id']]
-        page.locator('.gpu-entry').screenshot(path='/tmp/alpha-status-gpu-button.png')
+        page.screenshot(path='/tmp/alpha-status-gpu-overview.png')
         page.locator('#gpuPanel').screenshot(path='/tmp/alpha-status-gpu-desktop.png')
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -309,19 +394,19 @@ try:
         expect(page.locator('#gpuStatus')).to_contain_text('GPU 查询失败')
         expect(page.locator('#gpuCards')).to_contain_text('42%')
         gpu_fail = False
-        page.locator('#gpuNode').select_option(nodes[1]['node_id'])
+        switch_node(1)
         expect(page.locator('#gpuEmpty')).to_be_visible()
         expect(page.locator('#gpuProcessRows')).to_have_text('')
         expect(page.locator('#gpuRanking')).not_to_contain_text('bob')
-        page.locator('#gpuNode').select_option(nodes[2]['node_id'])
+        switch_node(2)
         expect(page.locator('#gpuStatus')).to_contain_text('节点不可达')
         expect(page.locator('#gpuCards')).to_have_text('')
-        page.locator('#gpuNode').select_option(nodes[3]['node_id'])
+        switch_node(3)
         expect(page.locator('#gpuStatus')).to_contain_text('采集异常')
         expect(page.locator('.gpu-state').first).to_have_text('状态未知')
-        page.locator('#gpuNode').select_option(nodes[0]['node_id'])
+        switch_node(0)
         expect(page.locator('#gpuProcessRows')).to_contain_text('bob')
-        page.locator('#toggleGPU').click()
+        navigate('containers')
         expect(page.locator('#gpuPanel')).to_be_hidden()
         count = len(gpu_calls)
         page.evaluate("document.getElementById('gpuRefresh').click()")
@@ -331,6 +416,7 @@ try:
         expect(page.locator('#allocatedNodes')).to_have_text('2')
         expect(page.locator('#statusNodes')).to_contain_text('alpha-existing')
         expect(page.locator('#statusNodes')).to_contain_text('manual-alice')
+        navigate('ssh')
         expect(page.locator('#sshConfig')).to_contain_text('HostName 100.64.0.2')
         expect(page.locator('#sshConfig')).to_contain_text('User alpha-jump')
         expect(page.locator('#sshConfig')).to_contain_text('HostName 10.0.0.11')
@@ -341,6 +427,7 @@ try:
         page.locator('#copySSHConfig').click()
         expect(page.locator('#sshCopyStatus')).to_contain_text('SSH 配置已复制')
         assert page.evaluate('navigator.clipboard.readText()') == page.locator('#sshConfig').inner_text()
+        navigate('account')
         expect(page.locator('#controlStatusAddress')).to_contain_text('/status/alice')
         assert 'node.test' not in page.locator('#statusNodes').inner_text()
         assert page.locator('#sshCommands img').count() == 0
@@ -351,6 +438,7 @@ try:
         assert token not in page.url
         assert page.locator('#loginPassword').input_value() == ''
         page.reload()
+        expect(page.locator('[data-view=account]')).to_be_visible()
         expect(page.locator('#statusContent')).to_be_visible()
         expect(page.locator('#memberKeys')).to_have_value(public_key)
         page.locator('#memberKeys').fill('invalid')
@@ -367,6 +455,8 @@ try:
         expect(page.locator('#keysSyncState')).to_contain_text('下发失败 · 容器已停止')
         expect(page.locator('#memberKeys')).to_have_value(keys)
         assert key_writes == [dict(ssh_public_key=keys)]
+        navigate('containers')
+        expand_request(1)
         target = page.locator('[data-apply="' + nodes[1]['node_id'] + '"]')
         expect(page.locator('[data-choice][value="' + '9' * 64 + '"]')).to_be_disabled()
         expect(page.locator('[data-choice="' + nodes[2]['node_id'] + '"]')).to_be_disabled()
@@ -412,10 +502,12 @@ try:
         gpu_started.clear()
         disk_hold.clear()
         disk_started.clear()
-        page.locator('#toggleDisk').click()
+        navigate('disk')
         assert disk_started.wait(5)
-        page.locator('#toggleGPU').click()
+        navigate('gpu')
         assert gpu_started.wait(5)
+        navigate('containers')
+        expand_request(3)
         hold.clear()
         started.clear()
         page.locator('[data-choice="' + nodes[3]['node_id'] + '"][value=create]').check()
@@ -427,7 +519,10 @@ try:
         disk_hold.set()
         expect(page.locator('#statusContent')).to_be_hidden()
         assert page.locator('#statusNodes').inner_text() == ''
+        expect(page.locator('#nodeOptions')).to_be_empty()
         assert page.locator('#gpuCards').inner_text() == ''
+        expect(page.locator('#gpuUUID')).to_be_empty()
+        expect(page.locator('#gpuResolution')).to_be_empty()
         assert page.locator('#gpuProcessRows').inner_text() == ''
         assert 'bob' not in page.locator('#gpuCharts').inner_text()
         assert 'bob' not in page.locator('#gpuRanking').inner_text()

@@ -257,6 +257,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             status_page.locator('#loginPassword').fill('Member-password-123')
             status_page.locator('#loginSubmit').click()
             expect(status_page.locator('#statusContent')).to_be_visible()
+            status_page.locator('#memberNav [data-page=account]').click()
             status_page.locator('summary', has_text='修改密码').click()
             status_page.locator('#currentPassword').fill('Member-password-123')
             status_page.locator('#newMemberPassword').fill('Changed-password-123')

@@ -369,7 +369,7 @@ func (h *host) verifyRecord(e link.Endpoint) error {
 		return err
 	}
 	defer db.SQL.Close()
-	var mode, id, owner, endpoint, daemon, network, fingerprint string
+	var mode, id string
 	err = db.SQL.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&mode, &id)
 	if err != nil {
 		return err
@@ -377,22 +377,22 @@ func (h *host) verifyRecord(e link.Endpoint) error {
 	if mode != "worker" || id != e.Node {
 		return fmt.Errorf("worker 数据库身份不匹配")
 	}
-	err = db.SQL.QueryRow("SELECT owner,endpoint,daemon,json_extract(spec,'$.network'),fingerprint FROM managed_containers WHERE id=?", e.Container).Scan(&owner, &endpoint, &daemon, &network, &fingerprint)
+	identity, err := containers.ReadLinkIdentity(db.SQL, e.Container)
 	if err != nil {
 		return fmt.Errorf("无法确认已接管容器: %w", err)
 	}
-	path, err := trustedSocket(endpoint)
+	path, err := trustedSocket(identity.Endpoint)
 	if err != nil {
 		return err
 	}
-	if owner != e.Owner || daemon != h.install.Daemon || path != h.install.Socket || network != "bridge" {
+	if identity.Owner != e.Owner || identity.Daemon != h.install.Daemon || path != h.install.Socket || identity.Network != "bridge" {
 		return fmt.Errorf("容器归属、网络或 daemon 不匹配")
 	}
 	raw, err := h.docker("container", "inspect", e.Container)
 	if err != nil {
 		return err
 	}
-	return containers.VerifyLinkInspection(raw, e.Container, fingerprint)
+	return containers.VerifyLinkInspection(raw, e.Container, identity.Fingerprint)
 }
 
 func (h *host) guard(keep *firewallPolicy) error {

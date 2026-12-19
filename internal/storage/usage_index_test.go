@@ -13,11 +13,12 @@ func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 		{path: "/models", alias: "/mnt/two", kind: "挂载", mount: "/", id: "container-b"},
 		{path: "/models/team", alias: "/mnt/team", kind: "挂载", mount: "/", id: "container-c"},
 		{path: "/image", alias: "/mnt/layer", kind: "镜像层", mount: "/"},
-		{path: "/data/user", alias: "/mnt/user", kind: "挂载", mount: "/data", id: "container-c"},
+		{path: "/data/user", alias: "/mnt/user", kind: "挂载", destination: "/private", mount: "/data", id: "container-c"},
+		{path: "/data/other", alias: "/mnt/other", kind: "可写层", mount: "/data", id: "123456789abc"},
 	}
 	a := newTally()
 	a.start(resources)
-	if len(a.roots) != 4 {
+	if len(a.roots) != 5 {
 		t.Fatal("same directory counted twice")
 	}
 	for path, n := range a.roots {
@@ -31,7 +32,7 @@ func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 		t.Fatal("nested source scheduled twice")
 	}
 	owners := map[string]string{"container-a": "alice", "container-b": "alice", "container-c": "bob"}
-	disks := []Filesystem{{Mount: "/", Used: 500}, {Mount: "/data", Used: 150}}
+	disks := []Filesystem{{Mount: "/", Used: 500}, {Mount: "/data", Used: 250}}
 	s := &workspaceSession{resources: resources}
 	o := a.overview(s, disks, owners, "")
 	d := o.Disks[0]
@@ -44,8 +45,28 @@ func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 		}
 	}
 	personal := a.overview(s, disks, owners, "container-a")
+	for i, disk := range personal.Disks {
+		admin := o.Disks[i]
+		if disk.Difference != admin.Difference || len(disk.Groups) != len(admin.Groups) {
+			t.Fatal("member totals diverged", disk)
+		}
+		for key, want := range admin.byName {
+			got := disk.byName[key]
+			if got == nil || got.Allocated != want.Allocated || got.Pending != want.Pending || got.Gaps != want.Gaps {
+				t.Fatal("member attribution diverged", key, got, want)
+			}
+			if (len(got.Lines) > 0) != (key == "owner/alice") {
+				t.Fatal("unexpected detail visibility", key, got.Lines)
+			}
+		}
+	}
+	for _, key := range []string{"owner/bob", "owner/未归属 · 12345678"} {
+		if g := personal.Disks[1].byName[key]; g == nil || g.Allocated != 100 {
+			t.Fatal("missing individual total", key, g)
+		}
+	}
 	raw, _ := json.Marshal(personal)
-	for _, private := range []string{"bob", "container-c", "container-b", "/models", "/image"} {
+	for _, private := range []string{"123456789abc", "container-c", "container-b", "/private", "/models", "/image"} {
 		if strings.Contains(string(raw), private) {
 			t.Fatal("leaked private attribution", private, string(raw))
 		}

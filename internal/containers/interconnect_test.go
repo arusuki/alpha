@@ -10,6 +10,23 @@ import (
 	link "project-alpha/internal/interconnect"
 )
 
+func TestReadLinkIdentity(t *testing.T) {
+	h, d, _ := fixture(t)
+	adopt(t, h)
+	records, err := h.records()
+	if err != nil || len(records) != 1 {
+		t.Fatal(records, err)
+	}
+	r := records[0]
+	got, err := ReadLinkIdentity(h.db.SQL, d.c.ID)
+	if err != nil || got != (LinkIdentity{r.Owner, r.Endpoint, r.Daemon, r.Spec.Network, r.Fingerprint}) {
+		t.Fatal(got, err)
+	}
+	if _, err := ReadLinkIdentity(h.db.SQL, "missing"); err == nil {
+		t.Fatal("missing container accepted")
+	}
+}
+
 func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	h, d, _ := fixture(t)
 	adopt(t, h)

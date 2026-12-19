@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/node_services.sql (schema 47).
+-- Source: v0.8.5 internal/platform/node_services.sql (schema 49).
 CREATE TABLE node_service_mounts (
  service TEXT NOT NULL DEFAULT 'rootless-docker' CHECK(service IN ('rootless-docker','dram-bw')),
  container_id TEXT NOT NULL, endpoint TEXT NOT NULL, daemon TEXT NOT NULL,

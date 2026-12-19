@@ -66,10 +66,31 @@ with sync_playwright() as p:
     assert page.locator('.gpu-card').count()==4
     assert page.locator('#gpuCount').inner_text()=='4'
     assert page.locator('#gpuBusy').inner_text()=='3'
+    assert page.locator('.gpu-stat svg.gpu-figure').count()==3
+    assert page.locator('.gpu-summary').bounding_box()['height'] < 110
+    assert page.locator('#gpuUsers').inner_text()=='4'
+    assert page.locator('#gpuMemory').inner_text()=='92.3'
+    assert page.locator('.gpu-meter').evaluate_all(
+        'els=>els.length===8 && els.every(el=>getComputedStyle(el).maskImage==="none")')
+    assert page.locator('.gpu-card .gpu-vram, #gpuProcessRows td:nth-child(2)').evaluate_all(
+        'cells=>cells.length===5 && cells.every(el=>getComputedStyle(el).borderLeftWidth==="1px")')
+    assert page.locator('#gpuCapacity').inner_text()=='/ 208 GiB'
+    assert page.locator('#gpuProcesses').bounding_box()['y'] < 800
+    assert page.locator('.gpu-card').evaluate_all('rows=>rows.every(row=>row.offsetLeft===rows[0].offsetLeft)')
+    assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop===charts[1].offsetTop')
     assert page.locator('.gpu-chart').count()==4
     assert page.locator('#gpuProcessRows tr').count()==1
     page.locator('[data-gpu-select="GPU-test-1"]').click()
     assert page.locator('#gpuProcessRows tr').count()==3
+    assert page.locator('#gpuUUID').inner_text()=='GPU-test-1'
+    assert page.locator('.gpu-card[aria-pressed=true]').get_attribute('data-gpu-select')=='GPU-test-1'
+    legend=page.locator('#gpuLegend span').evaluate_all(
+        'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])')
+    assert len(set(c for _,c in legend))==len(legend)
+    for name,color in page.locator('#gpuRanking .gpu-owner').evaluate_all(
+            'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])'):
+        if name in dict(legend):
+            assert dict(legend)[name]==color
     assert 'rootless-training' in page.locator('#gpuProcessRows').inner_text()
     for selector in ('#gpuProcessRows','[data-gpu-select="GPU-test-1"]','#gpuLegend','#gpuRanking'):
         assert 'rootless Docker' in page.locator(selector).inner_text()
@@ -100,14 +121,22 @@ with sync_playwright() as p:
     page.wait_for_function("document.querySelector('#gpuLive').getAttribute('aria-pressed')==='false'")
     with page.expect_response(lambda r:'end=' not in r.url and '/api/gpu/overview?' in r.url):page.locator('#gpuLive').click()
     with page.expect_response(lambda r:'step=300' in r.url):page.locator('#gpuStep').select_option('300')
-    page.set_viewport_size(dict(width=390,height=844))
-    page.wait_for_timeout(250)
-    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'mobile overflows'
+    for width in (1024, 768, 320, 390):
+        page.set_viewport_size(dict(width=width,height=844))
+        page.wait_for_function('''() => {
+            const plot=document.querySelector('.gpu-plot');
+            return Math.abs(plot.viewBox.baseVal.width-plot.clientWidth)<2;
+        }''')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+        assert page.locator('.gpu-card,.gpu-summary').evaluate_all('els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)'),width
+    assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop<charts[1].offsetTop')
     page.screenshot(path='/tmp/project-alpha-gpu-mobile.png',full_page=True)
     mode='stale'
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_function("document.querySelector('#gpuStatus').dataset.error==='true'")
     assert page.locator('.gpu-state').first.inner_text()=='状态未知'
+    assert page.locator('#gpuMemory').inner_text()=='—'
+    assert page.locator('#gpuCapacity').inner_text()==''
     assert page.locator('.gpu-card[data-state=unknown]').count()==4
     assert page.locator('#gpuBusy').inner_text()=='—' and page.locator('#gpuUsers').inner_text()=='—'
     assert page.locator('.gpu-state').first.evaluate('(el) => getComputedStyle(el).color')=='rgb(119, 126, 122)'

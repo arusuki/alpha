@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/platform/member_assistant.sql (schema 47).
+-- Source: v0.8.5 internal/platform/member_assistant.sql (schema 49).
 CREATE TABLE member_assistant_sessions (
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
  title TEXT NOT NULL, data TEXT NOT NULL CHECK(json_valid(data)),

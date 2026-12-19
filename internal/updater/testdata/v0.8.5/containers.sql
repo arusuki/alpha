@@ -1,4 +1,4 @@
--- Source: v0.8.4 internal/containers/schema.sql (schema 47).
+-- Source: v0.8.5 internal/containers/schema.sql (schema 49).
 CREATE TABLE container_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
 CREATE TABLE managed_containers (
  id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, daemon TEXT NOT NULL, name TEXT NOT NULL,
