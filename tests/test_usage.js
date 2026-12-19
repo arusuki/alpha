@@ -11,10 +11,19 @@ assert.equal(items[0].name,'99');
 assert.equal(items.reduce((s,r)=>s+r.allocated,0),total);
 const name='"><b>&';
 const data={allocated:8192,entries:[{name,allocated:4096,kind:'directory'}]};
-for(const html of [usage.chart(data),usage.files(data.entries,data)]){
-  assert(!html.includes(name));
-  assert(html.includes('&lt;b&gt;'));
-  assert(html.includes('50%'));
-}
-assert(!usage.chart({allocated:0,entries:[]}).includes('NaN'));
+const html=usage.files(data.entries,data);
+assert(!html.includes(name));
+assert(html.includes('&lt;b&gt;'));
+assert(html.includes('50%'));
+const [dir,rest]=usage.chart(data);
+assert.equal(dir.name,name);
+assert.equal(dir.share,'50%');
+assert.equal(dir.offset,0);
+assert.equal(dir.width,50);
+assert.equal(rest.offset,dir.width);
+assert.equal(rest.offset+rest.width,100);
+assert.equal(usage.chart({allocated:0,entries:[]}).length,0);
+const [empty]=usage.chart({allocated:0,items:[{name,allocated:0}]});
+assert.equal(empty.width,0);
+assert.equal(empty.share,'—');
 assert(usage.files([{name:'link',kind:'symlink'}],data).includes('—'));

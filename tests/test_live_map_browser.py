@@ -47,6 +47,57 @@ class Handler(NodeHandler):
 rows = [dict(name=long_name,kind='directory',allocated=24576),
         dict(name='models',kind='directory', allocated=8192),
         dict(name='weights<n>.bin',kind='file',allocated=4096)]
+
+
+def check_chart_updates(page):
+    frame = page.evaluate("""() => {
+        const figure = document.createElement('div');
+        figure.className = 'usage-figure';
+        document.querySelector('.live-panel').append(figure);
+        const name = '"><b>&';
+        const draw = size => Usage.drawChart(figure, {allocated:100, entries:[
+            {name, kind:'directory', allocated:size},
+            {name:'fixed', kind:'directory', allocated:10}
+        ]});
+        draw(50);
+        const key = figure.querySelector('.usage-key'), arc = figure.querySelector('[data-arc]');
+        const width = () => parseFloat(getComputedStyle(key,'::after').width);
+        const first = width(), safe = key.dataset.dir===name && !key.querySelector('b') &&
+            key.querySelector('span').textContent===name+' /' && key.textContent.includes('50%');
+        key.focus({preventScroll:true});
+        draw(75);
+        const transition = key.getAnimations({subtree:true}).find(a=>a.transitionProperty==='width');
+        transition.pause();
+        transition.currentTime = transition.effect.getTiming().duration/2;
+        const middle = width();
+        transition.finish();
+        const last = width();
+        draw(75);
+        const stable = !key.getAnimations({subtree:true}).some(a=>a.transitionProperty==='width' && a.playState!=='finished');
+        draw(25);
+        const shrink = key.getAnimations({subtree:true}).find(a=>a.transitionProperty==='width');
+        shrink.pause();
+        shrink.currentTime = shrink.effect.getTiming().duration/2;
+        const shrinking = width();
+        shrink.finish();
+        const smaller = width();
+        draw(5);
+        const second = figure.querySelector('[data-arc="1"]');
+        const same = key===figure.querySelector('[data-item="1"]') && key===document.activeElement &&
+            arc===figure.querySelector('[data-arc="0"]') && arc.dataset.dir==='fixed' &&
+            second.dataset.dir===name && second.classList.contains('linked') && !arc.classList.contains('linked');
+        const focused = figure.querySelector('.usage-focus strong').textContent;
+        Usage.drawChart(figure,{allocated:0,entries:[]});
+        const empty = !figure.querySelector('[data-arc],.usage-key') && !figure.innerHTML.includes('NaN');
+        figure.remove();
+        return {first,middle,last,shrinking,smaller,safe,stable,same,focused,empty};
+    }""")
+    assert 0 < frame['first'] < frame['middle'] < frame['last'],frame
+    assert 0 < frame['smaller'] < frame['shrinking'] < frame['last'],frame
+    assert frame['safe'] and frame['stable'] and frame['same'] and frame['empty'],frame
+    assert frame['focused']=='5 B',frame
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -58,6 +109,7 @@ try:
         page.goto('http://127.0.0.1:'+str(server.server_port)+NODE_PATH+'#overview')
         expect(page.locator('.usage-ring')).to_contain_text('40 KiB')
         expect(page.locator('.usage-keys')).to_contain_text('60%')
+        check_chart_updates(page)
         assert not page.locator('dialog[open]').count()
         assert page.locator('[data-slot=target]').bounding_box()['height'] < 60
         assert not any('/api/jobs' in url or '/api/settings' in url for url in requests)
@@ -135,9 +187,15 @@ try:
         expect(ranks).to_have_count(1)
         search.fill('other')
         expect(ranks.first).to_contain_text('user-16')
+        row_bar=ranks.first.locator('b').element_handle()
+        disk_bar=page.locator('[data-part="0"] u').element_handle()
         overview['revision']='two'
+        disk['used']=3000
         groups[15]['allocated']=31
         expect(ranks.first.locator('strong')).to_have_text('31 B',timeout=5000)
+        assert row_bar.evaluate('el=>el===document.querySelector(".usage-rank b")')
+        assert disk_bar.evaluate('el=>el===document.querySelector(".usage-volumes u") && el.style.width==="30%"')
+        assert disk_bar.evaluate('el=>getComputedStyle(el).transitionDuration==="0s"')
         expect(search).to_be_focused()
         expect(search).to_have_value('other')
         search.fill('')

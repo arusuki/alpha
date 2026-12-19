@@ -30,7 +30,7 @@
 .usage-figure{position:relative;display:grid;grid-template-columns:minmax(165px,34%) minmax(0,1fr);gap:clamp(15px,5cqi,65px);align-items:center;padding:10px 3%;min-height:210px}
 .usage-ring{position:relative;display:grid;place-items:center;justify-self:center;width:min(100%,218px);aspect-ratio:1}
 .usage-ring svg{width:100%;height:auto;overflow:visible}
-.usage-ring [data-arc]{transition:stroke-width .18s,opacity .18s;pointer-events:visibleStroke}
+.usage-ring [data-arc]{transition:stroke-dasharray .35s,stroke-dashoffset .35s,stroke .35s,stroke-width .18s,opacity .18s;pointer-events:visibleStroke}
 .usage-ring :is([data-dir],[data-pick]){cursor:pointer}
 .usage-ring [data-arc].linked{stroke-width:16}
 .usage-figure:has(.linked) [data-arc]:not(.linked){opacity:.32}
@@ -46,7 +46,7 @@
 .live-panel .usage-key{display:grid;grid-template-columns:10px minmax(0,1fr) auto 60px;align-items:center;gap:12px;min-width:0;width:100%;text-align:right;font-size:14px;border:0;padding:8px 10px;position:relative;border-radius:6px}
 .usage-key i{width:10px;height:10px;background:var(--key);border-radius:3px}
 .usage-key span{text-align:left}
-.usage-key:after{content:"";position:absolute;bottom:0;left:0;height:2px;border-radius:2px;width:var(--share);background:var(--key);opacity:.45;transition:opacity .2s}
+.usage-key:after{content:"";position:absolute;bottom:0;left:0;height:2px;border-radius:2px;width:var(--share);background:var(--key);opacity:.45;transition:width .35s,background-color .35s,opacity .2s}
 .usage-key strong{font-weight:550}
 .live-panel .usage-key.linked,.live-panel button.usage-key:hover:not(:disabled){color:inherit;background:color-mix(in srgb,var(--key) 13%,#fffefa)}
 .usage-key.linked:after{opacity:1}
@@ -94,21 +94,12 @@
 }
 @media(prefers-reduced-motion:no-preference){
   .usage-wait:before{animation:live-spin 1.25s linear infinite}
-  .usage-ring [data-arc]{animation:live-draw .52s cubic-bezier(.25,.7,.2,1) both;stroke-dasharray:1}
-  .usage-key:after{animation:live-bar .54s ease-out both;transform-origin:left}
-  .usage-ring svg{animation:live-reveal .58s cubic-bezier(.2,.7,.2,1) both}
-  .usage-key,.live-panel [data-slot=browser],.live-list.entering{animation:live-rise .32s ease-out both}
-  .usage-key:nth-child(2){animation-delay:45ms}
-  .usage-key:nth-child(3){animation-delay:90ms}
-  .usage-key:nth-child(n+4){animation-delay:125ms}
+  .live-panel [data-slot=browser],.live-list.entering{animation:live-rise .32s ease-out both}
 }
 @media(prefers-reduced-motion:reduce){
-  .online-browser *{transition:none!important;animation:none!important}
+  .online-browser *,.online-browser *:after,.online-browser *:before{transition:none!important;animation:none!important}
 }
-@keyframes live-draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-@keyframes live-bar{from{transform:scaleX(0)}to{transform:scaleX(1)}}
 @keyframes live-rise{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
-@keyframes live-reveal{from{opacity:.2;transform:scale(.88)}to{opacity:1;transform:scale(1)}}
 @keyframes live-spin{to{transform:rotate(1turn)}}
 
 .live-panel [hidden],#nodeDisks[hidden]{display:none!important}
@@ -149,13 +140,12 @@
 .usage-rank strong,.usage-rank small{text-align:right;font-weight:550}
 .usage-rank small{font-size:13px;color:var(--quiet);font-weight:400}
 .usage-rank i{height:7px;background:#eeede6;border-radius:8px}
-.usage-rank b{display:block;height:100%;background:#7a8e77;border-radius:inherit}
+.usage-rank b{display:block;height:100%;background:#7a8e77;border-radius:inherit;transition:width .35s}
 .usage-rank:hover b,.usage-rank:focus-visible b{background:var(--accent)}
 .usage-ranking nav{justify-content:flex-end;color:var(--quiet);margin-top:12px;font-size:13px}
 .usage-ranking nav span{min-width:48px;text-align:center}
 [data-slot=overview] .usage-figure{padding-block:18px}
 [data-slot=overview] .usage-ring{width:min(100%,245px)}
-[data-slot=overview].updating :is(.usage-ring svg,.usage-ring path,.usage-key,.usage-key:after){animation:none}
 @container(max-width:640px){
   [data-slot=overview] .usage-ring{width:172px}
   .usage-heading{gap:10px}

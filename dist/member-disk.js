@@ -61,6 +61,12 @@ const OnlineDisk = (() => {
       pending:rows.some(r=>r.pending),gaps:rows.some(r=>r.gaps)
     };
   }
+  function rankRow(row){
+    const el=document.createElement(row.pick!=null?'button':'div');
+    el.className='usage-rank';
+    el.innerHTML='<small></small><span></span><i aria-hidden="true"><b></b></i><strong></strong><small></small>';
+    return el;
+  }
   function ranking(root){
     const panel=root.querySelector('.usage-ranking'),list=panel.querySelector('.rank-list');
     const search=panel.querySelector('input'),skip=panel.querySelector('[data-skip]');
@@ -78,15 +84,15 @@ const OnlineDisk = (() => {
       skip.setAttribute('aria-pressed',state.skip);
       status.textContent=matched.length?`${matched.length} 项 · 合计 ${Usage.amount(subtotal(matched))}`:'没有匹配项';
       columns.hidden=!matched.length;
-      const body=matched.slice(start,start+pageSize).map(r=>{
-        const button=r.pick!=null,tag=button?'button':'div';
-        return `<${tag} class="usage-rank" ${button?'data-pick="'+r.pick+'"':''}>
-          <small>${r.rank}</small><span>${esc(r.name)}</span>
-          <i aria-hidden="true"><b style="width:${DiskCapacity.percent(r.allocated,peak)}%"></b></i>
-          <strong>${Usage.amount(r)}</strong><small>${DiskCapacity.percentLabel(r.allocated,total)}</small>
-        </${tag}>`;
-      }).join('')||'<p>试试其他关键词，或清除筛选条件。</p>';
-      if(list.rendered!==body){list.innerHTML=body;list.rendered=body;}
+      Usage.sync(list,matched.slice(start,start+pageSize),rankRow,(el,row)=>{
+        if(row.pick!=null)el.dataset.pick=row.pick;
+        Usage.text(el.firstElementChild,String(row.rank));
+        Usage.text(el.querySelector('span'),row.name);
+        el.querySelector('b').style.width=DiskCapacity.percent(row.allocated,peak)+'%';
+        Usage.text(el.querySelector('strong'),Usage.amount(row));
+        Usage.text(el.lastElementChild,DiskCapacity.percentLabel(row.allocated,total));
+      });
+      if(!matched.length)list.innerHTML='<p>试试其他关键词，或清除筛选条件。</p>';
       nav.hidden=pages<=1;
       nav.querySelector('span').textContent=`${state.page+1} / ${pages}`;
       nav.firstElementChild.disabled=!start;
@@ -115,10 +121,14 @@ const OnlineDisk = (() => {
         panel.hidden=true;
         rows=[];state=null;
         search.value=status.textContent='';
-        list.rendered=null;
         list.replaceChildren();
       }
     };
+  }
+  function partition(){
+    const el=document.createElement('button');
+    el.innerHTML='<strong></strong><small></small><span></span><i><u></u></i><small></small>';
+    return el;
   }
   function overview(root,showSource){
     const chart=root.querySelector('[data-slot=distribution]'),tip=root.querySelector('[data-slot=breakdown]');
@@ -127,16 +137,20 @@ const OnlineDisk = (() => {
     const modes=root.querySelector('.usage-modes'),ranks=ranking(root);
     const {fmt,percentLabel}=DiskCapacity;
     let data,part,selected,rank,parentRank,picks=[];
-    function update(newData,passive=false){
+    function update(newData){
       data=newData;
       const disk=data.disks.find(d=>d.mount===part)||data.disks[0];
       if(!disk){heading.textContent='没有可用分区';return;}
       part=disk.mount;
-      const html=data.disks.map((d,i)=>`<button data-part="${i}" aria-pressed="${d===disk}">
-        <strong>${esc(d.mount)}</strong><small>${esc(d.fs)}</small><span>${percentLabel(d.used,d.total)} 已用</span>
-        <i><u style="width:${DiskCapacity.percent(d.used,d.total)}%"></u></i>
-        <small>${fmt(d.total)} 总量 · ${fmt(d.available)} 可用</small></button>`).join('');
-      if(nav.innerHTML!==html)nav.innerHTML=html;
+      Usage.sync(nav,data.disks,partition,(el,d,i)=>{
+        el.dataset.part=i;
+        el.setAttribute('aria-pressed',d===disk);
+        Usage.text(el.firstElementChild,d.mount);
+        Usage.text(el.querySelector('small'),d.fs);
+        Usage.text(el.querySelector('span'),percentLabel(d.used,d.total)+' 已用');
+        el.querySelector('u').style.width=DiskCapacity.percent(d.used,d.total)+'%';
+        Usage.text(el.lastElementChild,fmt(d.total)+' 总量 · '+fmt(d.available)+' 可用');
+      },d=>d.mount);
       const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#586b60':g.kind==='shared'?'#bf8e48':null}));
       if(disk.difference>0)groups.push({
         name:'待归属与系统开销',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
@@ -147,8 +161,6 @@ const OnlineDisk = (() => {
       const gaps=disk.gaps?`${disk.gaps.toLocaleString()} 处无法完整核验，请检查挂载和权限`:'';
       const excess=disk.difference<0?'已归属超出当前已用 '+fmt(-disk.difference):'';
       note.textContent=[pending,gaps,excess,'按实际分配块去重','后台定期复查，统计可能滞后',data.updated?'归属变更于 '+Usage.time(data.updated):''].filter(Boolean).join(' · ');
-      if(passive&&root.querySelector('[data-slot=distribution] .linked,.usage-rank:is(:focus,:hover)'))return;
-      chart.parentElement.classList.toggle("updating",passive);
       back.hidden=!group;
       heading.textContent=group?group.name+' · 用量明细':'按归属查看';
       if(group)detail(group);
@@ -164,7 +176,7 @@ const OnlineDisk = (() => {
       tip.textContent=description;
       chart.hidden=!!rank;
       if(rank){
-        chart.replaceChildren();chart.rendered=null;
+        chart.replaceChildren();
         ranks.show(rows,total,rank,!!selected);
         return;
       }
@@ -174,8 +186,7 @@ const OnlineDisk = (() => {
         const rest=rows.slice(leaders);
         top.push({...subtotal(rest),name:'其余 '+rest.length+' 项合计',color:'#8c98a2',pick:'more'});
       }
-      const html=Usage.chart({items:top,allocated:total,caption:title});
-      if(chart.rendered!==html){chart.innerHTML=html;chart.rendered=html;}
+      Usage.drawChart(chart,{items:top,allocated:total,caption:title});
     }
     function summary(groups,disk){
       picks=groups.map(g=>()=>{parentRank=rank;rank=null;selected=g.kind+'/'+g.name;update(data);});
@@ -225,7 +236,7 @@ const OnlineDisk = (() => {
   }
 
   function create(root,{active,request,admin}){
-    let figureHTML,task,timer,session,tuning,target,source=0,path=[],offset=0,rows=[],usage,revision;
+    let task,timer,session,tuning,target,source=0,path=[],offset=0,rows=[],usage,revision;
     root.classList.add('online-browser');
     root.innerHTML=markup;
     const view=Object.fromEntries([...root.querySelectorAll('[data-slot]')].map(el=>[el.dataset.slot,el]));
@@ -247,12 +258,10 @@ const OnlineDisk = (() => {
       tuning=null;
       session=target=usage=null;
       rows=[];path=[];
-      figureHTML=null;
       view.browser.hidden=view.overview.hidden=action('home').hidden=true;
       action('connect').textContent='重新连接';
       view.target.replaceChildren();
       summary.clear();
-      view.distribution.rendered=null;
       for(const key of ['distribution','breakdown','heading','limits','partitions'])view[key].replaceChildren();
       view.target.removeAttribute("title");
       for(const key of ['volumes','fullName','chart','files','owner','mounts','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
@@ -315,7 +324,7 @@ const OnlineDisk = (() => {
         if(controller.signal.aborted||!active())return;
         session.usage=data;
         tuning?.update(data.poll);
-        summary.update(data,true);
+        summary.update(data);
         timer=setTimeout(watchDisk,1100);
       }catch(error){
         if(controller.signal.aborted)return;
@@ -329,7 +338,6 @@ const OnlineDisk = (() => {
       view.distribution.replaceChildren();
       view.breakdown.replaceChildren();
       summary.clear();
-      view.distribution.rendered=null;
       action('home').hidden=!session.usage;
       target=t;
       view.target.value=t.id;
@@ -345,7 +353,6 @@ const OnlineDisk = (() => {
       stop();
       source=index;path=parts;offset=0;revision=null;
       rows=[];usage=null;
-      figureHTML=null;
       view.files.classList.remove('entering');
       view.files.replaceChildren();
       view.page.textContent='';
@@ -371,13 +378,9 @@ const OnlineDisk = (() => {
     function draw(data){
       if(data.measurement){
         usage=data.measurement;
-        const figure=Usage.chart(usage);
-        if(figureHTML!==figure){
-          view.chart.innerHTML=figure;
-          figureHTML=figure;
-        }
+        Usage.drawChart(view.chart,usage);
       }else{
-        usage=null;figureHTML=null;
+        usage=null;
         view.chart.innerHTML=`<div class="usage-wait">${data.measurement_error?'统计未完成':'正在建立目录索引，可先浏览下方文件'}</div>`;
       }
       const html=Usage.files(rows,usage);
