@@ -112,6 +112,11 @@ func (h *Handler) saveSettings(fields map[string]json.RawMessage, actor string) 
 		}
 	}
 	err = h.db.Transaction(func(tx *sql.Tx) error {
+		if h.checkNetworkChange != nil && (req.ClearAPIToken || s.Tailnet != req.Tailnet) {
+			if err := h.checkNetworkChange(tx); err != nil {
+				return err
+			}
+		}
 		r, e := tx.Exec("UPDATE tailscale_settings SET tailnet=?,token_ciphertext=?,revision=revision+1 WHERE id=1 AND revision=?", req.Tailnet, ciphertext, req.Revision)
 		if e != nil {
 			return e
@@ -126,4 +131,14 @@ func (h *Handler) saveSettings(fields map[string]json.RawMessage, actor string) 
 		return platform.Audit(tx, actor, "tailscale.settings", "修改 Tailscale 网络或凭据")
 	})
 	return Settings{Revision: req.Revision + 1, Tailnet: req.Tailnet, HasAPIToken: ciphertext != ""}, err
+}
+
+// CheckRevision prevents admitting devices verified against obsolete credentials.
+func CheckRevision(tx *sql.Tx, revision int64) error {
+	var id int
+	err := tx.QueryRow("SELECT id FROM tailscale_settings WHERE id=1 AND revision=?", revision).Scan(&id)
+	if err == sql.ErrNoRows {
+		return httpapi.NewError(409, "Tailscale 配置已被修改，请重新载入")
+	}
+	return err
 }

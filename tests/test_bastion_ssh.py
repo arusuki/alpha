@@ -237,8 +237,9 @@ def inside():
             run('runuser', '-u', name, '--', 'ssh', '-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes',
                 '-p', str(ssh_port), '-R', f'{share_ip}:20765:127.0.0.1:{control_port}', account + '@' + share_ip,
                 success=False)
-        pool = api('/api/bastion/keys')['keys']
-        unused = next(k for k in pool if k['public_key'] == free_key)
+        pool = api('/api/bastion/resources')['key_pool']
+        assert not pool['error'], pool['error']
+        unused = next(k for k in pool['keys'] if k['public_key'] == free_key)
         assert unused['state'] == 'free' and unused['node_id'] == 'share'
         api('/api/bastion/keys/share/' + unused['id'], {}, 'DELETE')
         assert free_key not in management('inspect')['keys'].values()

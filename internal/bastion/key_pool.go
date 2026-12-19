@@ -110,7 +110,7 @@ func ensurePoolKeys(v *keySnapshot, keys ...string) {
 	}
 }
 
-func (h *Handler) keyPool(ctx context.Context) ([]poolKey, string, error) {
+func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
 	shares, err := h.shares()
 	if err != nil {
 		return nil, "", err
@@ -197,7 +197,7 @@ func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) err
 	})
 }
 
-func (h *Handler) editMemberKey(ctx context.Context, member, key string) error {
+func (h *accessPool) editMemberKey(ctx context.Context, member, key string) error {
 	var node string
 	if err := h.DB.SQL.QueryRow("SELECT COALESCE(tailscale_id,'') FROM member_access WHERE member_id=?", member).Scan(&node); err != nil {
 		return err
@@ -268,7 +268,7 @@ func (h *Handler) editMemberKey(ctx context.Context, member, key string) error {
 }
 
 // Remove each unreferenced key once; callers retain the journal on failure.
-func (h *Handler) removeRevokedKeys(ctx context.Context, s ShareNode, revoked []map[string]any, retained map[string]bool) error {
+func (h *accessPool) removeRevokedKeys(ctx context.Context, s ShareNode, revoked []map[string]any, retained map[string]bool) error {
 	for _, row := range revoked {
 		key := row["public_key"].(string)
 		if retained[key] {

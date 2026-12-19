@@ -1,6 +1,7 @@
 package tailscale
 
 import (
+	"database/sql"
 	"net/http"
 	"strings"
 
@@ -9,11 +10,15 @@ import (
 )
 
 type Handler struct {
-	db     *platform.Database
-	client *http.Client
+	db                 *platform.Database
+	client             *http.Client
+	checkNetworkChange func(*sql.Tx) error
 }
 
-func NewHandler(db *platform.Database) *Handler { return &Handler{db: db, client: newClient()} }
+func NewHandler(db *platform.Database, checkNetworkChange func(*sql.Tx) error) *Handler {
+	return &Handler{db: db, client: newClient(), checkNetworkChange: checkNetworkChange}
+}
+
 func IsRoute(path string) bool {
 	return path == "/api/tailscale" || strings.HasPrefix(path, "/api/tailscale/")
 }

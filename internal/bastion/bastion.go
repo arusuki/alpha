@@ -5,9 +5,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -32,29 +30,29 @@ func Initialize(tx *sql.Tx) error {
 
 type Network interface {
 	platform.Module
-	Devices(context.Context) ([]tailscale.Device, error)
+	Devices(context.Context) ([]tailscale.Device, int64, error)
 	Invites(context.Context, string) ([]tailscale.Invite, error)
 	CreateInvite(context.Context, string) (tailscale.Invite, error)
 	DeleteInvite(context.Context, string) error
 }
 
 type accessPool struct {
-	DB         *platform.Database
-	Tailscale  Network
-	accessJobs accessQueue
+	RemoteCommand func(context.Context, ShareNode, commandRequest) (commandReply, error)
+	DB            *platform.Database
+	Tailscale     Network
+	accessJobs    accessQueue
 }
 
 type Handler struct {
 	accessPool
-	mu            sync.Mutex
-	KeyEditor     func(context.Context, string, string) error
-	RemoteCommand func(context.Context, ShareNode, commandRequest) (commandReply, error)
-	sshConfig     atomic.Pointer[sshSettings]
-	sshConfigErr  error
+	mu           sync.Mutex
+	KeyEditor    func(context.Context, string, string) error
+	sshConfig    atomic.Pointer[sshSettings]
+	sshConfigErr error
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	h := &Handler{accessPool: accessPool{DB: db, Tailscale: tailscale.NewHandler(db)}}
+	h := &Handler{accessPool: accessPool{DB: db, Tailscale: tailscale.NewHandler(db, requireEmptyPool)}}
 	cfg, err := h.sshSettings()
 	h.sshConfigErr = err
 	if err == nil {
@@ -219,72 +217,14 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 	if strings.HasPrefix(r.URL.Path, "/api/bastion/ssh") {
 		return h.dispatchSSH(w, r, u)
 	}
-	if r.Method == "GET" && r.URL.Path == "/api/bastion/keys" {
-		keys, problem, err := h.keyPool(r.Context())
-		return 200, map[string]any{"keys": keys, "error": problem}, err
-	}
-	if r.Method == "POST" && r.URL.Path == "/api/bastion/keys/sync" {
-		if err := httpapi.DecodeBody(w, r, &struct{}{}); err != nil {
-			return 0, nil, err
-		}
-		err := h.SyncKeys(r.Context())
-		if err == nil {
-			err = platform.Audit(h.DB.SQL, u.Username, "bastion.key.sync", JumpUser)
-		}
-		return 200, map[string]bool{"ok": err == nil}, err
-	}
-	if r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/bastion/keys/") {
-		if err := httpapi.DecodeBody(w, r, &struct{}{}); err != nil {
-			return 0, nil, err
-		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/bastion/keys/"), "/")
-		if len(parts) != 2 {
-			return 0, nil, httpapi.NewError(400, "需指定 share node 和公钥条目")
-		}
-		err := h.cleanFreeKey(r.Context(), parts[0], parts[1], u.Username)
-		return 200, map[string]bool{"ok": err == nil}, err
+	if strings.HasPrefix(r.URL.Path, "/api/bastion/keys/") {
+		return h.dispatchKeys(w, r, u.Username)
 	}
 	if tailscale.IsRoute(r.URL.Path) {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if r.Method == "PUT" {
-			var count int
-			if err := h.DB.SQL.QueryRow("SELECT count(*) FROM bastion_tailscale").Scan(&count); err != nil {
-				return 0, nil, err
-			}
-			if count > 0 {
-				// Key rotation is allowed, changing networks or clearing credentials is not.
-				fields, e := httpapi.RequestBody(w, r)
-				if e != nil {
-					return 0, nil, e
-				}
-				var old string
-				if e = h.DB.SQL.QueryRow("SELECT tailnet FROM tailscale_settings WHERE id=1").Scan(&old); e != nil {
-					return 0, nil, e
-				}
-				if httpapi.FieldString(fields, "tailnet") != old || string(fields["clear_api_token"]) == "true" {
-					return 0, nil, httpapi.NewError(409, "请先清理分享和节点池，再切换 Tailnet 或清除凭据")
-				}
-				raw, _ := json.Marshal(fields)
-				r.Body = io.NopCloser(strings.NewReader(string(raw)))
-			}
-		}
 		return h.Tailscale.Dispatch(w, r, u)
 	}
 	if r.Method == "GET" && r.URL.Path == "/api/bastion/resources" {
-		t, e := platform.Rows(h.DB.SQL, "SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name")
-		if e != nil {
-			return 0, nil, e
-		}
-		assignments, e := platform.Rows(h.DB.SQL, `SELECT a.*,m.username,m.status AS member_status FROM member_access a JOIN members m ON m.id=a.member_id ORDER BY m.created_at DESC`)
-		for _, a := range assignments {
-			delete(a, "invite_before")
-		}
-		keys, problem, poolErr := h.keyPool(r.Context())
-		if poolErr != nil {
-			return 0, nil, poolErr
-		}
-		return 200, map[string]any{"tailscale": t, "assignments": assignments, "key_pool": map[string]any{"keys": keys, "error": problem}}, e
+		return h.resources(r.Context())
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/bastion/"), "/")
 	if len(parts) == 3 && parts[0] == "members" && (parts[2] == "refresh" || parts[2] == "resolve-invite") && r.Method == "POST" {
@@ -305,24 +245,12 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 		v, e := h.Tailscale.Invites(r.Context(), parts[1])
 		return 200, map[string]any{"invites": v}, e
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if len(parts) == 2 && parts[0] == "tailscale" {
 		if r.Method == "DELETE" {
-			e := h.DB.Transaction(func(tx *sql.Tx) error {
-				var count int
-				if e := tx.QueryRow("SELECT count(*) FROM member_access WHERE tailscale_id=?", parts[1]).Scan(&count); e != nil {
-					return e
-				}
-				if count > 0 {
-					return httpapi.NewError(409, "该资源仍有关联使用者，请先回收分配")
-				}
-				if _, e := tx.Exec("DELETE FROM bastion_tailscale WHERE id=?", parts[1]); e != nil {
-					return e
-				}
-				return platform.Audit(tx, u.Username, "bastion.resource.remove", parts[1])
-			})
-			return 200, map[string]bool{"ok": e == nil}, e
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			err := h.removeShare(parts[1], u.Username)
+			return 200, map[string]bool{"ok": err == nil}, err
 		}
 		if r.Method == "PUT" {
 			var req shareUpdate
@@ -332,6 +260,50 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 			err := h.updateShare(r.Context(), parts[1], req, u.Username)
 			return 200, map[string]bool{"ok": err == nil}, err
 		}
+	}
+	return 0, nil, httpapi.NewError(404, "接口不存在")
+}
+
+func (h *accessPool) resources(ctx context.Context) (int, any, error) {
+	t, e := platform.Rows(h.DB.SQL, "SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name")
+	if e != nil {
+		return 0, nil, e
+	}
+	assignments, e := platform.Rows(h.DB.SQL, `SELECT a.*,m.username,m.status AS member_status FROM member_access a JOIN members m ON m.id=a.member_id ORDER BY m.created_at DESC`)
+	if e != nil {
+		return 0, nil, e
+	}
+	for _, a := range assignments {
+		delete(a, "invite_before")
+	}
+	keys, problem, poolErr := h.keyPool(ctx)
+	if poolErr != nil {
+		return 0, nil, poolErr
+	}
+	return 200, map[string]any{"tailscale": t, "assignments": assignments, "key_pool": map[string]any{"keys": keys, "error": problem}}, nil
+}
+
+func (h *Handler) dispatchKeys(w http.ResponseWriter, r *http.Request, actor string) (int, any, error) {
+	if r.Method == "POST" && r.URL.Path == "/api/bastion/keys/sync" {
+		if err := httpapi.DecodeBody(w, r, &struct{}{}); err != nil {
+			return 0, nil, err
+		}
+		err := h.SyncKeys(r.Context())
+		if err == nil {
+			err = platform.Audit(h.DB.SQL, actor, "bastion.key.sync", JumpUser)
+		}
+		return 200, map[string]bool{"ok": err == nil}, err
+	}
+	if r.Method == "DELETE" {
+		if err := httpapi.DecodeBody(w, r, &struct{}{}); err != nil {
+			return 0, nil, err
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/bastion/keys/"), "/")
+		if len(parts) != 2 {
+			return 0, nil, httpapi.NewError(400, "需指定 share node 和公钥条目")
+		}
+		err := h.cleanFreeKey(r.Context(), parts[0], parts[1], actor)
+		return 200, map[string]bool{"ok": err == nil}, err
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }

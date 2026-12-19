@@ -6,6 +6,7 @@ import (
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+	"project-alpha/internal/tailscale"
 )
 
 type ShareNode struct {
@@ -79,6 +80,63 @@ func (h *accessPool) shares() ([]ShareNode, error) {
 	return out, rows.Err()
 }
 
+func requireEmptyPool(tx *sql.Tx) error {
+	var inUse bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM bastion_tailscale)").Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return httpapi.NewError(409, "请先清理分享和节点池，再切换 Tailnet 或清除凭据")
+	}
+	return nil
+}
+
+func requireUnassigned(tx *sql.Tx, id string) error {
+	var member string
+	err := tx.QueryRow("SELECT member_id FROM member_access WHERE tailscale_id=? LIMIT 1", id).Scan(&member)
+	switch err {
+	case sql.ErrNoRows:
+		return nil
+	case nil:
+		return httpapi.NewError(409, "分享节点仍有关联使用者，请先回收分配")
+	default:
+		return err
+	}
+}
+
+func (h *accessPool) removeShare(id, actor string) error {
+	return h.DB.Transaction(func(tx *sql.Tx) error {
+		if err := requireUnassigned(tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM bastion_tailscale WHERE id=?", id); err != nil {
+			return err
+		}
+		return platform.Audit(tx, actor, "bastion.resource.remove", id)
+	})
+}
+
+func (candidate *ShareNode) selectDevice(devices []tailscale.Device) error {
+	for _, d := range devices {
+		if d.NodeID != candidate.ID || d.IsExternal || !d.Authorized {
+			continue
+		}
+		for _, address := range d.Addresses {
+			ip, err := platform.InternalIP(address)
+			if err != nil || candidate.SSHHost != "" && candidate.SSHHost != ip {
+				continue
+			}
+			candidate.Name = d.Hostname
+			if candidate.Name == "" {
+				candidate.Name = d.Name
+			}
+			candidate.SSHHost = ip
+			return nil
+		}
+	}
+	return httpapi.NewError(400, "请选择当前网络已授权的自有节点及其 Tailscale IP")
+}
+
 func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, actor string) error {
 	if req.Enabled == nil {
 		return httpapi.NewError(400, "需提供 enabled")
@@ -103,36 +161,17 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 		return httpapi.NewError(404, "节点池资源不存在")
 	}
 	checkNode := candidate.Enabled || req.SSHHost != nil || req.SSHPort != nil
+	identity := h.sshConfig.Load()
+	var revision int64
 	if checkNode {
-		devices, e := h.Tailscale.Devices(ctx)
-		if e != nil {
-			return e
+		devices, rev, err := h.Tailscale.Devices(ctx)
+		if err != nil {
+			return err
 		}
-		found := false
-		for _, d := range devices {
-			if d.NodeID != candidate.ID || d.IsExternal || !d.Authorized {
-				continue
-			}
-			candidate.Name = d.Hostname
-			if candidate.Name == "" {
-				candidate.Name = d.Name
-			}
-			for _, address := range d.Addresses {
-				ip, e := platform.InternalIP(address)
-				if e != nil {
-					continue
-				}
-				if candidate.SSHHost == "" {
-					candidate.SSHHost = ip
-				}
-				if candidate.SSHHost == ip {
-					found = true
-				}
-			}
+		if err := candidate.selectDevice(devices); err != nil {
+			return err
 		}
-		if !found {
-			return httpapi.NewError(400, "请选择当前网络已授权的自有节点及其 Tailscale IP")
-		}
+		revision = rev
 	}
 	if e := candidate.validateSSH(); e != nil {
 		return e
@@ -151,14 +190,24 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 	if e := candidate.validate(); e != nil {
 		return e
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	current, err := h.share(id)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if current != saved || checkNode && identity != h.sshConfig.Load() {
+		return httpapi.NewError(409, "验证期间分享节点或 SSH 配置已修改，请重新载入")
+	}
 	return h.DB.Transaction(func(tx *sql.Tx) error {
-		if exists && (saved.SSHHost != candidate.SSHHost || saved.SSHPort != candidate.SSHPort || saved.StatusPort != candidate.StatusPort) {
-			var count int
-			if e := tx.QueryRow("SELECT count(*) FROM member_access WHERE tailscale_id=?", candidate.ID).Scan(&count); e != nil {
-				return e
+		if checkNode {
+			if err := tailscale.CheckRevision(tx, revision); err != nil {
+				return err
 			}
-			if count > 0 {
-				return httpapi.NewError(409, "分享节点仍有成员引用，不能更改 SSH 或入口地址")
+		}
+		if exists && (saved.SSHHost != candidate.SSHHost || saved.SSHPort != candidate.SSHPort || saved.StatusPort != candidate.StatusPort) {
+			if err := requireUnassigned(tx, candidate.ID); err != nil {
+				return err
 			}
 		}
 		_, e := tx.Exec("INSERT INTO bastion_tailscale(id,name,enabled,ssh_host,ssh_port,status_port,control_url) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled,ssh_host=excluded.ssh_host,ssh_port=excluded.ssh_port,status_port=excluded.status_port,control_url=excluded.control_url", candidate.ID, candidate.Name, candidate.Enabled, candidate.SSHHost, candidate.SSHPort, candidate.StatusPort, candidate.ControlURL)

@@ -74,19 +74,20 @@ func (h *Handler) invoke(ctx context.Context, method, path string, body any, out
 	return nil
 }
 
-func (h *Handler) Devices(ctx context.Context) ([]Device, error) {
+func (h *Handler) Devices(ctx context.Context) ([]Device, int64, error) {
 	s, c, err := h.settings()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if c == "" {
-		return nil, httpapi.NewError(409, "请先保存 Tailscale API Key")
+		return nil, 0, httpapi.NewError(409, "请先保存 Tailscale API Key")
 	}
 	token, err := h.decrypt(c)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return h.listDevices(ctx, s, token)
+	devices, err := h.listDevices(ctx, s, token)
+	return devices, s.Revision, err
 }
 
 func (h *Handler) Invites(ctx context.Context, device string) ([]Invite, error) {

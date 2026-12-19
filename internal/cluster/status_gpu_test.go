@@ -21,7 +21,7 @@ func TestMemberGPUOverviewAndAccessBoundary(t *testing.T) {
 	requireStatus(t, selfCall(f, "GET", "/api/status/bob/gpu", token, nil), 403)
 	requireStatus(t, selfCall(f, "POST", path, token, nil), 404)
 	requireStatus(t, selfCall(f, "GET", path+"/overview", token, nil), 404)
-	for _, route := range []string{"/api/cluster/overview", "/api/cluster/nodes/" + strings.Repeat("1", 32) + "/api/gpu/overview", "/api/users", "/api/bastion/keys", "/api/gpu/overview"} {
+	for _, route := range []string{"/api/cluster/overview", "/api/cluster/nodes/" + strings.Repeat("1", 32) + "/api/gpu/overview", "/api/users", "/api/bastion/resources", "/api/gpu/overview"} {
 		requireStatus(t, selfCall(f, "GET", route, token, nil), 401)
 	}
 	overview := map[string]any{

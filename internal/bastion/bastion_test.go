@@ -24,7 +24,9 @@ type networkFake struct {
 func (f *networkFake) Dispatch(http.ResponseWriter, *http.Request, platform.User) (int, any, error) {
 	return 200, nil, nil
 }
-func (f *networkFake) Devices(context.Context) ([]tailscale.Device, error) { return nil, nil }
+
+func (f *networkFake) Devices(context.Context) ([]tailscale.Device, int64, error) { return nil, 1, nil }
+
 func (f *networkFake) Invites(context.Context, string) ([]tailscale.Invite, error) {
 	if f.invites == nil {
 		return []tailscale.Invite{}, nil

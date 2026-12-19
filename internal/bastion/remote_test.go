@@ -22,7 +22,9 @@ type deviceNetwork struct {
 	devices []tailscale.Device
 }
 
-func (n deviceNetwork) Devices(context.Context) ([]tailscale.Device, error) { return n.devices, nil }
+func (n deviceNetwork) Devices(context.Context) ([]tailscale.Device, int64, error) {
+	return n.devices, 1, nil
+}
 
 func TestShareAdmissionRequiresSSHProtocolAndOwnedDevice(t *testing.T) {
 	h, f, _ := fixture(t)
@@ -287,9 +289,15 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 	if len(pools["node-a"].Keys) != 1 {
 		t.Fatal("sync removed free entry")
 	}
-	keys, problem, err := h.keyPool(context.Background())
-	if err != nil || problem != "" || len(keys) != 2 {
-		t.Fatalf("%+v %s %v", keys, problem, err)
+	r := httptest.NewRequest("GET", "/api/bastion/resources", nil)
+	status, value, err := h.Dispatch(httptest.NewRecorder(), r, platform.User{Role: "admin"})
+	if status != 200 || err != nil {
+		t.Fatal(status, err)
+	}
+	pool := value.(map[string]any)["key_pool"].(map[string]any)
+	keys := pool["keys"].([]poolKey)
+	if pool["error"] != "" || len(keys) != 2 {
+		t.Fatalf("key pool: %+v", pool)
 	}
 	var used poolKey
 	for _, k := range keys {
@@ -360,4 +368,68 @@ func TestSSHClientOptionsAreAccepted(t *testing.T) {
 	if out, err := exec.Command(ssh, args...).CombinedOutput(); err != nil {
 		t.Fatalf("SSH client rejected management options: %v %s", err, out)
 	}
+}
+
+func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
+	for _, change := range []string{"network", "identity", "share"} {
+		t.Run(change, func(t *testing.T) {
+			h, fake, _ := fixture(t)
+			h.Tailscale = deviceNetwork{fake, []tailscale.Device{{NodeID: "node-a", Hostname: "new name", Authorized: true, Addresses: []string{"100.64.0.2"}}}}
+			before, err := h.share("node-a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.RemoteCommand = func(ctx context.Context, s ShareNode, _ commandRequest) (commandReply, error) {
+				if !h.mu.TryLock() {
+					t.Fatal("held pool lock during SSH verification")
+				}
+				h.mu.Unlock()
+				switch change {
+				case "network":
+					saveNetwork(t, NewHandler(h.DB), `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
+				case "identity":
+					h.sshConfig.Store(&sshSettings{Revision: 2})
+				case "share":
+					disabled := false
+					if err := h.updateShare(ctx, s.ID, shareUpdate{Enabled: &disabled}, "other"); err != nil {
+						t.Fatal(err)
+					}
+					before.Enabled = false
+				}
+				return commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: s.ControlURL, Keys: map[string]string{}}, nil
+			}
+			r := httptest.NewRequest("PUT", "/api/bastion/tailscale/node-a", strings.NewReader(`{"enabled":true}`))
+			r.Header.Set("Content-Type", "application/json")
+			_, _, err = h.Dispatch(httptest.NewRecorder(), r, platform.User{Role: "admin", Username: "admin"})
+			var api *httpapi.Error
+			if !errors.As(err, &api) || api.Status != 409 {
+				t.Fatalf("stale verification accepted: %v", err)
+			}
+			if saved, err := h.share(before.ID); err != nil || saved != before {
+				t.Fatalf("overwrote share: %+v %v", saved, err)
+			}
+		})
+	}
+}
+
+func saveNetwork(t *testing.T, h *Handler, body string, want int) {
+	t.Helper()
+	r := httptest.NewRequest("PUT", "/api/tailscale/settings", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	status, _, err := h.Dispatch(httptest.NewRecorder(), r, platform.User{Role: "admin", Username: "admin"})
+	var api *httpapi.Error
+	if errors.As(err, &api) {
+		status = api.Status
+	}
+	if status != want || want == 200 && err != nil {
+		t.Fatalf("got %d, want %d: %v", status, want, err)
+	}
+}
+
+func TestNetworkChangeRequiresEmptyPool(t *testing.T) {
+	fixtureHandler, _, _ := fixture(t)
+	h := NewHandler(fixtureHandler.DB)
+	saveNetwork(t, h, `{"revision":1,"tailnet":"example.com"}`, 409)
+	saveNetwork(t, h, `{"revision":1,"tailnet":"-","clear_api_token":true}`, 409)
+	saveNetwork(t, h, `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
 }

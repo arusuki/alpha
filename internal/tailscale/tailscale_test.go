@@ -43,7 +43,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.SQL.Close() })
-	h := NewHandler(db)
+	h := NewHandler(db, nil)
 	h.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("unexpected upstream call")
 		return response(500, ""), nil
@@ -137,7 +137,7 @@ func TestSettingsEncryptionPersistenceAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopened := NewHandler(db)
+	reopened := NewHandler(db, nil)
 	settings, ciphertext, err := reopened.settings()
 	if err != nil || settings.Tailnet != "T123CNTRL" || settings.Revision != 3 || ciphertext != encrypted {
 		t.Fatalf("persistence: %+v %v", settings, err)

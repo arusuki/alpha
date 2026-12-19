@@ -57,7 +57,7 @@
 | `/api/bastion/ssh/public-key?identity_file=…` | GET 查候选公钥 |
 | `/api/bastion/ssh/generate` | POST `{name}` 创建候选身份，不自动启用 |
 | `/api/bastion/ssh/identity` | DELETE `{identity_file}` 仅删除未启用的本地身份 |
-| `/api/bastion/resources`、`/api/bastion/keys` | GET 查分配和公钥引用 |
+| `/api/bastion/resources` | GET 查分配，`key_pool` 包含公钥、引用状态和查询错误 |
 | `/api/bastion/keys/sync` | POST `{}` 补齐公钥 |
 | `/api/bastion/keys/<nodeId>/<entryId>` | DELETE `{}` 移除未引用公钥 |
 | `/api/tailscale/settings` | GET 读配置，PUT `{revision,tailnet,api_token}` 保存 |

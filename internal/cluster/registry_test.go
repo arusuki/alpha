@@ -26,7 +26,11 @@ type registryNetwork struct{ release <-chan struct{} }
 func (n registryNetwork) Dispatch(http.ResponseWriter, *http.Request, platform.User) (int, any, error) {
 	return 404, nil, nil
 }
-func (n registryNetwork) Devices(context.Context) ([]tailscale.Device, error) { return nil, nil }
+
+func (n registryNetwork) Devices(context.Context) ([]tailscale.Device, int64, error) {
+	return nil, 1, nil
+}
+
 func (n registryNetwork) Invites(context.Context, string) ([]tailscale.Invite, error) {
 	return []tailscale.Invite{}, nil
 }
