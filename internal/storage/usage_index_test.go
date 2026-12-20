@@ -2,9 +2,9 @@ package storage
 
 import (
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPhysicalAttributionAndPrivacy(t *testing.T) {
@@ -22,7 +22,7 @@ func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 		t.Fatal("same directory counted twice")
 	}
 	for path, n := range a.roots {
-		s := tallySample{Watch: 1, Direct: 100}
+		s := tallySample{Direct: 100}
 		if path == "/models" {
 			s.Dirs = map[string]uint64{"team": 4}
 		}
@@ -73,18 +73,35 @@ func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 	}
 }
 
-func TestTallyEventsAndHardLinkOwnership(t *testing.T) {
+func TestNestedMountDoesNotShareAcrossPartitions(t *testing.T) {
+	resources := []diskResource{
+		{path: "/work", mount: "/", alias: "/mnt/a", id: "a"},
+		{path: "/work/data/projects", mount: "/work/data", alias: "/mnt/b", id: "b"},
+	}
+	a := newTally()
+	a.start(resources)
+	for _, dir := range a.roots {
+		a.update(dir, tallySample{Direct: 64})
+	}
+	view := a.overview(&workspaceSession{resources: resources}, []Filesystem{{Mount: "/"}, {Mount: "/work/data"}}, map[string]string{"a": "alice", "b": "bob"}, "")
+	g := view.Disks[1].byName["owner/bob"]
+	if g == nil || g.Allocated != 64 {
+		t.Fatal("non-recursive mount leaked into another partition", view.Disks[1].Groups)
+	}
+}
+
+func TestTallyRoundsAndHardLinkOwnership(t *testing.T) {
 	r := []diskResource{
 		{path: "/a", alias: "/mnt/a", kind: "可写层", mount: "/", id: "a"},
 		{path: "/b", alias: "/mnt/b", kind: "日志及容器数据", mount: "/", id: "b"},
 	}
 	a := newTally()
 	a.start(r)
-	if count := len(a.next().Paths); count != 2 {
+	if count := len(a.next(time.Now())); count != 2 {
 		t.Fatal(count)
 	}
 	links := map[fileKey]int64{{3, 10}: 4096}
-	a.complete([]tallySample{{Watch: 1, Direct: 512, Links: links}, {Watch: 2, Direct: 512, Links: links}})
+	a.complete([]tallySample{{Direct: 512, Links: links}, {Direct: 512, Links: links}})
 	view := func() *usageDisk {
 		return a.overview(&workspaceSession{resources: r}, []Filesystem{{Mount: "/", Used: 10000}}, map[string]string{"a": "alice", "b": "bob"}, "").Disks[0]
 	}
@@ -92,29 +109,21 @@ func TestTallyEventsAndHardLinkOwnership(t *testing.T) {
 	if disk.Difference != 4880 || disk.byName["shared/跨用户共享"].Allocated != 4096 {
 		t.Fatal(disk)
 	}
-	a.invalidate([]int{1, 1, 1})
-	if next := a.next(); len(next.Paths) != 1 || next.Paths[0].Alias != "/mnt/a" {
-		t.Fatal("event coalescing", next)
-	}
-	a.complete([]tallySample{{Watch: 1, Direct: 512}})
+	na := a.roots["/a"]
+	a.update(na, tallySample{Direct: 512})
 	disk = view()
 	if disk.Difference != 4880 || disk.byName["owner/bob"].Allocated != 4608 {
 		t.Fatal("link not transferred", disk)
 	}
-	a.invalidate([]int{1})
-	a.next()
-	a.complete([]tallySample{{Watch: 1, Direct: 512, Dirs: map[string]uint64{"deep": 7}}})
+	a.update(na, tallySample{Direct: 512, Dirs: map[string]uint64{"deep": 7}})
 	if view().Pending != 1 {
 		t.Fatal("unmeasured directory was shown as complete")
 	}
-	a.next()
-	a.complete([]tallySample{{Watch: -1, Direct: 64}})
+	a.update(na.children["deep"], tallySample{Failed: true})
 	if view().Gaps != 1 {
 		t.Fatal("missing coverage not reported")
 	}
-	a.invalidate([]int{1})
-	a.next()
-	a.complete([]tallySample{{Watch: 1, Direct: 512}})
+	a.update(na, tallySample{Direct: 512})
 	if disk = view(); disk.Gaps != 0 || disk.Difference != 4880 {
 		t.Fatal("removal", disk)
 	}
@@ -135,137 +144,84 @@ func TestMountPlanExcludesFilesystemRootAndMergedLayer(t *testing.T) {
 	}
 }
 
-func TestTallyRefreshesOnlyAffectedBranches(t *testing.T) {
+func TestVisibleLinksAcrossFoldAndPhysicalRoots(t *testing.T) {
 	a := newTally()
-	const alias = "/mnt/alice"
-	key := mountKey{source: "/alice"}
-	a.start([]diskResource{{path: key.source, alias: alias, id: "a"}})
-	link := &indexLink{tally: a, keys: map[string]mountKey{alias: key}}
+	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}})
+	a.addBrowserRoot("/merged", "/mnt/m")
+	root := a.roots["/data"]
+	links := map[fileKey]int64{{Device: 1, Inode: 17}: 4096}
+	a.update(a.roots["/merged"], tallySample{Links: links})
+	a.update(root, tallySample{Dirs: map[string]uint64{"x": 1, "y": 2}})
+	a.update(root.children["x"], tallySample{Links: links})
+	a.update(root.children["y"], tallySample{Links: links})
+	if root.bytes != 4096 || a.roots["/merged"].bytes != 4096 {
+		t.Fatal("browser stole physical attribution")
+	}
 	idx := newMountIndex()
-	idx.alias = alias
-	pool := workerIndexes{link: link, sources: map[mountKey]*mountIndex{key: idx}}
-	idx.publish(diskBatch{Entries: []diskStat{
-		{Name: "projects", Kind: "directory", Inode: 1},
-		{Name: "models", Kind: "directory", Inode: 2},
-	}, Complete: true})
-	idx.publish(diskBatch{Commit: true})
-	projects, models := idx.tree.find("projects"), idx.tree.find("models")
-	finish := func(samples ...tallySample) {
+	refreshTestPage(idx, "", diskStat{Name: "x", Kind: "directory", Inode: 1}, diskStat{Name: "y", Kind: "directory", Inode: 2})
+	idx.rollup(root)
+	if idx.tree.root.total != 4096 {
+		t.Fatal("folded total")
+	}
+	refreshTestPage(idx, "y", diskStat{Name: ".", Kind: "directory", Inode: 2}, diskStat{Name: "file", Kind: "file", Device: 1, Inode: 17, Bytes: 4096})
+	idx.rollup(root)
+	if idx.tree.root.total != 4096 || idx.tree.find("x").total != 0 {
+		t.Fatal("visible file charged twice")
+	}
+}
+
+func TestFailedDirectoryRetainsCreditUntilRecovery(t *testing.T) {
+	a := newTally()
+	a.start([]diskResource{{path: "/data", alias: "/mnt/d"}})
+	root := a.roots["/data"]
+	a.update(root, tallySample{Direct: 512})
+	a.update(root, tallySample{Failed: true})
+	if root.gaps != 1 || root.bytes != 512 {
+		t.Fatal(root)
+	}
+	a.update(root, tallySample{Direct: 1024})
+	if root.gaps != 0 || root.bytes != 1024 {
+		t.Fatal(root)
+	}
+}
+
+func TestSharedLinkChargesFollowOwnersAndNames(t *testing.T) {
+	s := &workspaceSession{resources: []diskResource{
+		{path: "/a", alias: "/mnt/a", mount: "/", id: "a"},
+		{path: "/b", alias: "/mnt/b", mount: "/", id: "b"},
+		{path: "/c", alias: "/mnt/c", mount: "/", id: "c"},
+	}}
+	a := newTally()
+	a.start(s.resources)
+	owners := map[string]string{"a": "alice", "b": "bob", "c": "bob"}
+	size := int64(4096)
+	view := func(member, group string) {
 		t.Helper()
-		if err := pool.consume(link, diskBatch{Tally: samples}); err != nil {
-			t.Fatal(err)
+		d := a.overview(s, []Filesystem{{Mount: "/", Used: uint64(size)}}, owners, member).Disks[0]
+		if g := d.byName[group]; d.Difference != 0 || g == nil || g.Allocated != size {
+			t.Fatalf("wrong hard link attribution for %q in %s: %+v", member, group, d)
 		}
 	}
-	if req := a.next(); len(req.Paths) != 1 || req.Paths[0].Path != "" {
-		t.Fatal(req)
+	link := func(path string) {
+		a.update(a.roots[path], tallySample{Links: map[fileKey]int64{{1, 2}: size}})
 	}
-	finish(tallySample{Watch: 1, Dirs: map[string]uint64{"projects": 1, "models": 2}})
-	dirs := map[string]uint64{}
-	for i := range 16 {
-		dirs[fmt.Sprintf("exp%d", i)] = uint64(i + 3)
+	link("/a")
+	link("/b")
+	link("/c")
+	view("", "shared/跨用户共享")
+	link("/a")
+	if a.charges.shared == nil {
+		t.Fatal("unchanged links invalidated shared credits")
 	}
-	var samples []tallySample
-	for _, p := range a.next().Paths {
-		if p.Path == "projects" {
-			samples = append(samples, tallySample{Watch: 2, Dirs: dirs})
-		} else {
-			samples = append(samples, tallySample{Watch: 3, Direct: 512})
-		}
-	}
-	finish(samples...)
-	if projects.pending == 0 || models.total != 512 {
-		t.Fatal(projects, models)
-	}
-	samples = nil
-	seen := map[string]bool{}
-	for i, p := range a.next().Paths {
-		if seen[p.Path] || !strings.HasPrefix(p.Path, "projects/exp") {
-			t.Fatal("repeated path", p)
-		}
-		seen[p.Path] = true
-		samples = append(samples, tallySample{Watch: i + 4, Direct: 4096})
-	}
-	finish(samples...)
-	if len(seen) != 16 || a.next() != nil || projects.total != 16*4096 || projects.pending != 0 {
-		t.Fatal(seen, projects)
-	}
-	unchanged := idx.version("models")
-	a.invalidate([]int{4, 4})
-	if len(a.next().Paths) != 1 {
-		t.Fatal("duplicate read")
-	}
-	links := map[fileKey]int64{{Device: 1, Inode: 70}: 1024}
-	finish(tallySample{Watch: 4, Direct: 8192, Links: links})
-	if projects.total != 17*4096+1024 || idx.version("models") != unchanged {
-		t.Fatal(projects, models)
-	}
-	a.invalidate([]int{3})
-	a.next()
-	finish(tallySample{Watch: 3, Direct: 512, Links: links})
-	a.invalidate([]int{4})
-	a.next()
-	finish(tallySample{Watch: 4, Direct: 8192})
-	if projects.total != 17*4096 || models.total != 1536 || idx.tree.root.total != a.roots[key.source].bytes {
-		t.Fatal("link ownership transfer missed a branch", projects, models)
-	}
-}
-
-func TestNestedMountDoesNotShareAcrossPartitions(t *testing.T) {
-	resources := []diskResource{
-		{path: "/work", mount: "/", alias: "/mnt/a", id: "a"},
-		{path: "/work/data/projects", mount: "/work/data", alias: "/mnt/b", id: "b"},
-	}
-	a := newTally()
-	a.start(resources)
-	for _, dir := range a.roots {
-		a.update(dir, tallySample{Watch: 1, Direct: 64})
-	}
-	view := a.overview(&workspaceSession{resources: resources}, []Filesystem{{Mount: "/"}, {Mount: "/work/data"}}, map[string]string{"a": "alice", "b": "bob"}, "")
-	g := view.Disks[1].byName["owner/bob"]
-	if g == nil || g.Allocated != 64 {
-		t.Fatal("non-recursive mount leaked into another partition", view.Disks[1].Groups)
-	}
-}
-
-func TestBusyDirectoriesLeaveRoomForBaseline(t *testing.T) {
-	a := newTally()
-	for i := range 16 {
-		name := fmt.Sprint(i)
-		a.addRoot("/"+name, name)
-	}
-	a.next()
-	samples := make([]tallySample, 16)
-	ids := make([]int, 16)
-	for i := range samples {
-		samples[i].Watch = i + 1
-		ids[i] = i + 1
-	}
-	a.complete(samples)
-	a.addRoot("/new", "new")
-	a.invalidate(ids)
-	for _, p := range a.next().Paths {
-		if p.Alias == "new" {
-			return
-		}
-	}
-	t.Fatal("hot roots starved initial traversal")
-}
-
-func TestWatchReusedWithinBatchIsNotRetired(t *testing.T) {
-	a := newTally()
-	a.addRoot("/one", "one")
-	a.addRoot("/two", "two")
-	a.next()
-	a.complete([]tallySample{{Watch: 10}, {Watch: 11}})
-	a.invalidate([]int{10, 11})
-	a.next()
-	a.complete([]tallySample{{Watch: 12}, {Watch: 10}})
-	next := a.next()
-	if next == nil || len(next.Retire) != 1 || next.Retire[0] != 11 {
-		t.Fatal("retiring a live watch", next)
-	}
-	a.invalidate([]int{10})
-	if req := a.next(); len(req.Paths) != 1 || req.Paths[0].Alias != "two" {
-		t.Fatal(req)
-	}
+	view("b", "shared/跨用户共享")
+	owners["a"] = "bob"
+	view("a", "owner/bob")
+	owners["a"] = "alice"
+	view("a", "shared/跨用户共享")
+	size *= 2
+	link("/c")
+	view("", "shared/跨用户共享")
+	a.update(a.roots["/a"], tallySample{})
+	view("a", "owner/bob")
+	view("", "owner/bob")
 }

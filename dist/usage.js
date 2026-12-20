@@ -207,5 +207,5 @@ const Usage = (() => {
       return `<li><div>${name}</div><span>${size==null?'—':(r.gaps?'≈ ':r.pending||r.errors?'≥ ':'')+fmt(size)}</span><span>${share}</span><time>${date}</time></li>`;
     }).join('')||'<li class="usage-empty">此目录没有文件</li>';
   }
-  return {drawChart,files,time,interactions};
+  return {drawChart,files,time,interactions,sync,text,identity,amount};
 })();

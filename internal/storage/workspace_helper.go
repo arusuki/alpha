@@ -56,7 +56,7 @@ func openBelow(fd int, path, label string) (*os.File, error) {
 // WorkspaceHelper runs inside the resource-limited operations container.
 func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 1 && args[0] == "index" {
-		return watchWorkspace(ctx)
+		return surveyWorkspace(ctx)
 	}
 	if len(args) != 4 || args[0] != "list" {
 		return fmt.Errorf("需要操作、挂载别名、相对目录和偏移量")

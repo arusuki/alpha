@@ -9,22 +9,9 @@ import (
 type diskStat struct {
 	Name            string
 	Kind            string
-	Inode           uint64
-	Device          uint64
+	Device, Inode   uint64
 	Bytes, Modified int64
-	Failed, Linked  bool
-}
-
-type diskBatch struct {
-	Tally            []tallySample
-	Dirty            []int
-	Alias, Failure   string
-	MoveFrom, MoveTo string
-	Directory        string
-	Entries          []diskStat
-	Commit, Complete bool
-	Response         string
-	Missed           int
+	Failed          bool
 }
 
 // The worker keeps one tree per mounted source. A file with multiple names
@@ -34,7 +21,7 @@ type diskEntry struct {
 	children              map[string]*diskEntry
 	order                 []*diskEntry
 	name, kind            string
-	inode                 uint64
+	device, inode         uint64
 	modified, own, total  int64
 	errors, pending, gaps int
 	failed, expanded      bool
@@ -44,14 +31,14 @@ type diskEntry struct {
 
 type diskTree struct {
 	root     *diskEntry
-	files    map[uint64]*diskEntry
-	links    map[uint64]map[*diskEntry]bool
+	files    map[fileKey]*diskEntry
+	links    map[fileKey]map[*diskEntry]bool
 	revision uint64
 	at       float64
 }
 
 func newDiskTree() *diskTree {
-	return &diskTree{root: &diskEntry{kind: "directory", pending: 1, children: map[string]*diskEntry{}}, files: map[uint64]*diskEntry{}, links: map[uint64]map[*diskEntry]bool{}}
+	return &diskTree{root: &diskEntry{kind: "directory", pending: 1, children: map[string]*diskEntry{}}, files: map[fileKey]*diskEntry{}, links: map[fileKey]map[*diskEntry]bool{}}
 }
 
 func (t *diskTree) find(path string) *diskEntry {
@@ -91,6 +78,9 @@ func (n *diskEntry) markPending(delta int) {
 }
 
 func (t *diskTree) stat(n *diskEntry, s diskStat) {
+	if n.modified == s.Modified && n.failed == s.Failed && n.own == s.Bytes {
+		return
+	}
 	n.modified = s.Modified
 	delta := 0
 	if n.failed != s.Failed {
@@ -106,27 +96,31 @@ func (t *diskTree) stat(n *diskEntry, s diskStat) {
 }
 
 func (t *diskTree) file(n *diskEntry, s diskStat) {
-	first := t.files[s.Inode]
+	id := fileKey{s.Device, s.Inode}
+	first := t.files[id]
 	if first == nil {
-		t.files[s.Inode] = n
+		t.files[id] = n
 		t.stat(n, s)
 		return
 	}
 	if first != n {
-		if t.links[s.Inode] == nil {
-			t.links[s.Inode] = map[*diskEntry]bool{}
+		if t.links[id] == nil {
+			t.links[id] = map[*diskEntry]bool{}
 		}
-		t.links[s.Inode][n] = true
+		t.links[id][n] = true
+	}
+	if first.own == s.Bytes && first.modified == s.Modified && n.modified == s.Modified {
+		return
 	}
 	t.stat(first, s)
-	for link := range t.links[s.Inode] {
+	for link := range t.links[id] {
 		link.modified = s.Modified
 		t.adjust(link, 0, 0)
 	}
 }
 
 func (t *diskTree) unlink(n *diskEntry) {
-	id := n.inode
+	id := fileKey{n.device, n.inode}
 	links := t.links[id]
 	if t.files[id] == n {
 		delete(t.files, id)
@@ -149,7 +143,7 @@ func (t *diskTree) remove(n *diskEntry) {
 	for _, child := range n.children {
 		t.remove(child)
 	}
-	if n.kind == "file" {
+	if n.kind != "directory" {
 		t.unlink(n)
 	}
 	n.parent.markPending(-n.pending)
@@ -158,79 +152,52 @@ func (t *diskTree) remove(n *diskEntry) {
 	t.adjust(n.parent, -n.total, -n.errors)
 }
 
-func (t *diskTree) move(from, to string) {
-	n := t.find(from)
-	parent, name := filepath.Split(to)
-	destination := t.find(strings.TrimSuffix(parent, "/"))
-	if n == nil || destination == nil {
-		return
-	}
-	if old := destination.children[name]; old != nil {
-		t.remove(old)
-	}
-	delete(n.parent.children, n.name)
-	n.parent.markPending(-n.pending)
-	n.parent.markGaps(-n.gaps)
-	t.adjust(n.parent, -n.total, -n.errors)
-	n.name, n.parent = name, destination
-	destination.children[name] = n
-	destination.markPending(n.pending)
-	destination.markGaps(n.gaps)
-	t.adjust(destination, n.total, n.errors)
-}
-
-// Report when a directory placeholder may need a background subtotal.
-func (t *diskTree) apply(batch diskBatch) bool {
-	if batch.MoveFrom != "" {
-		t.move(batch.MoveFrom, batch.MoveTo)
-		return true
-	}
-	parent := t.find(batch.Directory)
-	if parent == nil {
-		return false
-	}
-	if !parent.expanded && len(parent.children) == 0 {
-		parent.markPending(1 - parent.pending)
+// Only publish complete listings. A name absent from a successful
+// enumeration is a deletion even if it never produced an event.
+func (t *diskTree) replace(parent *diskEntry, entries []diskStat) {
+	if !parent.expanded {
+		parent.markPending(-parent.pending)
 		parent.markGaps(-parent.gaps)
-	}
-	if batch.Complete && !parent.expanded {
 		parent.expanded = true
-		parent.markPending(-1)
 		t.adjust(parent, 0, 0)
 	}
-	refresh := false
-	for _, s := range batch.Entries {
+	seen := make(map[string]bool, len(entries))
+	for _, s := range entries {
 		if s.Name == "." {
 			parent.inode = s.Inode
 			t.stat(parent, s)
 			continue
 		}
-		n := parent.children[s.Name]
-		if n != nil && (n.inode != s.Inode || n.kind != s.Kind) {
+		seen[s.Name] = true
+		t.put(parent, s)
+	}
+	for name, n := range parent.children {
+		if !seen[name] {
 			t.remove(n)
-			n = nil
-		}
-		if s.Kind == "" {
-			continue
-		}
-		if n == nil {
-			n = &diskEntry{parent: parent, name: s.Name, inode: s.Inode, kind: s.Kind}
-			if s.Kind == "directory" {
-				n.children = map[string]*diskEntry{}
-				n.markPending(1)
-			}
-			parent.children[s.Name] = n
-		}
-		if s.Kind == "file" {
-			t.file(n, s)
-		} else {
-			if s.Kind == "directory" && !n.expanded {
-				refresh = true
-			}
-			t.stat(n, s)
 		}
 	}
-	return refresh
+}
+
+func (t *diskTree) put(parent *diskEntry, s diskStat) {
+	n := parent.children[s.Name]
+	if n != nil && (n.inode != s.Inode || n.device != s.Device || n.kind != s.Kind) {
+		t.remove(n)
+		n = nil
+	}
+	if n == nil {
+		n = &diskEntry{parent: parent, name: s.Name, inode: s.Inode, device: s.Device, kind: s.Kind}
+		if s.Kind == "directory" {
+			n.children = map[string]*diskEntry{}
+			n.markPending(1)
+		}
+		parent.children[s.Name] = n
+		t.adjust(parent, 0, 0)
+	}
+	if s.Kind != "directory" {
+		t.file(n, s)
+	} else if !n.expanded && n.pending != 0 && !n.failed {
+		t.stat(n, s)
+	}
 }
 
 func (n *diskEntry) row() object {
@@ -268,11 +235,11 @@ func (n *diskEntry) page(offset int) object {
 		return out
 	}
 	end := min(offset+100, len(ordered))
-	chart := object{"entries": rows(ordered[:min(6, len(ordered))]), "allocated": n.total, "errors": n.errors, "pending": n.pending, "gaps": n.gaps}
+	chart := object{"entries": rows(ordered[:min(6, len(ordered))]), "allocated": n.total, "errors": n.errors, "pending": n.pending, "gaps": n.gaps, "observed_at": n.observed}
 	return object{"entries": rows(ordered[min(offset, end):end]), "more": end < len(ordered), "measurement": chart, "observed_at": n.observed}
 }
 
-// Reattach only previously enumerated directories after a broken event stream.
+// Restore only previously enumerated directories after a reconnect.
 func (n *diskEntry) expandedPaths(path string, paths []string) []string {
 	for _, c := range n.children {
 		if !c.expanded {
@@ -283,13 +250,4 @@ func (n *diskEntry) expandedPaths(path string, paths []string) []string {
 		paths = c.expandedPaths(child, paths)
 	}
 	return paths
-}
-
-func (n *diskEntry) setObserved(at float64) {
-	n.observed = at
-	for _, child := range n.children {
-		if child.expanded {
-			child.setObserved(at)
-		}
-	}
 }

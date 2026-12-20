@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 )
 
 type usageOverview struct {
+	Poll     *pollStatus  `json:"poll,omitempty"`
 	Revision string       `json:"revision"`
 	Disks    []*usageDisk `json:"disks"`
 	Updated  int64        `json:"updated"`
@@ -85,19 +87,20 @@ func (b *attribution) identity(id string) string {
 	return "未归属 · " + id[:min(8, len(id))]
 }
 
-func (b *attribution) group(refs []diskResource) (kind, name string) {
+type sourceGroup struct{ kind, name string }
+
+func (b *attribution) group(refs []diskResource) sourceGroup {
 	first := refs[0]
-	name = b.identity(first.id)
-	kind = "owner"
+	group := sourceGroup{"owner", b.identity(first.id)}
 	if first.id == "" {
-		kind = "host"
+		group.kind = "host"
 	}
 	for _, r := range refs[1:] {
-		if b.identity(r.id) != name {
-			return "shared", "跨用户共享"
+		if b.identity(r.id) != group.name {
+			return sourceGroup{"shared", "跨用户共享"}
 		}
 	}
-	return kind, name
+	return group
 }
 
 func (b *attribution) references(path string) []diskResource {
@@ -118,16 +121,13 @@ func (b *attribution) references(path string) []diskResource {
 	return refs
 }
 
-func (b *attribution) add(refs []diskResource, bytes int64, pending, gaps int, label string) {
-	if len(refs) == 0 {
-		return
-	}
+func (b *attribution) add(refs []diskResource, group sourceGroup, bytes int64, pending, gaps int, label string) {
 	r := refs[0]
 	disk := b.disks[r.mount]
 	if disk == nil {
 		return
 	}
-	kind, name := b.group(refs)
+	kind, name := group.kind, group.name
 	key := kind + "/" + name
 	g := disk.byName[key]
 	if g == nil {
@@ -178,43 +178,59 @@ func (b *attribution) add(refs []diskResource, bytes int64, pending, gaps int, l
 	g.Lines = append(g.Lines, line)
 }
 
-func (b *attribution) summarize(a *tallyIndex) {
-	// A multiply linked file has a single accounting owner in the tree.
-	// Move it into the shared group if a second owner also references it.
-	deduct := map[string]int64{}
-	for _, f := range a.files {
+// Cache only physical credits. Each viewer's permissions apply afterwards.
+type linkCharges struct {
+	groups map[*scanLane]sourceGroup
+	shared map[*scanLane]int64
+}
+
+func (c *linkCharges) sharedBytes(files map[fileKey]*usageLink, groups map[*scanLane]sourceGroup) map[*scanLane]int64 {
+	if c.shared != nil && maps.Equal(c.groups, groups) {
+		return c.shared
+	}
+	shared := map[*scanLane]int64{}
+	for _, f := range files {
 		if len(f.names) < 2 {
 			continue
 		}
-		first := a.byAlias[f.first.root().name]
-		if len(b.refs[first]) == 0 {
-			continue
-		}
-		roots := map[string]bool{}
-		var refs []diskResource
+		first := f.first.lane
+		group := groups[first]
 		for n := range f.names {
-			path := a.byAlias[n.root().name]
-			if !roots[path] && len(b.refs[path]) != 0 {
-				roots[path] = true
-				refs = append(refs, b.references(path)...)
+			if group.kind == "shared" || groups[n.lane] != group {
+				shared[first] += f.bytes
+				break
 			}
 		}
-		if kind, _ := b.group(refs); kind == "shared" {
-			deduct[first] += f.bytes
-			b.add(refs, f.bytes, 0, 0, "跨用户硬链接")
+	}
+	c.groups, c.shared = groups, shared
+	return shared
+}
+
+func (b *attribution) summarize(a *tallyIndex) {
+	groups := make(map[*scanLane]sourceGroup, len(b.refs))
+	sources := make(map[*usageDir][]diskResource, len(b.refs))
+	for path := range b.refs {
+		if n := a.roots[path]; n != nil {
+			sources[n] = b.references(path)
+			groups[n.lane] = b.group(sources[n])
 		}
 	}
-	for path := range b.refs {
-		n := a.roots[path]
-		if n != nil {
-			b.add(b.references(path), n.bytes-deduct[path], n.pending, n.gaps, "")
+	shared := a.charges.sharedBytes(a.files, groups)
+	for n, refs := range sources {
+		deduct := shared[n.lane]
+		if deduct != 0 {
+			b.add(refs, sourceGroup{"shared", "跨用户共享"}, deduct, 0, 0, "跨用户硬链接")
 		}
+		b.add(refs, groups[n.lane], n.bytes-deduct, n.pending, n.gaps, "")
 	}
 }
 
 func (a *tallyIndex) overview(s *workspaceSession, disks []Filesystem, owners map[string]string, member string) *usageOverview {
 	b := attribution{owners: owners, member: member}
 	result := &usageOverview{Revision: fmt.Sprint(a.revision), Updated: a.updated, Disks: b.prepare(disks, s.resources)}
+	if member == "" {
+		result.Poll = a.pollStatus(time.Now())
+	}
 	b.summarize(a)
 	for _, d := range result.Disks {
 		if s.Changed {
@@ -274,7 +290,7 @@ func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, mem
 }
 
 func (h *Handler) usageQuery(ctx context.Context, q workspaceRequest, member string) (int, any, error) {
-	if !q.validRead() || q.Container != "" || q.Path != "" || q.Expand || q.Offset != 0 || q.Source != 0 {
+	if !q.validRead() || q.Container != "" || q.Path != "" || q.Expand || q.Refresh || q.Offset != 0 || q.Source != 0 {
 		return 0, nil, httpapi.NewError(400, "整盘查询参数无效")
 	}
 	s := h.workspaceNode.current.Load()

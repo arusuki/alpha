@@ -2,15 +2,14 @@ package storage
 
 import (
 	"context"
-	"encoding/binary"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
+
+func refreshTestPage(idx *mountIndex, path string, entries ...diskStat) {
+	idx.refresh(&scanJob{view: idx, path: path, sample: tallySample{Entries: entries}})
+}
 
 func TestIndexesSharedByWorkerNotSession(t *testing.T) {
 	p, d := workspacePlatform(t)
@@ -22,16 +21,7 @@ func TestIndexesSharedByWorkerNotSession(t *testing.T) {
 	target := node.current.Load().Targets[0]
 	key := target.key(target.Sources[0])
 	idx := node.indexes.get(id, key, true)
-	node.indexes.mu.Lock()
-	merged := node.indexes.link.tally.roots[key.source]
-	node.indexes.mu.Unlock()
-	if key.instance == "" || merged != nil {
-		t.Fatal("browsing a merged root started a second physical traversal")
-	}
-	idx.publish(diskBatch{Entries: []diskStat{{Name: "weights", Inode: 1, Kind: "file", Bytes: 1024}}, Complete: true})
-	if !idx.publish(diskBatch{Commit: true}) {
-		t.Fatal("initial view needs directory subtotals")
-	}
+	refreshTestPage(idx, "", []diskStat{{Name: "weights", Inode: 1, Kind: "file", Bytes: 1024}}...)
 	q := object{"action": "list", "container": target.ID, "session": id}
 	first := p.Expect(200, "POST", workspaceRoute, q, nil)
 	q["session"] = p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)["session"]
@@ -53,30 +43,29 @@ func TestIndexesSharedByWorkerNotSession(t *testing.T) {
 
 func TestTreeIncrementalHardLinksAndMoves(t *testing.T) {
 	idx := newMountIndex()
-	idx.publish(diskBatch{Entries: []diskStat{{Name: "a", Kind: "directory", Inode: 1}, {Name: "b", Kind: "directory", Inode: 2}, {Name: "c", Kind: "directory", Inode: 3}}, Complete: true})
+	refreshTestPage(idx, "", []diskStat{{Name: "a", Kind: "directory", Inode: 1}, {Name: "b", Kind: "directory", Inode: 2}, {Name: "c", Kind: "directory", Inode: 3}}...)
 	for _, name := range []string{"a", "b"} {
-		idx.publish(diskBatch{Directory: name, Entries: []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 512}}, Complete: true})
+		refreshTestPage(idx, name, []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 512}}...)
 	}
-	idx.publish(diskBatch{Commit: true})
 	tree := idx.tree
 	if tree.root.total != 512 || tree.root.pending != 1 {
 		t.Fatal(tree.root)
 	}
 	untouched := idx.version("c")
 	changed := idx.version("a")
-	idx.publish(diskBatch{Directory: "b", Entries: []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 4096}}})
+	j := &scanJob{path: "b", view: idx}
+	j.merge(tallySample{More: true, Entries: []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 4096}}})
 	if tree.root.total != 512 {
-		t.Fatal("partially published write")
+		t.Fatal("partial write")
 	}
-	if idx.publish(diskBatch{Commit: true}) {
-		t.Fatal("file write requested a full tree rollup")
-	}
+	j.merge(tallySample{})
+	idx.refresh(j)
 	if tree.root.total != 4096 || idx.version("c") != untouched || idx.version("a") == changed {
 		t.Fatal(tree.root)
 	}
-	idx.publish(diskBatch{Directory: "a", Entries: []diskStat{{Name: "link"}}})
-	idx.publish(diskBatch{MoveFrom: "b", MoveTo: "a/moved"})
-	idx.publish(diskBatch{Commit: true})
+	refreshTestPage(idx, "a", diskStat{Name: "moved", Kind: "directory", Inode: 2})
+	refreshTestPage(idx, "", diskStat{Name: "a", Kind: "directory", Inode: 1})
+	refreshTestPage(idx, "a/moved", diskStat{Name: "link", Kind: "file", Inode: 5, Bytes: 4096})
 	if tree.root.total != 4096 || tree.find("a/moved").total != 4096 || tree.find("b") != nil {
 		t.Fatal(tree.root)
 	}
@@ -88,23 +77,20 @@ func TestTreeIncrementalHardLinksAndMoves(t *testing.T) {
 
 func TestWaitForRevisionOnlyWakesAffectedPath(t *testing.T) {
 	idx := newMountIndex()
-	idx.publish(diskBatch{Entries: []diskStat{{Name: "one", Kind: "directory", Inode: 1}, {Name: "two", Kind: "directory", Inode: 2}}, Complete: true})
-	idx.publish(diskBatch{Commit: true})
+	refreshTestPage(idx, "", []diskStat{{Name: "one", Kind: "directory", Inode: 1}, {Name: "two", Kind: "directory", Inode: 2}}...)
 	version := idx.version("one")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	done := make(chan bool, 1)
 	go func() { done <- idx.wait(ctx, "one", version) }()
 	file := diskStat{Name: "new", Kind: "file", Inode: 4, Bytes: 512}
-	idx.publish(diskBatch{Directory: "two", Entries: []diskStat{file}})
-	idx.publish(diskBatch{Commit: true})
+	refreshTestPage(idx, "two", file)
 	select {
 	case <-done:
 		t.Fatal("sibling change caused refresh")
 	case <-time.After(20 * time.Millisecond):
 	}
-	idx.publish(diskBatch{Directory: "one", Entries: []diskStat{file}})
-	idx.publish(diskBatch{Commit: true})
+	refreshTestPage(idx, "one", file)
 	if !<-done {
 		t.Fatal("missed notification")
 	}
@@ -113,17 +99,11 @@ func TestWaitForRevisionOnlyWakesAffectedPath(t *testing.T) {
 	}
 }
 
-func TestOverflowAndSourceIsolation(t *testing.T) {
-	var watcher indexMonitor
-	var buf [unix.SizeofInotifyEvent]byte
-	binary.NativeEndian.PutUint32(buf[4:], unix.IN_Q_OVERFLOW)
-	if watcher.collect(buf[:], nil) != errEventsLost {
-		t.Fatal("queue overflow ignored")
-	}
+func TestSourceIsolation(t *testing.T) {
 	a, b := workspaceTarget{ID: "a", started: "before"}, workspaceTarget{ID: "b", started: "now"}
 	src := workspaceSource{source: "/srv/models", Destination: "/workspace"}
 	if a.key(src) != b.key(src) {
-		t.Fatal("same backing directory watched twice")
+		t.Fatal("same backing directory counted twice")
 	}
 	src.Destination = "/"
 	if a.key(src) == b.key(src) {
@@ -131,53 +111,24 @@ func TestOverflowAndSourceIsolation(t *testing.T) {
 	}
 }
 
-func TestOverlappingMountsShareOneKernelWatch(t *testing.T) {
-	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer unix.Close(fd)
-	monitor := &indexMonitor{fd: fd, byID: map[int]map[*diskWatcher]*watchedDirectory{}}
-	outer := &diskWatcher{indexMonitor: monitor, root: "/mnt/test/workspace"}
-	inner := &diskWatcher{indexMonitor: monitor, root: "/mnt/test/data"}
-	root := t.TempDir()
-	dir, err := os.Open(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
-	a := outer.add(dir, "nested", 1)
-	b := inner.add(dir, "", 1)
-	if a.wd < 0 || a.wd != b.wd || len(monitor.byID) != 1 {
-		t.Fatal("expected one kernel watch")
-	}
-	notify := func(name string) map[*diskWatcher]*watchEvents {
-		t.Helper()
-		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
+func TestRestoreWaitsForCompleteParent(t *testing.T) {
+	key := mountKey{source: "/a"}
+	link := &indexLink{aliases: map[mountKey]string{key: "/mnt/a"}, tally: newTally()}
+	idx := link.browse(key, []string{"wide", "wide/inside"})
+	run := func(s tallySample) {
+		req := link.tally.next(time.Now())
+		if len(req) != 1 || !link.tally.complete([]tallySample{s}) {
+			t.Fatal(req)
 		}
-		buf := make([]byte, 4096)
-		n, err := unix.Read(fd, buf)
-		if err != nil {
-			t.Fatal(err)
-		}
-		events := map[*diskWatcher]*watchEvents{}
-		if err = monitor.collect(buf[:n], events); err != nil {
-			t.Fatal(err)
-		}
-		return events
 	}
-	events := notify("first")
-	if len(events) != 2 || !events[outer].dirty[a]["first"] || !events[inner].dirty[b]["first"] {
-		t.Fatal("change did not reach both cached directories")
+	run(tallySample{Entries: []diskStat{{Name: "wide", Kind: "directory", Inode: 1}}})
+	run(tallySample{More: true, Entries: []diskStat{{Name: ".", Kind: "directory", Inode: 1}}})
+	if idx.pages["wide/inside"] != nil {
+		t.Fatal("child launched early")
 	}
-	outer.remove(a)
-	events = notify("second")
-	if len(events) != 1 || events[inner] == nil || !events[inner].dirty[b]["second"] {
-		t.Fatal("removing one reference dropped the other watch")
-	}
-	inner.remove(b)
-	if len(monitor.byID) != 0 {
-		t.Fatal("unreferenced watch retained")
+	run(tallySample{Entries: []diskStat{{Name: "inside", Kind: "directory", Inode: 2}}})
+	run(tallySample{Entries: []diskStat{{Name: ".", Kind: "directory", Inode: 2, Bytes: 4096}}})
+	if n := idx.tree.find("wide/inside"); n == nil || !n.expanded || n.total != 4096 {
+		t.Fatal(n)
 	}
 }

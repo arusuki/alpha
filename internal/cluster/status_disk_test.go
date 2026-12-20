@@ -29,13 +29,13 @@ func TestMemberDiskProxyAccessBoundary(t *testing.T) {
 	calls := 0
 	w, server := worker(t, strings.Repeat("1", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 		calls++
-		if r.Method != "GET" || r.URL.RequestURI() != "/api/member-disk?container=mine&offset=100&path=data&session=current&source=1" || user.ID != id || user.Username != "member:alice" || user.Role != "viewer" {
+		if r.Method != "GET" || r.URL.RequestURI() != "/api/member-disk?container=mine&offset=100&path=data&refresh=true&session=current&source=1" || user.ID != id || user.Username != "member:alice" || user.Role != "viewer" {
 			t.Errorf("unexpected member disk request: %s %+v", r.URL, user)
 		}
 		return 200, map[string]any{"entries": []any{}}, nil
 	}))
 	add(t, f, w, server, "Disk node")
-	query := "?node_id=" + w.ID + "&container=mine&path=data&offset=100&session=current&source=1"
+	query := "?node_id=" + w.ID + "&container=mine&path=data&offset=100&session=current&source=1&refresh=true"
 	requireStatus(t, selfCall(f, "GET", path+query, token, nil), 200)
 	for _, bad := range []string{"", "?node_id=bad", query + "&node_id=" + w.ID, query + "&owner=bob", query + "&hours=72", query + "&url=http://other", query + "&%ZZ=1"} {
 		requireStatus(t, selfCall(f, "GET", path+bad, token, nil), 400)

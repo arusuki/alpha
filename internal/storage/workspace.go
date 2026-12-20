@@ -43,6 +43,8 @@ type workspaceRequest struct {
 	Offset    int    `json:"offset"`
 	After     string `json:"after"`
 	Expand    bool   `json:"expand"`
+	Refresh   bool   `json:"refresh"`
+	Interval  int    `json:"interval_minutes"`
 }
 
 const sessionFormat = `{{.Id}} {{.State.Status}} {{index .Config.Labels "project-alpha.storage-workspace"}} {{index .Config.Labels "project-alpha.storage-workspace.mounts"}}`
@@ -58,17 +60,17 @@ func (node *nodeWorkspace) existing(ctx context.Context, owner string) (*workspa
 	}
 	fields := strings.Fields(out)
 	if len(fields) != 4 || !containerPattern.MatchString(fields[0]) || fields[2] != owner || !containerPattern.MatchString(fields[3]) {
-		return nil, fmt.Errorf("无法确认同名运维容器归属，已保留原容器")
+		return nil, fmt.Errorf("无法确认同名采集容器归属，已保留原容器")
 	}
 	if fields[1] != "running" {
-		return nil, fmt.Errorf("节点运维容器未就绪，请稍后重试")
+		return nil, fmt.Errorf("节点采集容器未就绪，请稍后重试")
 	}
 	return &workspaceSession{Session: fields[0], digest: fields[3]}, nil
 }
 
 func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
-		return 0, nil, httpapi.NewError(403, "仅管理员可使用节点运维容器")
+		return 0, nil, httpapi.NewError(403, "仅管理员可使用节点采集容器")
 	}
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "请求方法无效")
@@ -78,6 +80,10 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 		return 0, nil, err
 	}
 	switch q.Action {
+	case "recheck":
+		return h.recheck(q)
+	case "poll":
+		return h.configurePoll(q)
 	case "usage":
 		return h.usageQuery(r.Context(), q, "")
 	case "list":
@@ -86,11 +92,11 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 		}
 		return h.workspaceNode.readDirectory(r.Context(), q)
 	case "open", "sync":
-		if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 || q.Expand || q.After != "" {
-			return 0, nil, httpapi.NewError(400, "节点运维容器由整个节点共享，不能指定单个挂载")
+		if q.Container != "" || q.Path != "" || q.Source != 0 || q.Offset != 0 || q.Expand || q.After != "" || q.Refresh || q.Interval != 0 {
+			return 0, nil, httpapi.NewError(400, "节点采集容器由整个节点共享，不能指定单个挂载")
 		}
 	default:
-		return 0, nil, httpapi.NewError(400, "不支持的运维操作")
+		return 0, nil, httpapi.NewError(400, "不支持的存储操作")
 	}
 	status, session, err := h.manageWorkspace(r.Context(), user.Username, q)
 	if err != nil {
@@ -139,20 +145,26 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	} else if node.indexes.connected(existing.Session) {
 		node.remember(existing, plan)
 	} else {
-		return 0, nil, httpapi.NewError(409, "同名运维容器尚未退出，请稍后重试")
+		return 0, nil, httpapi.NewError(409, "同名采集容器尚未退出，请稍后重试")
+	}
+	if existing != nil && (!existing.Changed || q.Action != "sync" && len(existing.Targets) > 0) {
+		return 200, existing, nil
+	}
+	interval, err := readPollInterval(h.db.Directory)
+	if err != nil {
+		return 0, nil, err
 	}
 	if existing != nil {
-		// The first workload can populate an empty workspace without disrupting any terminal.
-		if !existing.Changed || q.Action != "sync" && len(existing.Targets) > 0 {
-			return 200, existing, nil
-		}
 		if err := h.stopWorkspace(ctx, actor, existing); err != nil {
 			return 0, nil, err
 		}
 	}
+	node.indexes.mu.Lock()
+	node.indexes.interval = interval
+	node.indexes.mu.Unlock()
 	s, err := node.launch(ctx, owner, plan)
 	if err != nil {
-		return 0, nil, httpapi.NewError(409, "启动节点运维容器失败，请检查本机镜像 "+plan.image+" 和挂载权限："+err.Error())
+		return 0, nil, httpapi.NewError(409, "启动节点采集容器失败，请检查本机镜像 "+plan.image+" 和挂载权限："+err.Error())
 	}
 	err = platform.Audit(h.db.SQL, actor, "storage.workspace.open", s.Session+" / "+plan.digest)
 	return 201, s, err
@@ -178,7 +190,7 @@ func (h *Handler) stopWorkspace(ctx context.Context, actor string, s *workspaceS
 		defer conn.Close()
 	}
 	if _, err := node.docker(ctx, "rm", "-f", s.Session); err != nil && !strings.Contains(err.Error(), "No such container") {
-		return httpapi.NewError(409, "关闭节点运维容器失败："+err.Error())
+		return httpapi.NewError(409, "关闭节点采集容器失败："+err.Error())
 	}
 	node.current.Store(nil)
 	return platform.Audit(h.db.SQL, actor, "storage.workspace.close", s.Session)
@@ -189,7 +201,7 @@ func validWorkspacePath(path string) bool {
 }
 
 func (q workspaceRequest) validRead() bool {
-	return q.After == "" || (len(q.After) < 100 && q.Offset == 0 && !q.Expand)
+	return q.Interval == 0 && !(q.Refresh && q.Expand) && (q.After == "" || len(q.After) < 100 && q.Offset == 0 && !q.Expand && !q.Refresh)
 }
 
 type resolvedSource struct {
@@ -220,7 +232,7 @@ func (s *workspaceSession) resolve(ctx context.Context, node *nodeWorkspace, q w
 			return resolvedSource{}, httpapi.NewError(400, "请选择已挂载的存储来源")
 		}
 		src := target.Sources[q.Source]
-		resolved := resolvedSource{alias: src.Alias, key: target.key(src)}
+		resolved := resolvedSource{alias: src.alias, key: target.key(src)}
 		if q.After != "" {
 			return resolved, nil
 		}
@@ -249,18 +261,20 @@ func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest
 		}
 		return 200, object{"changed": changed}, nil
 	}
-	idx.firstPage(ctx)
-	cached, revision, failure := idx.view(q)
+	cached, revision, failure := idx.page(ctx, q)
+	if !node.indexes.connected(session.Session) {
+		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
+	}
 	if cached != nil {
 		return 200, cached, nil
 	}
 	out, err := node.docker(ctx, "exec", session.Session, opsHelper, "workspace-helper", "list", source.alias, q.Path, strconv.Itoa(q.Offset))
 	if err != nil {
-		return 0, nil, httpapi.NewError(409, "无法读取目录，请检查路径、权限和运维容器状态："+err.Error())
+		return 0, nil, httpapi.NewError(409, "无法读取目录，请检查路径、权限和采集容器状态："+err.Error())
 	}
 	var result object
 	if json.Unmarshal([]byte(out), &result) != nil || result["entries"] == nil {
-		return 0, nil, httpapi.NewError(502, "运维容器返回的目录格式无效")
+		return 0, nil, httpapi.NewError(502, "采集容器返回的目录格式无效")
 	}
 	result["observed_at"] = platform.Now()
 	result["revision"] = revision

@@ -25,18 +25,20 @@ type mountIndex struct {
 	tree       *diskTree
 	generation string
 	ready      bool
-	missed     int
+	dirty      bool
+	pages      map[string]*scanJob
 	failure    string
 	changed    chan struct{}
 	alias      string
-	commands   chan<- indexRequest
+	queue      pageQueue
+	tally      *tallyIndex
 	pending    map[string]bool
-	building   []diskBatch
 	restore    []string
+	resume     map[string][]string
 }
 
 func newMountIndex() *mountIndex {
-	return &mountIndex{tree: newDiskTree(), pending: map[string]bool{}, generation: platform.RandomHex(12), changed: make(chan struct{})}
+	return &mountIndex{tree: newDiskTree(), pages: map[string]*scanJob{}, pending: map[string]bool{}, generation: platform.RandomHex(12), changed: make(chan struct{})}
 }
 
 func (idx *mountIndex) signal() {
@@ -49,60 +51,19 @@ func (idx *mountIndex) fail(message string) {
 	defer idx.mu.Unlock()
 	if idx.ready {
 		idx.restore = idx.tree.root.expandedPaths("", nil)
+		for _, waiting := range idx.resume {
+			idx.restore = append(idx.restore, waiting...)
+		}
 	}
 	idx.ready = false
 	idx.tree = nil
-	idx.building = nil
+	idx.tally = nil
+	idx.queue = nil
+	clear(idx.pages)
+
 	clear(idx.pending)
 	idx.failure = message
 	idx.signal()
-}
-
-func (idx *mountIndex) publish(batch diskBatch) bool {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if !batch.Commit {
-		if !idx.ready {
-			idx.tree.apply(batch)
-			return false
-		}
-		idx.building = append(idx.building, batch)
-		return false
-	}
-	idx.tree.at = platform.Now()
-	if !idx.ready {
-		idx.tree.root.setObserved(idx.tree.at)
-	}
-	refresh := !idx.ready
-	for _, change := range idx.building {
-		if idx.tree.apply(change) {
-			refresh = true
-		}
-	}
-	idx.building = nil
-	idx.ready = true
-	idx.restore = nil
-	idx.missed = batch.Missed
-	idx.tree.revision++
-	if batch.Response != "" {
-		path := batch.Response[1:]
-		delete(idx.pending, path)
-	}
-	idx.signal()
-	return refresh
-}
-
-func (idx *mountIndex) request(path string) bool {
-	if idx.pending[path] {
-		return true
-	}
-	select {
-	case idx.commands <- indexRequest{Alias: idx.alias, Path: path}:
-		idx.pending[path] = true
-		return true
-	default:
-		return false
-	}
 }
 
 func (idx *mountIndex) version(path string) string {
@@ -120,6 +81,8 @@ func (idx *mountIndex) version(path string) string {
 }
 
 func (idx *mountIndex) wait(ctx context.Context, path, after string) bool {
+	job := idx.subscribe(path)
+	defer idx.unsubscribe(job)
 	timer := time.NewTimer(20 * time.Second)
 	defer timer.Stop()
 	for {
@@ -156,6 +119,22 @@ func (idx *mountIndex) firstPage(ctx context.Context) {
 	}
 }
 
+func (idx *mountIndex) page(ctx context.Context, q workspaceRequest) (object, string, string) {
+	idx.firstPage(ctx)
+	page, version, failure := idx.view(q)
+	if q.Refresh && page != nil && page["measuring"] == true {
+		// A large page can outlast this request. Its building revision lets the
+		// normal subscription pick up completion without a second refresh.
+		wait, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if idx.wait(wait, q.Path, version) {
+			q.Refresh = false
+			return idx.view(q)
+		}
+	}
+	return page, version, failure
+}
+
 func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
@@ -164,15 +143,16 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	}
 	n := idx.tree.find(q.Path)
 	if n == nil {
-		if q.Expand && idx.request(q.Path) {
+		if q.Expand {
+			idx.enqueue(q.Path)
 			return nil, idx.version(q.Path), ""
 		}
 		return nil, idx.version(q.Path), "此目录不在当前索引中"
 	}
-	if !n.expanded && !n.failed || q.Expand && n.hasFrontier() {
-		if !idx.request(q.Path) {
-			return nil, idx.version(q.Path), "正在处理其他目录，请稍后再试"
-		}
+	if q.Refresh {
+		idx.reload(q.Path)
+	} else if !n.expanded && !n.failed || q.Expand && n.hasFrontier() {
+		idx.enqueue(q.Path)
 	}
 	version := idx.version(q.Path)
 	if n.failed {
@@ -183,7 +163,6 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	}
 	result := n.page(q.Offset)
 	result["revision"] = version
-	result["unwatched"] = idx.missed
 	result["can_expand"] = n.hasFrontier()
 	result["measuring"] = idx.pending[q.Path]
 	return result, version, ""
@@ -198,36 +177,8 @@ func (n *diskEntry) hasFrontier() bool {
 	return false
 }
 
-// A background change affects only the first unexpanded ancestor on its path.
-func (t *diskTree) boundary(u *usageDir) (*diskEntry, *usageDir) {
-	if u.parent == nil {
-		return t.root, u
-	}
-	n, parent := t.boundary(u.parent)
-	if n == nil || !n.expanded {
-		return n, parent
-	}
-	child := n.children[u.name]
-	if child == nil || child.kind != "directory" || child.inode != u.inode {
-		return nil, nil
-	}
-	return child, u
-}
-
-func (idx *mountIndex) refreshBranch(u *usageDir) {
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if !idx.ready {
-		return
-	}
-	n, dir := idx.tree.boundary(u)
-	if n != nil && !n.expanded && idx.tree.rollup(n, dir) {
-		idx.tree.revision++
-		idx.signal()
-	}
-}
-
-// After a browser expansion several new placeholders may need subtotals.
+// Replace only the placeholder at the boundary of the visible tree. A
+// directory with file rows already has its own inode accounting.
 func (idx *mountIndex) rollup(root *usageDir) {
 	if root == nil {
 		return
@@ -237,13 +188,53 @@ func (idx *mountIndex) rollup(root *usageDir) {
 	if !idx.ready {
 		return
 	}
-	if idx.tree.rollup(idx.tree.root, root) {
-		idx.tree.revision++
+	if !idx.dirty && !root.lane.dirty {
+		return
+	}
+	idx.dirty = false
+	root.lane.dirty = false
+	idx.tree.revision++
+	if idx.tree.rollup(idx.tree.root, root, idx.tree.linkOffsets(root)) {
 		idx.signal()
 	}
 }
 
-func (t *diskTree) rollup(n *diskEntry, u *usageDir) bool {
+// Collapsed subtrees carry physical credits. A browser counts each
+// linked inode once in its own mount, preferring a visible file row.
+func (t *diskTree) linkOffsets(root *usageDir) map[*usageDir]int64 {
+	offsets := map[*usageDir]int64{}
+	for id, f := range root.lane.files {
+		var local *usageDir
+		if f.first.root() == root {
+			local = f.first
+		} else {
+			for n := range f.names {
+				if n.root() == root && (local == nil || n.location().Path < local.location().Path) {
+					local = n
+				}
+			}
+		}
+		if local == nil {
+			continue
+		}
+		delta := f.bytes
+		if t.files[id] != nil {
+			delta = 0
+		}
+		if local == f.first {
+			delta -= f.bytes
+		}
+		if delta == 0 {
+			continue
+		}
+		for n := local; n != nil; n = n.parent {
+			offsets[n] += delta
+		}
+	}
+	return offsets
+}
+
+func (t *diskTree) rollup(n *diskEntry, u *usageDir, offsets map[*usageDir]int64) bool {
 	if !n.expanded {
 		if !u.ready || n.failed {
 			return false
@@ -252,20 +243,21 @@ func (t *diskTree) rollup(n *diskEntry, u *usageDir) bool {
 		if u.pending != 0 {
 			pending = 1
 		}
-		if n.own == u.bytes && n.pending == pending && n.gaps == u.gaps {
+		bytes := u.bytes + offsets[u]
+		if n.own == bytes && n.pending == pending && n.gaps == u.gaps {
 			return false
 		}
 		t.at = platform.Now()
 		n.markPending(pending - n.pending)
 		n.markGaps(u.gaps - n.gaps)
-		t.adjust(n, u.bytes-n.own, 0)
-		n.own = u.bytes
+		t.adjust(n, bytes-n.own, 0)
+		n.own = bytes
 		return true
 	}
 	changed := false
 	for name, dir := range u.children {
 		child := n.children[name]
-		if child != nil && child.kind == "directory" && child.inode == dir.inode && t.rollup(child, dir) {
+		if child != nil && child.kind == "directory" && child.inode == dir.inode && t.rollup(child, dir, offsets) {
 			changed = true
 		}
 	}

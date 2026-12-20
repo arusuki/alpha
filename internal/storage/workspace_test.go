@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,6 +140,10 @@ func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
 	id := first["session"]
 	if len(first["targets"].([]any)) != 2 {
 		t.Fatal(first)
+	}
+	targets := httpapi.JSONText(first["targets"])
+	if !strings.Contains(targets, `"destination":"/workspace"`) || strings.Contains(targets, `"alias"`) || strings.Contains(targets, "/mnt/") || strings.Contains(targets, "/srv/") {
+		t.Fatal("expected only container paths", targets)
 	}
 	p.Expect(201, "POST", "/api/users", object{"username": "second", "password": "Another-password-123", "role": "admin"}, nil)
 	p.Login(false, "second", "Another-password-123")
@@ -291,7 +296,7 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 		}
 		if name == "one" {
 			source = root
-			checkpoint = filepath.Join(createTestProjects(t, root), "exp7", "checkpoint")
+			checkpoint = filepath.Join(root, "docs", "checkpoint")
 		}
 		raw, err := node.docker(ctx, "run", "--detach", "--rm", "--pull", "never", "--network", "none", "--label", label, "--mount", "type=bind,src="+root+",dst=/workspace", "alpine:latest", "sleep", "90")
 		if err != nil {
@@ -311,10 +316,12 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	if len(s.Targets) != 2 {
 		t.Fatal(s.Targets)
 	}
+	waitForWorkspaceUsage(t, &node.indexes, source)
 	for _, size := range []int{0, 65536, 1} {
 		if err := os.WriteFile(checkpoint, make([]byte, size), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		p.Expect(200, "POST", workspaceRoute, object{"action": "recheck", "session": id}, nil)
 		waitForWorkspaceUsage(t, &node.indexes, source)
 	}
 	for i, name := range []string{"one", "two"} {
@@ -331,7 +338,7 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	}
 	for _, target := range s.Targets {
 		for _, src := range target.Sources {
-			if _, err := node.docker(ctx, "exec", id, "touch", src.Alias+"/no-write"); err == nil {
+			if _, err := node.docker(ctx, "exec", id, "touch", src.alias+"/no-write"); err == nil {
 				t.Fatal("writable ops mount")
 			}
 		}
@@ -343,7 +350,11 @@ func waitForWorkspaceUsage(t *testing.T, pool *workerIndexes, root string) {
 	var want int64
 	if err := filepath.WalkDir(root, func(path string, _ os.DirEntry, err error) error {
 		if err == nil {
-			want += allocatedBlocks(t, path)
+			var st syscall.Stat_t
+			if err := syscall.Lstat(path, &st); err != nil {
+				return err
+			}
+			want += st.Blocks * 512
 		}
 		return err
 	}); err != nil {
@@ -363,12 +374,14 @@ func waitForWorkspaceUsage(t *testing.T, pool *workerIndexes, root string) {
 			t.Fatal("missing physical source", root)
 		}
 		got, pending, gaps, changed := n.bytes, n.pending, n.gaps, a.changed
+		finished := !a.cycle.finished.IsZero()
 		pool.mu.Unlock()
-		if got == want && pending == 0 && gaps == 0 {
+		if finished && got == want && pending == 0 && gaps == 0 {
 			return
 		}
 		select {
 		case <-changed:
+		case <-time.After(50 * time.Millisecond):
 		case <-deadline:
 			t.Fatalf("got %d bytes, %d pending, %d gaps, want %d", got, pending, gaps, want)
 		}

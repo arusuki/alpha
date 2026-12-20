@@ -32,6 +32,8 @@ func memberDirectory(query url.Values) (workspaceRequest, error) {
 			q.Offset, err = strconv.Atoi(v[0])
 		case "after":
 			q.After = v[0]
+		case "refresh":
+			q.Refresh, err = strconv.ParseBool(v[0])
 		case "expand":
 			q.Expand, err = strconv.ParseBool(v[0])
 		default:
@@ -134,16 +136,12 @@ func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) 
 	if err != nil {
 		return 0, nil, err
 	}
-	sources := make([]object, len(target.Sources))
-	for i, source := range target.Sources {
-		sources[i] = object{"destination": source.Destination}
-	}
 	usage, _, err := s.diskUsage(r.Context(), session, "", id)
 	if err != nil {
 		return 0, nil, err
 	}
 	return 200, object{
-		"targets": []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": sources}},
+		"targets": []object{{"id": target.ID, "owner": strings.TrimPrefix(user.Username, "member:"), "sources": target.Sources}},
 		"session": session.Session, "usage": usage,
 	}, nil
 }

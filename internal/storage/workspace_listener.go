@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/gob"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -16,17 +15,16 @@ import (
 )
 
 type indexLink struct {
-	session  string
-	tally    *tallyIndex
-	conn     net.Conn
-	starts   chan indexRequest
-	commands chan indexRequest
-	keys     map[string]mountKey
-	aliases  map[mountKey]string
-	done     chan struct{}
+	session string
+	tally   *tallyIndex
+	conn    net.Conn
+
+	aliases map[mountKey]string
+	done    chan struct{}
 }
 
 type workerIndexes struct {
+	interval time.Duration
 	mu       sync.Mutex
 	sources  map[mountKey]*mountIndex
 	tracking bool
@@ -43,10 +41,9 @@ func (pool *workerIndexes) get(session string, key mountKey, start bool) *mountI
 	}
 	idx := pool.sources[key]
 	if idx == nil && start {
-		idx = newMountIndex()
-		idx.alias, idx.commands = link.aliases[key], link.commands
+		idx = link.browse(key, nil)
 		pool.sources[key] = idx
-		link.starts <- indexRequest{Alias: idx.alias, Start: true}
+		link.tally.addBrowserRoot(key.source, idx.alias)
 	}
 	return idx
 }
@@ -67,18 +64,19 @@ func (pool *workerIndexes) done() <-chan struct{} {
 }
 
 func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
-	link := &indexLink{tally: newTally(), session: s.Session, conn: conn, keys: map[string]mountKey{}, aliases: map[mountKey]string{}, done: make(chan struct{})}
+	link := &indexLink{tally: newTally(), session: s.Session, conn: conn, aliases: map[mountKey]string{}, done: make(chan struct{})}
 	for _, t := range s.Targets {
 		for _, src := range t.Sources {
 			key := t.key(src)
-			link.aliases[key] = src.Alias
-			link.keys[src.Alias] = key
+			link.aliases[key] = src.alias
 		}
 	}
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
-	link.starts = make(chan indexRequest, len(link.aliases))
-	link.commands = make(chan indexRequest, 16)
+
+	if pool.interval > 0 {
+		link.tally.cycle.interval = pool.interval
+	}
 	if pool.sources == nil {
 		pool.sources = map[mountKey]*mountIndex{}
 	}
@@ -88,13 +86,13 @@ func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
 			delete(pool.sources, key)
 			continue
 		}
-		idx := newMountIndex()
-		idx.alias, idx.commands, idx.restore = alias, link.commands, prev.restore
-		pool.sources[key] = idx
-		link.starts <- indexRequest{Alias: alias, Start: true, Restore: idx.restore}
+		pool.sources[key] = link.browse(key, prev.restore)
 	}
 	if pool.tracking {
 		link.tally.start(s.resources)
+	}
+	for key, idx := range pool.sources {
+		link.tally.addBrowserRoot(key.source, idx.alias)
 	}
 	pool.link = link
 	pool.wg.Go(func() { pool.send(link) })
@@ -105,7 +103,7 @@ func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
 		if pool.link != link {
 			return
 		}
-		log.Printf("节点目录监听中断：%v", err)
+		log.Printf("节点目录复查中断：%v", err)
 		pool.disconnect().Close()
 	})
 }
@@ -129,33 +127,48 @@ func (pool *workerIndexes) disconnect() net.Conn {
 	return conn
 }
 
+func (link *indexLink) browse(key mountKey, restore []string) *mountIndex {
+	idx := newMountIndex()
+	idx.alias, idx.tally = link.aliases[key], link.tally
+	idx.restore = restore
+	idx.resume = map[string][]string{}
+	for _, path := range restore {
+		parent, _ := filepath.Split(path)
+		parent = strings.TrimSuffix(parent, "/")
+		idx.resume[parent] = append(idx.resume[parent], path)
+	}
+	link.tally.views = append(link.tally.views, idx)
+	idx.schedule("", true)
+	link.tally.kick()
+	return idx
+}
+
 func (pool *workerIndexes) send(link *indexLink) {
 	var next <-chan time.Time
-	encoder := json.NewEncoder(link.conn)
+	var deadline time.Time
+	encoder := gob.NewEncoder(link.conn)
 	for {
-		var req indexRequest
 		select {
 		case <-link.done:
 			return
 		case <-link.tally.wake:
-			if next == nil {
-				next = time.After(60 * time.Millisecond)
-			}
-			continue
 		case <-next:
 			next = nil
 			pool.mu.Lock()
-			req.Tally = link.tally.next()
+			paths := link.tally.next(time.Now())
 			pool.mu.Unlock()
-			if req.Tally == nil {
-				continue
+			if len(paths) > 0 && encoder.Encode(paths) != nil {
+				link.conn.Close()
+				return
 			}
-		case req = <-link.starts:
-		case req = <-link.commands:
 		}
-		if encoder.Encode(req) != nil {
-			link.conn.Close()
-			return
+		pool.mu.Lock()
+		delay := link.tally.delay(time.Now())
+		pool.mu.Unlock()
+		due := time.Now().Add(delay)
+		if delay >= 0 && (next == nil || due.Before(deadline)) {
+			deadline = due
+			next = time.After(delay)
 		}
 	}
 }
@@ -163,11 +176,11 @@ func (pool *workerIndexes) send(link *indexLink) {
 func (pool *workerIndexes) receive(link *indexLink) error {
 	decoder := gob.NewDecoder(bufio.NewReaderSize(link.conn, 256*1024))
 	for {
-		var batch diskBatch
-		if err := decoder.Decode(&batch); err != nil {
+		var samples []tallySample
+		if err := decoder.Decode(&samples); err != nil {
 			return err
 		}
-		if err := pool.consume(link, batch); err != nil {
+		if err := pool.consume(link, samples); err != nil {
 			return err
 		}
 	}
@@ -200,13 +213,13 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	}
 	id := strings.TrimSpace(out)
 	if !containerPattern.MatchString(id) {
-		return nil, fmt.Errorf("Docker 未返回运维容器完整 ID")
+		return nil, fmt.Errorf("Docker 未返回采集容器完整 ID")
 	}
 	listener.SetDeadline(time.Now().Add(5 * time.Second))
 	conn, err := listener.AcceptUnix()
 	if err != nil {
 		_, _ = node.docker(context.Background(), "rm", "-f", id)
-		return nil, fmt.Errorf("运维容器未连接到 worker：%w", err)
+		return nil, fmt.Errorf("采集容器未连接到 worker：%w", err)
 	}
 	s := &workspaceSession{Session: id, Targets: plan.targets, digest: plan.digest, resources: plan.resources}
 	node.indexes.attach(s, conn)
@@ -236,7 +249,7 @@ func (h *Handler) Start(parent context.Context) {
 			}
 			_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
 			if err != nil {
-				log.Printf("节点只读运维容器暂不可用：%v", err)
+				log.Printf("节点只读采集容器暂不可用：%v", err)
 				select {
 				case <-ctx.Done():
 					return
@@ -258,7 +271,7 @@ func (h *Handler) Close() {
 	defer node.lifecycle.Unlock()
 	if s := node.current.Load(); s != nil && node.indexes.connected(s.Session) {
 		if err := h.stopWorkspace(context.Background(), "worker", s); err != nil {
-			log.Printf("关闭运维容器：%v", err)
+			log.Printf("关闭采集容器：%v", err)
 		}
 	}
 	if conn := node.indexes.detach(); conn != nil {
@@ -267,50 +280,17 @@ func (h *Handler) Close() {
 	node.indexes.wg.Wait()
 }
 
-func (pool *workerIndexes) consume(link *indexLink, b diskBatch) error {
+func (pool *workerIndexes) consume(link *indexLink, samples []tallySample) error {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	if pool.link != link {
 		return net.ErrClosed
 	}
-	if len(b.Dirty) != 0 {
-		link.tally.invalidate(b.Dirty)
-		return nil
+	if !link.tally.complete(samples) {
+		return fmt.Errorf("目录用量响应与请求不符")
 	}
-	if len(b.Tally) != 0 {
-		if !link.tally.complete(b.Tally) {
-			return fmt.Errorf("目录用量响应与请求不符")
-		}
-		for dir := range link.tally.affected {
-			key, ok := link.keys[dir.root().name]
-			if idx := pool.sources[key]; ok && idx != nil && !dir.dead {
-				idx.refreshBranch(dir)
-			}
-		}
-		clear(link.tally.affected)
-		return nil
-	}
-	key := link.keys[b.Alias]
-	idx := pool.sources[key]
-	if idx == nil || idx.alias != b.Alias {
-		return fmt.Errorf("监听来源无效")
-	}
-	if b.Failure != "" {
-		idx.fail(b.Failure)
-		return nil
-	}
-	refresh := idx.publish(b)
-	if b.Commit && (refresh || b.Response != "") {
-		root := link.tally.roots[key.source]
-		if b.Response != "" && root != nil && root.gaps > 0 {
-			idx.mu.Lock()
-			link.tally.foreground(root, idx.tree.root)
-			idx.mu.Unlock()
-			link.tally.kick()
-		}
-		if refresh {
-			idx.rollup(root)
-		}
+	for key, idx := range pool.sources {
+		idx.rollup(link.tally.roots[key.source])
 	}
 	return nil
 }

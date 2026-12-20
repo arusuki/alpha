@@ -25,7 +25,7 @@ var dockerName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 type workspaceSource struct {
 	Destination string `json:"destination"`
-	Alias       string `json:"alias"`
+	alias       string
 	source      string
 }
 
@@ -190,7 +190,7 @@ func workspaceImage() string {
 func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 	executable, err := os.Executable()
 	if err != nil || !validMountSource(executable) || strings.HasSuffix(executable, " (deleted)") {
-		return nil, fmt.Errorf("无法挂载当前运维程序，请重启 worker 后重试")
+		return nil, fmt.Errorf("无法挂载当前采集程序，请重启 worker 后重试")
 	}
 	args := []string{
 		"run", "--rm", "--pull", "never", "--read-only", "--network", "none",

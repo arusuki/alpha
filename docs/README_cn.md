@@ -38,7 +38,7 @@ go build -o bin/project-alpha ./cmd/project-alpha
 
 进入节点，打开**存储**，查看分区剩余空间。管理员可以选择运行中的容器，点击目录名或环图查看下一级。成员在自己的状态页打开**存储用量**。
 
-浏览容器文件需要在计算节点安装 Docker CLI，授予 worker 账号访问 Docker daemon 的权限，并准备[运维镜像](records.md#浏览在线文件)。
+浏览容器文件需要在计算节点安装 Docker CLI，授予 worker 账号访问 Docker daemon 的权限，并准备[采集镜像](records.md#只读挂载)。
 
 ## 文档
 

@@ -49,6 +49,7 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	call(query+d.ids[1], 403)
 	mine := query + d.ids[0]
 	call(mine+"&source=1", 200)
+	call(mine+"&source=1&refresh=true", 200)
 	before := d.started[d.ids[0]]
 	d.started[d.ids[0]] = "replaced"
 	call("", 409)
@@ -57,7 +58,7 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	call(mine+"&after=old", 409)
 	d.started[d.ids[0]] = before
 	call("?session="+d.id+"&usage=1", 200)
-	for _, invalid := range []string{"&source=-1", "&source=0&source=1", "&path=../etc", "&usage_only=true&refresh_usage=true", "&owner=bob", "&action=sync"} {
+	for _, invalid := range []string{"&refresh=invalid", "&refresh=true&expand=true", "&refresh=true&after=old", "&source=-1", "&source=0&source=1", "&path=../etc", "&usage_only=true&refresh_usage=true", "&owner=bob", "&action=sync"} {
 		call(mine+invalid, 400)
 	}
 	p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": d.ids[0], "owner": "bob"}, nil)
