@@ -8,7 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
+
+	"project-alpha/internal/updater"
 
 	"project-alpha/internal/httpapi"
 )
@@ -100,12 +101,7 @@ func (m *Manager) Webhook(w http.ResponseWriter, r *http.Request) (int, any, err
 		Repository struct {
 			FullName string `json:"full_name"`
 		} `json:"repository"`
-		Release struct {
-			Tag        string    `json:"tag_name"`
-			Draft      bool      `json:"draft"`
-			Prerelease bool      `json:"prerelease"`
-			Published  time.Time `json:"published_at"`
-		} `json:"release"`
+		Release updater.Release `json:"release"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return 0, nil, httpapi.NewError(400, "GitHub webhook JSON 无效")

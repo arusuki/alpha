@@ -81,8 +81,7 @@ func Initialize(tx *sql.Tx) error {
 		return err
 	}
 	raw, _ := json.Marshal(defaults())
-	_, err = tx.Exec("INSERT INTO container_settings VALUES(1,?)", string(raw))
-	return err
+	return platform.InitializeContainerSettings(tx, string(raw))
 }
 
 type (
@@ -91,13 +90,8 @@ type (
 )
 
 func (h *Handler) config() (Config, error) {
-	var raw string
 	var c Config
-	err := h.db.SQL.QueryRow("SELECT value FROM container_settings WHERE id=1").Scan(&raw)
-	if err != nil {
-		return c, err
-	}
-	if err = json.Unmarshal([]byte(raw), &c); err != nil {
+	if err := platform.ContainerSettings(h.db.SQL, &c); err != nil {
 		return c, err
 	}
 	return c, c.validate()

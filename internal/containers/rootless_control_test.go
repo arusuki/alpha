@@ -90,3 +90,20 @@ func TestRootlessOtherControlError(t *testing.T) {
 		t.Fatal("unrelated error misreported as unsupported command", err)
 	}
 }
+
+func TestServiceControlRejectsTruncatedSuccess(t *testing.T) {
+	socket := t.TempDir() + "/control.sock"
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("{}" + strings.Repeat(" ", 4<<20)))
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+	_, err = callServiceControl(t.Context(), ServiceConfig{ControlSocket: socket}, []string{"status"})
+	if err == nil || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatal("oversized response accepted", err)
+	}
+}

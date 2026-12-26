@@ -26,7 +26,7 @@ type bootstrapRequest struct {
 	ServicesOnly                       bool
 }
 
-func bootstrapRelease(ctx context.Context, o options, r release, g github, out io.Writer) error {
+func bootstrapRelease(ctx context.Context, o options, r Release, g github, out io.Writer) error {
 	dir, err := os.MkdirTemp(o.binDir, ".alpha-bootstrap-")
 	if err != nil {
 		return err
@@ -122,39 +122,14 @@ func runRelease(ctx context.Context, path string, out io.Writer) error {
 	if err = json.Unmarshal(raw, &req); err != nil {
 		return err
 	}
-	if req.Format != 1 || !filepath.IsAbs(req.BinDir) || !filepath.IsAbs(req.Directory) || !repoPattern.MatchString(req.Repo) || ValidateTag(req.Tag) != nil {
-		return fmt.Errorf("invalid release bootstrap request")
-	}
-	switch req.Role {
-	case "control", "worker", "registry", "share-node":
-	default:
-		return fmt.Errorf("invalid release bootstrap role")
-	}
-	bootstrap := filepath.Dir(path)
-	if filepath.Dir(bootstrap) != req.BinDir || !strings.HasPrefix(filepath.Base(bootstrap), ".alpha-bootstrap-") {
-		return fmt.Errorf("invalid release bootstrap directory")
-	}
-	archive := filepath.Join(bootstrap, "release.tar.gz")
-	hash, err := fileHash(archive)
+	archive, err := req.verifiedArchive(path)
 	if err != nil {
 		return err
 	}
-	if hash != req.ArchiveHash {
-		return fmt.Errorf("release archive checksum changed; nothing installed")
-	}
 	o := options{role: req.Role, directory: req.Directory, binDir: req.BinDir, repo: req.Repo, tag: req.Tag, servicesOnly: req.ServicesOnly, command: req.Command}
-	var plan *ServicePlan
-	if req.ServicePlan != "" {
-		if req.ServicePlan != filepath.Join(req.Directory, "update-service.json") {
-			return fmt.Errorf("invalid bootstrap service plan path")
-		}
-		plan, err = ReadServicePlan(req.ServicePlan)
-		if err != nil {
-			return err
-		}
-		if plan.Prepared != nil || plan.Command != req.Command || plan.Directory != req.Directory || filepath.Dir(plan.Executable) != req.BinDir || plan.Role != req.Role || plan.Repo != req.Repo || plan.Tag != "" && plan.Tag != req.Tag || plan.ServicesOnly && !req.ServicesOnly {
-			return fmt.Errorf("bootstrap service plan changed; prepare again")
-		}
+	plan, err := req.installPlan()
+	if err != nil {
+		return err
 	}
 	stage := req.Stage
 	if !filepath.IsAbs(stage) || filepath.Dir(stage) != req.BinDir || !strings.HasPrefix(filepath.Base(stage), ".alpha-stage-") {
@@ -208,4 +183,45 @@ func runRelease(ctx context.Context, path string, out io.Writer) error {
 		}
 	}
 	return run(ctx, o, github{}, out)
+}
+
+func (req bootstrapRequest) installPlan() (*ServicePlan, error) {
+	if req.ServicePlan == "" {
+		return nil, nil
+	}
+	if req.ServicePlan != filepath.Join(req.Directory, "update-service.json") {
+		return nil, fmt.Errorf("invalid bootstrap service plan path")
+	}
+	plan, err := ReadServicePlan(req.ServicePlan)
+	if err != nil {
+		return nil, err
+	}
+	if plan.Prepared != nil || plan.Command != req.Command || plan.Directory != req.Directory || filepath.Dir(plan.Executable) != req.BinDir || plan.Role != req.Role || plan.Repo != req.Repo || plan.Tag != "" && plan.Tag != req.Tag || plan.ServicesOnly && !req.ServicesOnly {
+		return nil, fmt.Errorf("bootstrap service plan changed; prepare again")
+	}
+	return plan, nil
+}
+
+func (req bootstrapRequest) verifiedArchive(path string) (string, error) {
+	if req.Format != 1 || !filepath.IsAbs(req.BinDir) || !filepath.IsAbs(req.Directory) || !repoPattern.MatchString(req.Repo) || ValidateTag(req.Tag) != nil {
+		return "", fmt.Errorf("invalid release bootstrap request")
+	}
+	switch req.Role {
+	case "control", "worker", "registry", "share-node":
+	default:
+		return "", fmt.Errorf("invalid release bootstrap role")
+	}
+	bootstrap := filepath.Dir(path)
+	if filepath.Dir(bootstrap) != req.BinDir || !strings.HasPrefix(filepath.Base(bootstrap), ".alpha-bootstrap-") {
+		return "", fmt.Errorf("invalid release bootstrap directory")
+	}
+	archive := filepath.Join(bootstrap, "release.tar.gz")
+	hash, err := fileHash(archive)
+	if err != nil {
+		return "", err
+	}
+	if hash != req.ArchiveHash {
+		return "", fmt.Errorf("release archive checksum changed; nothing installed")
+	}
+	return archive, nil
 }

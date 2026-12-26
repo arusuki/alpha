@@ -96,19 +96,15 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 			return err
 		}
 		err = h.db.Transaction(func(tx *sql.Tx) error {
-			var raw string
-			if err := tx.QueryRow("SELECT value FROM container_settings WHERE id=1").Scan(&raw); err != nil {
-				return err
-			}
 			var current Config
-			if err := json.Unmarshal([]byte(raw), &current); err != nil {
+			if err := platform.ContainerSettingsTx(tx, &current); err != nil {
 				return err
 			}
 			if current != original {
 				return fmt.Errorf("容器配置已被其他进程修改，请重新运行导入")
 			}
 			value, _ := json.Marshal(cfg)
-			if _, err := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", string(value)); err != nil {
+			if err := platform.SetContainerSettings(tx, string(value)); err != nil {
 				return err
 			}
 			return platform.SaveManaged(tx, record, "cli")

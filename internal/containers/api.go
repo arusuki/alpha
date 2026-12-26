@@ -139,7 +139,7 @@ func (q containerRequest) settings(cfg Config) (int, any, error) {
 		}
 		err = h.db.Transaction(func(tx *sql.Tx) error {
 			raw, _ := json.Marshal(next)
-			if _, e := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", string(raw)); e != nil {
+			if e := platform.SetContainerSettings(tx, string(raw)); e != nil {
 				return e
 			}
 			return platform.Audit(tx, user.Username, "container.settings", "修改容器创建配置")

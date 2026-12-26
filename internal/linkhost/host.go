@@ -417,8 +417,8 @@ func lockState() (*os.File, error) {
 // Resolve the worker setting only for comparison. Privileged Docker calls use
 // the canonical socket pinned in the root-owned installation record.
 func configuredSocket(db *platform.Database) (string, error) {
-	var endpoint string
-	if err := db.SQL.QueryRow("SELECT json_extract(value,'$.endpoint') FROM container_settings WHERE id=1").Scan(&endpoint); err != nil {
+	endpoint, err := platform.ContainerEndpoint(db.SQL)
+	if err != nil {
 		return "", err
 	}
 	return trustedSocket(endpoint)

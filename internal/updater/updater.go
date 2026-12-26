@@ -222,7 +222,7 @@ type updateRun struct {
 	lock, binLock    *os.File
 	schema           int
 	installed, stage string
-	release          release
+	release          Release
 	files            []binary
 	configured       *configuredUpdater
 	containers       *containerPlan
@@ -329,7 +329,7 @@ func (u *updateRun) checkInstallation(ctx context.Context) error {
 func (u *updateRun) selectRelease(ctx context.Context, g github) error {
 	o := u.options
 	var err error
-	var r release
+	var r Release
 	if o.prepared != nil {
 		if err := o.prepared.validate(o.binDir); err != nil {
 			return err
@@ -607,7 +607,7 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 		if containers == nil {
 			return migrate()
 		}
-		rollback, err := containers.apply(ctx, o.binDir, o.docker, out)
+		prior, err := containers.apply(ctx, o.binDir, o.docker, out)
 		if err != nil {
 			return err
 		}
@@ -615,17 +615,17 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 			if errors.Is(err, errMigrationUncertain) {
 				return err
 			}
-			return errors.Join(err, rollback())
+			return errors.Join(err, prior.restore())
 		}
 		return nil
 	}
 	installCommit := func() error {
-		rollback, err := configured.apply(o.binDir, out)
+		prior, err := configured.apply(o.binDir, out)
 		if err != nil {
 			return err
 		}
 		if err = commit(); err != nil && !errors.Is(err, errMigrationUncertain) && !errors.Is(err, errContainerUncertain) {
-			return errors.Join(err, rollback())
+			return errors.Join(err, prior.restore())
 		}
 		return err
 	}

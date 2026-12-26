@@ -100,3 +100,36 @@ func TestOverviewAndSummaryShareGPUStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestMemorySummarySharesUnitsAndPreservesUnavailable(t *testing.T) {
+	s := Snapshot{At: 42, Devices: []Device{
+		{UUID: "busy", DeviceMemory: DeviceMemory{MemoryUsed: ptr(1536), MemoryTotal: ptr(24576)}, Processes: []Process{{PID: 1, Owner: "alice"}}},
+		{UUID: "empty", DeviceMemory: DeviceMemory{MemoryUsed: ptr(0)}},
+		{UUID: "unknown"},
+	}}
+	summary := s.summary(42)
+	for _, payload := range []any{summary, s.view(42)} {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct {
+			Devices []map[string]any `json:"devices"`
+		}
+		if err = json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range [][2]any{{1536.0, 24576.0}, {0.0, nil}, {nil, nil}} {
+			row := result.Devices[i]
+			used, ok1 := row["memory_used_mib"]
+			total, ok2 := row["memory_total_mib"]
+			if !ok1 || !ok2 || used != want[0] || total != want[1] {
+				t.Fatalf("memory %d: %s", i, raw)
+			}
+		}
+	}
+	*summary.Devices[0].MemoryUsed = 0
+	if *s.Devices[0].MemoryUsed != 1536 {
+		t.Fatal("summary aliases monitor's sample")
+	}
+}

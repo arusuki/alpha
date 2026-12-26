@@ -15,6 +15,7 @@ type DeviceSummary struct {
 	UUID  string `json:"uuid"`
 	Index int    `json:"index"`
 	Name  string `json:"name"`
+	DeviceMemory
 	DeviceStatus
 }
 
@@ -39,7 +40,17 @@ func (s Snapshot) summary(now float64) Summary {
 		} else if len(d.Processes) > 0 {
 			state = "busy"
 		}
-		out.Devices = append(out.Devices, DeviceSummary{UUID: d.UUID, Index: d.Index, Name: d.Name, DeviceStatus: DeviceStatus{State: state, ProcessCount: len(d.Processes), Owners: deviceOwners(d)}})
+		item := DeviceSummary{
+			UUID: d.UUID, Index: d.Index, Name: d.Name,
+			DeviceStatus: DeviceStatus{State: state, ProcessCount: len(d.Processes), Owners: deviceOwners(d)},
+		}
+		if d.MemoryUsed != nil {
+			item.MemoryUsed = new(*d.MemoryUsed)
+		}
+		if d.MemoryTotal != nil {
+			item.MemoryTotal = new(*d.MemoryTotal)
+		}
+		out.Devices = append(out.Devices, item)
 	}
 	return out
 }

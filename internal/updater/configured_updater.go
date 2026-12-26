@@ -105,9 +105,9 @@ func (p *configuredUpdater) lock(binDir string) (*os.File, error) {
 
 // Run within install's journal, before containers and the database commit. Use
 // the destination filesystem for both the backup and atomic replacements.
-func (p *configuredUpdater) apply(binDir string, out io.Writer) (func() error, error) {
+func (p *configuredUpdater) apply(binDir string, out io.Writer) (*updaterBackup, error) {
 	if p == nil {
-		return func() error { return nil }, nil
+		return nil, nil
 	}
 	hash, err := fileHash(p.Path)
 	if err != nil {
@@ -169,26 +169,33 @@ func (p *configuredUpdater) apply(binDir string, out io.Writer) (func() error, e
 	if err := errors.Join(writeErr, journal.Sync(), journal.Close()); err != nil {
 		return nil, err
 	}
-	rollback := func() error {
-		restore := filepath.Join(dir, "restore")
-		err := os.Link(backup, restore)
-		if err == nil {
-			err = os.Rename(restore, p.Path)
-		}
-		if err == nil {
-			err = syncDirectory(filepath.Dir(p.Path))
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %v; restore %s from %s", errUpdaterUncertain, err, p.Path, backup)
-		}
-		return nil
-	}
+	prior := &updaterBackup{path: p.Path, backup: backup}
 	if err := os.Rename(next, p.Path); err != nil {
 		return nil, err
 	}
 	if err := syncDirectory(filepath.Dir(p.Path)); err != nil {
-		return nil, errors.Join(err, rollback())
+		return nil, errors.Join(err, prior.restore())
 	}
 	fmt.Fprintf(out, "已更新配置的 updater：%s；备份：%s\n", p.Path, backup)
-	return rollback, nil
+	return prior, nil
+}
+
+type updaterBackup struct{ path, backup string }
+
+func (b *updaterBackup) restore() error {
+	if b == nil {
+		return nil
+	}
+	restore := filepath.Join(filepath.Dir(b.backup), "restore")
+	err := os.Link(b.backup, restore)
+	if err == nil {
+		err = os.Rename(restore, b.path)
+	}
+	if err == nil {
+		err = syncDirectory(filepath.Dir(b.path))
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v; restore %s from %s", errUpdaterUncertain, err, b.path, b.backup)
+	}
+	return nil
 }

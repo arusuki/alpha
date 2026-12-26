@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -69,18 +68,8 @@ func serviceName(name string) bool {
 }
 
 func (c ServiceConfig) validate(name string) error {
-	if name == "dram-bw" {
-		if c.DRAM == nil || !slices.Contains([]string{"auto", "amd-rome", "mock"}, c.DRAM.Backend) {
-			return errors.New("DRAM 采集后端无效，请选择 auto、amd-rome 或 mock")
-		}
-		if c.DRAM.IntervalUS < 100 || c.DRAM.IntervalUS > 10000000 {
-			return errors.New("DRAM 采样间隔必须为 100–10000000 微秒")
-		}
-		if math.IsNaN(c.DRAM.PeakGBPS) || math.IsInf(c.DRAM.PeakGBPS, 0) || c.DRAM.PeakGBPS < 0 || c.DRAM.PeakGBPS > 1000000 {
-			return errors.New("DRAM 参考峰值必须为 0–1000000 GB/s，0 表示自动估算（Rome）")
-		}
-	} else if c.DRAM != nil {
-		return errors.New("此服务不支持 DRAM 采集参数")
+	if err := c.validateDRAM(name); err != nil {
+		return err
 	}
 	if !slices.Contains([]string{"no", "always", "unless-stopped", "on-failure"}, c.RestartPolicy) {
 		return errors.New("重启策略无效")
@@ -189,44 +178,7 @@ func serviceStateError(c inspection, name string) error {
 }
 
 func callServiceControl(ctx context.Context, c ServiceConfig, args []string) (string, error) {
-	socket := c.ControlSocket
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	data, _ := json.Marshal(map[string]any{"args": args, "service": c.mountService()})
-	req, err := http.NewRequestWithContext(ctx, "POST", "http://rootless/_rootless/control", bytes.NewReader(data))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Transport: transport}).Do(req)
-	if err != nil {
-		return "", fmt.Errorf("服务管理 socket 不可用：%w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != 200 {
-		detail := strings.TrimSpace(string(raw))
-		if resp.StatusCode == http.StatusBadRequest && len(args) > 0 && detail == "未知命令："+args[0] {
-			return "", fmt.Errorf("服务管理接口不支持 %s 命令，请使用与主程序匹配的源码重新构建并部署 %s 服务；同时确认管理 socket %s 指向更新后的服务。已有挂载记录已保留，无需清空配置。原始错误（%d）：%s", args[0], c.mountService(), socket, resp.StatusCode, detail)
-		}
-		return "", fmt.Errorf("服务管理请求失败（%d）：%s", resp.StatusCode, detail)
-	}
-	var result struct {
-		Output string `json:"output"`
-		Error  string `json:"error"`
-	}
-	if err = json.Unmarshal(raw, &result); err != nil {
-		return "", err
-	}
-	if result.Error != "" {
-		return result.Output, errors.New(result.Error)
-	}
-	return result.Output, nil
+	return containerorigin.RunControl(ctx, c.ControlSocket, c.mountService(), args)
 }
 
 func (h *Handler) waitServiceSocket(ctx context.Context, c ServiceConfig) error {
@@ -432,4 +384,21 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 		}
 	}
 	return 200, map[string]bool{"ok": true}, nil
+}
+
+func (c ServiceConfig) validateDRAM(name string) error {
+	if name == "dram-bw" {
+		if c.DRAM == nil || !slices.Contains([]string{"auto", "amd-rome", "mock"}, c.DRAM.Backend) {
+			return errors.New("DRAM 采集后端无效，请选择 auto、amd-rome 或 mock")
+		}
+		if c.DRAM.IntervalUS < 100 || c.DRAM.IntervalUS > 10000000 {
+			return errors.New("DRAM 采样间隔必须为 100–10000000 微秒")
+		}
+		if math.IsNaN(c.DRAM.PeakGBPS) || math.IsInf(c.DRAM.PeakGBPS, 0) || c.DRAM.PeakGBPS < 0 || c.DRAM.PeakGBPS > 1000000 {
+			return errors.New("DRAM 参考峰值必须为 0–1000000 GB/s，0 表示自动估算（Rome）")
+		}
+	} else if c.DRAM != nil {
+		return errors.New("此服务不支持 DRAM 采集参数")
+	}
+	return nil
 }

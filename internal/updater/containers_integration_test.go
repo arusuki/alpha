@@ -131,7 +131,7 @@ func TestDockerContainerUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		writeFile(t, filepath.Join(dir, ".alpha-update-pending"), []byte("integration\n"))
-		rollback, err := p.apply(ctx, dir, run, io.Discard)
+		prior, err := p.apply(ctx, dir, run, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,7 +163,7 @@ func TestDockerContainerUpdate(t *testing.T) {
 		if err = json.Unmarshal(raw, &inspected); err != nil || inspected[0].HostConfig.LogConfig.Config["max-size"] != "10m" {
 			t.Fatal("lost log rotation", err)
 		}
-		if err = rollback(); err != nil {
+		if err = prior.restore(); err != nil {
 			t.Fatal(err)
 		}
 		c, _, err = inspectService(ctx, run, endpoint, project)

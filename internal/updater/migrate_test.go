@@ -209,12 +209,12 @@ func TestMigrateValidatesInstallerContainers(t *testing.T) {
 				if plan == nil {
 					return migrate()
 				}
-				rollback, err := plan.apply(context.Background(), bin, f.run, io.Discard)
+				prior, err := plan.apply(context.Background(), bin, f.run, io.Discard)
 				if err != nil {
 					return err
 				}
 				if err := migrate(); err != nil {
-					return errors.Join(err, rollback())
+					return errors.Join(err, prior.restore())
 				}
 				return nil
 			}, io.Discard)

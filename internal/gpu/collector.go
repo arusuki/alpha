@@ -29,13 +29,17 @@ type Process struct {
 	Owner       string   `json:"owner"`
 	StartedAt   *float64 `json:"started_at"`
 }
+type DeviceMemory struct {
+	MemoryUsed  *float64 `json:"memory_used_mib"`
+	MemoryTotal *float64 `json:"memory_total_mib"`
+}
+
 type Device struct {
-	UUID        string    `json:"uuid"`
-	Index       int       `json:"index"`
-	Name        string    `json:"name"`
-	Utilization *float64  `json:"utilization"`
-	MemoryUsed  *float64  `json:"memory_used_mib"`
-	MemoryTotal *float64  `json:"memory_total_mib"`
+	UUID        string   `json:"uuid"`
+	Index       int      `json:"index"`
+	Name        string   `json:"name"`
+	Utilization *float64 `json:"utilization"`
+	DeviceMemory
 	Temperature *float64  `json:"temperature"`
 	ComputeMode string    `json:"compute_mode"`
 	MIG         bool      `json:"mig"`
@@ -95,7 +99,7 @@ func parseSMI(raw []byte) ([]Device, error) {
 		if s := strings.TrimSpace(g.Processes.Text); s != "" {
 			return nil, fmt.Errorf("GPU %s 进程信息不可用: %s", g.UUID, s)
 		}
-		d := Device{UUID: g.UUID, Index: i, Name: g.Name, Utilization: number(g.Util), MemoryUsed: number(g.Used), MemoryTotal: number(g.Total), Temperature: number(g.Temp), ComputeMode: g.Mode, MIG: g.MIG == "Enabled", Processes: []Process{}}
+		d := Device{UUID: g.UUID, Index: i, Name: g.Name, Utilization: number(g.Util), DeviceMemory: DeviceMemory{MemoryUsed: number(g.Used), MemoryTotal: number(g.Total)}, Temperature: number(g.Temp), ComputeMode: g.Mode, MIG: g.MIG == "Enabled", Processes: []Process{}}
 		if d.Utilization != nil && *d.Utilization > 100 {
 			return nil, fmt.Errorf("GPU 利用率超出范围")
 		}

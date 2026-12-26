@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,7 +31,7 @@ type asset struct {
 	URL         string `json:"url"`
 	DownloadURL string `json:"browser_download_url"`
 }
-type release struct {
+type Release struct {
 	Tag        string    `json:"tag_name"`
 	Draft      bool      `json:"draft"`
 	Prerelease bool      `json:"prerelease"`
@@ -143,14 +144,14 @@ func (g github) downloadAsset(ctx context.Context, a asset, dst io.Writer, limit
 	return g.get(ctx, a.URL, "application/octet-stream", dst, limit)
 }
 
-func (g github) latest(ctx context.Context, prerelease bool) (release, error) {
+func (g github) latest(ctx context.Context, prerelease bool) (Release, error) {
 	endpoint := g.base + "/repos/" + g.repo + "/releases"
 	if !prerelease {
 		var b strings.Builder
 		if err := g.get(ctx, endpoint+"/latest", "application/vnd.github+json", &b, 4<<20); err != nil {
-			return release{}, err
+			return Release{}, err
 		}
-		var r release
+		var r Release
 		if err := json.Unmarshal([]byte(b.String()), &r); err != nil {
 			return r, err
 		}
@@ -159,13 +160,13 @@ func (g github) latest(ctx context.Context, prerelease bool) (release, error) {
 		}
 		return r, nil
 	}
-	var latest release
+	var latest Release
 	for page := 1; page <= 100; page++ {
 		var b strings.Builder
 		if err := g.get(ctx, fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page), "application/vnd.github+json", &b, 16<<20); err != nil {
 			return latest, err
 		}
-		var releases []release
+		var releases []Release
 		if err := json.Unmarshal([]byte(b.String()), &releases); err != nil {
 			return latest, err
 		}
@@ -181,10 +182,10 @@ func (g github) latest(ctx context.Context, prerelease bool) (release, error) {
 			return latest, nil
 		}
 	}
-	return release{}, fmt.Errorf("too many releases to determine latest safely")
+	return Release{}, fmt.Errorf("too many releases to determine latest safely")
 }
 
-func (r release) asset(name string) (asset, error) {
+func (r Release) asset(name string) (asset, error) {
 	var found asset
 	for _, a := range r.Assets {
 		if a.Name != name {
@@ -220,7 +221,7 @@ func checksum(text, name string) ([]byte, error) {
 	return result, nil
 }
 
-func (g github) download(ctx context.Context, r release, directory, arch string, names []string) error {
+func (g github) download(ctx context.Context, r Release, directory, arch string, names []string) error {
 	packageName := "project-alpha_" + r.Tag + "_linux_" + arch
 	archiveName := packageName + ".tar.gz"
 	archive, err := r.asset(archiveName)
@@ -299,28 +300,8 @@ func extract(src io.Reader, directory, packageName string, names []string) error
 		if h.Typeflag != tar.TypeReg || seen[name] || h.Size <= 0 || h.Size > maxBinary {
 			return fmt.Errorf("invalid binary entry %q", h.Name)
 		}
-		if e := os.MkdirAll(filepath.Dir(filepath.Join(directory, name)), 0o700); e != nil {
-			return e
-		}
-		f, e := os.OpenFile(filepath.Join(directory, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
-		if e != nil {
-			return e
-		}
-		_, copyErr := io.Copy(f, tr)
-		modeErr := f.Chmod(0o755) // main uses umask 0077; service accounts still need to execute installed binaries.
-		syncErr := f.Sync()
-		closeErr := f.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if modeErr != nil {
-			return modeErr
-		}
-		if syncErr != nil {
-			return syncErr
-		}
-		if closeErr != nil {
-			return closeErr
+		if err := writeReleaseFile(filepath.Join(directory, name), tr); err != nil {
+			return err
 		}
 		seen[name] = true
 	}
@@ -334,18 +315,18 @@ func extract(src io.Reader, directory, packageName string, names []string) error
 
 // A validated webhook already establishes the published tag and channel. For
 // public releases the package naming convention is enough; no API lookup needed.
-func (g github) publicRelease(tag, arch string) release {
+func (g github) publicRelease(tag, arch string) Release {
 	base := "https://github.com/" + g.repo + "/releases/download/" + url.PathEscape(tag) + "/"
 	name := "project-alpha_" + tag + "_linux_" + arch + ".tar.gz"
-	return release{Tag: tag, Assets: []asset{
+	return Release{Tag: tag, Assets: []asset{
 		{Name: name, DownloadURL: base + name},
 		{Name: "SHA256SUMS", DownloadURL: base + "SHA256SUMS"},
 	}}
 }
 
-func (g github) byTag(ctx context.Context, tag string, prerelease bool) (release, error) {
+func (g github) byTag(ctx context.Context, tag string, prerelease bool) (Release, error) {
 	var b strings.Builder
-	var r release
+	var r Release
 	if err := g.get(ctx, g.base+"/repos/"+g.repo+"/releases/tags/"+url.PathEscape(tag), "application/vnd.github+json", &b, 4<<20); err != nil {
 		return r, err
 	}
@@ -356,4 +337,17 @@ func (g github) byTag(ctx context.Context, tag string, prerelease bool) (release
 		return r, fmt.Errorf("release is not eligible for the configured channel")
 	}
 	return r, nil
+}
+
+func writeReleaseFile(dst string, src io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(f, src)
+	// The updater may run with umask 0077; the service account must still be able to start.
+	return errors.Join(copyErr, f.Chmod(0o755), f.Sync(), f.Close())
 }

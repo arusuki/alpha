@@ -151,7 +151,7 @@ func archiveServerVersion(t *testing.T, archive []byte, badHash bool, tag string
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/arusuki/alpha/releases/latest":
-			json.NewEncoder(w).Encode(release{Tag: tag, Assets: []asset{{Name: packageName + ".tar.gz", URL: server.URL + "/assets/archive"}, {Name: "SHA256SUMS", URL: server.URL + "/assets/sums"}}})
+			json.NewEncoder(w).Encode(Release{Tag: tag, Assets: []asset{{Name: packageName + ".tar.gz", URL: server.URL + "/assets/archive"}, {Name: "SHA256SUMS", URL: server.URL + "/assets/sums"}}})
 		case "/assets/archive":
 			w.Write(archive)
 		case "/assets/sums":
@@ -415,7 +415,7 @@ func TestPrereleaseSelectionAndToken(t *testing.T) {
 		if r.URL.Query().Get("page") != "1" {
 			t.Error(r.URL)
 		}
-		json.NewEncoder(w).Encode([]release{
+		json.NewEncoder(w).Encode([]Release{
 			{Tag: "v0.3.2", Published: time.Unix(100, 0)},
 			{Tag: "v0.3.3-rc.1", Prerelease: true, Published: time.Unix(200, 0)},
 			{Tag: "v0.3.3", Draft: true, Published: time.Unix(300, 0)},

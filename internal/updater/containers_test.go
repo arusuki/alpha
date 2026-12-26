@@ -193,7 +193,7 @@ func TestContainerUpdatePreservesDeployment(t *testing.T) {
 	}
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, ".alpha-update-pending"), []byte("journal\n"))
-	rollback, err := p.apply(context.Background(), dir, f.run, io.Discard)
+	prior, err := p.apply(context.Background(), dir, f.run, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestContainerUpdatePreservesDeployment(t *testing.T) {
 	if !bytes.Contains(journal, []byte("container_plan=")) {
 		t.Fatal("missing recovery plan")
 	}
-	if err = rollback(); err != nil || f.container["Image"] != f.old {
+	if err = prior.restore(); err != nil || f.container["Image"] != f.old {
 		t.Fatal("rollback failed", err)
 	}
 }
@@ -247,9 +247,9 @@ func TestContainerFailuresAndDrift(t *testing.T) {
 			writeFile(t, filepath.Join(dir, "project-alpha"), []byte("old"))
 			writeFile(t, filepath.Join(bin, "project-alpha"), []byte("new"))
 			err = install(dir, bin, []binary{{"project-alpha", "project-alpha"}}, "backup", func() error {
-				rollback, err := p.apply(context.Background(), dir, f.run, io.Discard)
+				prior, err := p.apply(context.Background(), dir, f.run, io.Discard)
 				if err == nil && mode == "migration" {
-					return errors.Join(errors.New("migration failed"), rollback())
+					return errors.Join(errors.New("migration failed"), prior.restore())
 				}
 				return err
 			}, io.Discard)

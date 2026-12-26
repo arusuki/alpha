@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"project-alpha/internal/containerorigin"
 	"project-alpha/internal/platform"
 )
 
@@ -139,30 +138,13 @@ func inspectService(ctx context.Context, run dockerCommand, endpoint, id string)
 	return c, snapshot, err
 }
 
-func containerEndpoint(db *platform.Database) (string, error) {
-	var raw string
-	err := db.SQL.QueryRow("SELECT value FROM container_settings WHERE id=1").Scan(&raw)
-	if err != nil {
-		return "", fmt.Errorf("read worker Docker configuration: %w", err)
-	}
-	var c struct{ Endpoint string }
-	if err = json.Unmarshal([]byte(raw), &c); err != nil {
-		return "", err
-	}
-	path := strings.TrimPrefix(c.Endpoint, "unix://")
-	if !strings.HasPrefix(c.Endpoint, "unix://") || !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r") {
-		return "", errors.New("container update requires a local unix:// Docker endpoint")
-	}
-	return c.Endpoint, nil
-}
-
 func prepareContainers(ctx context.Context, db *platform.Database, stage string, run dockerCommand, out io.Writer) (*containerPlan, error) {
 	return planContainers(ctx, db, stage, run, out, false)
 }
 
 // During migration the installer has already prepared the images. Only inspect them.
 func planContainers(ctx context.Context, db *platform.Database, stage string, run dockerCommand, out io.Writer, inspectOnly bool) (*containerPlan, error) {
-	endpoint, err := containerEndpoint(db)
+	endpoint, err := platform.ContainerEndpoint(db.SQL)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +400,7 @@ func setServiceImage(spec map[string]any, image serviceImage, next string) {
 }
 
 func (p *containerPlan) verify(ctx context.Context, db *platform.Database, run dockerCommand) error {
-	endpoint, err := containerEndpoint(db)
+	endpoint, err := platform.ContainerEndpoint(db.SQL)
 	if err != nil {
 		return err
 	}
@@ -459,9 +441,9 @@ func (p *containerPlan) verify(ctx context.Context, db *platform.Database, run d
 
 // Install uses only prepared image IDs, never a registry or a build. A failed
 // replacement restores every attempted service, including the failing one.
-func (p *containerPlan) apply(ctx context.Context, directory string, run dockerCommand, out io.Writer) (func() error, error) {
+func (p *containerPlan) apply(ctx context.Context, directory string, run dockerCommand, out io.Writer) (*serviceBackup, error) {
 	if len(p.Updates) == 0 {
-		return func() error { return nil }, nil
+		return nil, nil
 	}
 	deployment, err := os.MkdirTemp(directory, ".alpha-service-deploy-")
 	if err != nil {
@@ -497,29 +479,15 @@ func (p *containerPlan) apply(ctx context.Context, directory string, run dockerC
 	if err != nil {
 		return nil, err
 	}
-	last := -1
-	rollback := func() error {
-		recovery, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-		defer cancel()
-		var errs []error
-		for i := last; i >= 0; i-- {
-			if err := p.replace(recovery, run, p.Updates[i], filepath.Join(deployment, fmt.Sprintf("%d-before.json", i)), p.Updates[i].Image, false); err != nil {
-				errs = append(errs, err)
-			}
-		}
-		if len(errs) != 0 {
-			return fmt.Errorf("%w: container rollback failed: %v; inspect %s", errContainerUncertain, errors.Join(errs...), deployment)
-		}
-		return nil
-	}
+	prior := &serviceBackup{plan: p, run: run, directory: deployment}
 	for i, u := range p.Updates {
-		last = i
+		prior.attempted = i + 1
 		fmt.Fprintf(out, "更新服务容器：%s（保留原启停状态）\n", u.Service)
 		if err = p.replace(ctx, run, u, filepath.Join(deployment, fmt.Sprintf("%d-after.json", i)), u.NextImage, true); err != nil {
-			return nil, errors.Join(err, rollback())
+			return nil, errors.Join(err, prior.restore())
 		}
 	}
-	return rollback, nil
+	return prior, nil
 }
 
 var errContainerUncertain = errors.New("container update outcome requires inspection")
@@ -558,44 +526,16 @@ func (p *containerPlan) replace(ctx context.Context, run dockerCommand, u contai
 			}
 			return nil
 		}
-		if c.State.Running && !c.State.Restarting && !c.State.Dead && !c.State.Paused {
-			if time.Since(stable) >= time.Second {
-				if u.Name == "dram-bw" && updated {
-					for _, command := range []string{"status", "bindings"} {
-						probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-						_, err = run(probe, p.Endpoint, []string{"exec", "--env", "ROOTLESS_CONTROL_SOCKET=/run/dram-bw-manager/control.sock", c.ID, "/rootless-docker", command}, nil)
-						cancel()
-						if err != nil {
-							break
-						}
-					}
-					if err == nil {
-						return nil
-					}
-				} else if u.Name != "rootless-docker" {
-					return nil
-				}
-				if u.Name == "rootless-docker" {
-					// Verify the new manager's actual control protocol, not just a
-					// running container. Old-image rollback only requires status.
-					probe, cancel := context.WithTimeout(ctx, 5*time.Second)
-					err = probeRootless(probe, c, "status")
-					cancel()
-					if err == nil {
-						if !updated {
-							return nil
-						}
-						probe, cancel = context.WithTimeout(ctx, 5*time.Second)
-						err = probeRootless(probe, c, "bindings")
-						cancel()
-						if err == nil {
-							return nil
-						}
-					}
-				}
+		if !c.State.Running || c.State.Restarting || c.State.Dead || c.State.Paused {
+			stable = time.Now()
+			err = errors.New("service not running")
+		} else if time.Since(stable) >= time.Second {
+			err = p.confirmService(ctx, run, c, u.Name, updated)
+			if err == nil {
+				return nil
 			}
 		} else {
-			stable = time.Now()
+			err = errors.New("service not yet stable")
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%s did not become ready after replacement: %v", u.Service, err)
@@ -608,41 +548,64 @@ func (p *containerPlan) replace(ctx context.Context, run dockerCommand, u contai
 	}
 }
 
-// The manager enters the host mount namespace, so docker exec cannot rely on
-// the image's executable path. Probe the same host socket used by the worker.
-func probeRootless(ctx context.Context, c serviceInspection, command string) error {
-	socket := ""
-	for _, mount := range c.Mounts {
-		if mount.Type == "bind" && mount.Destination == "/run/rootless-docker" && filepath.IsAbs(mount.Source) {
-			socket = filepath.Join(mount.Source, "control.sock")
+func (p *containerPlan) confirmService(ctx context.Context, run dockerCommand, c serviceInspection, name string, updated bool) error {
+	if name != "rootless-docker" && (name != "dram-bw" || !updated) {
+		return nil
+	}
+	commands := []string{"status"}
+	if updated {
+		commands = append(commands, "bindings")
+	}
+	for _, command := range commands {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		var err error
+		if name == "dram-bw" {
+			_, err = run(attempt, p.Endpoint, []string{"exec", "--env", "ROOTLESS_CONTROL_SOCKET=/run/dram-bw-manager/control.sock", c.ID, "/rootless-docker", command}, nil)
+		} else {
+			err = runRootlessCommand(attempt, c, command)
+		}
+		cancel()
+		if err != nil {
+			return err
 		}
 	}
-	if socket == "" {
-		return errors.New("rootless management socket bind mount is missing")
+	return nil
+}
+
+// The manager enters the host mount namespace. Address its pinned host socket.
+func runRootlessCommand(ctx context.Context, c serviceInspection, command string) error {
+	for _, m := range c.Mounts {
+		if m.Type == "bind" && m.Destination == "/run/rootless-docker" && filepath.IsAbs(m.Source) {
+			_, err := containerorigin.RunControl(ctx, filepath.Join(m.Source, "control.sock"), "rootless-docker", []string{command})
+			return err
+		}
 	}
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
-	defer transport.CloseIdleConnections()
-	body, _ := json.Marshal(map[string]any{"args": []string{command}})
-	request, err := http.NewRequestWithContext(ctx, "POST", "http://rootless/_rootless/control", bytes.NewReader(body))
-	if err != nil {
-		return err
+	return errors.New("rootless management socket bind mount is missing")
+}
+
+type serviceBackup struct {
+	plan      *containerPlan
+	run       dockerCommand
+	directory string
+	attempted int
+}
+
+func (b *serviceBackup) restore() error {
+	if b == nil {
+		return nil
 	}
-	request.Header.Set("Content-Type", "application/json")
-	response, err := (&http.Client{Transport: transport}).Do(request)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	var errs []error
+	for i := b.attempted - 1; i >= 0; i-- {
+		u := b.plan.Updates[i]
+		file := filepath.Join(b.directory, fmt.Sprintf("%d-before.json", i))
+		if err := b.plan.replace(ctx, b.run, u, file, u.Image, false); err != nil {
+			errs = append(errs, err)
+		}
 	}
-	defer response.Body.Close()
-	var result struct {
-		Error string `json:"error"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(&result); err != nil {
-		return err
-	}
-	if response.StatusCode != http.StatusOK || result.Error != "" {
-		return fmt.Errorf("rootless %s failed (%d): %s", command, response.StatusCode, result.Error)
+	if len(errs) != 0 {
+		return fmt.Errorf("%w: container rollback failed: %v; inspect %s", errContainerUncertain, errors.Join(errs...), b.directory)
 	}
 	return nil
 }

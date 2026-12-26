@@ -204,7 +204,7 @@ func TestConfiguredUpdaterDestinationsAndRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeFile(t, filepath.Join(bin, ".alpha-update-pending"), []byte("test\n"))
-			rollback, err := p.apply(bin, io.Discard)
+			prior, err := p.apply(bin, io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -220,7 +220,7 @@ func TestConfiguredUpdaterDestinationsAndRollback(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err = rollback()
+			err = prior.restore()
 			if failRollback {
 				if !errors.Is(err, errUpdaterUncertain) {
 					t.Fatal("lost recovery error", err)
@@ -274,14 +274,14 @@ func TestConfiguredUpdaterAcrossFilesystems(t *testing.T) {
 		other.Close()
 		t.Fatal("shared updater was not locked")
 	}
-	rollback, err := p.apply(bin, io.Discard)
+	prior, err := p.apply(bin, io.Discard)
 	if err != nil {
 		t.Fatal("cross-filesystem installation failed", err)
 	}
 	if raw, err := os.ReadFile(command); err != nil || string(raw) != "new updater" {
 		t.Fatal("configured updater not installed", err)
 	}
-	if err := rollback(); err != nil {
+	if err := prior.restore(); err != nil {
 		t.Fatal("cross-filesystem rollback failed", err)
 	}
 	if raw, err := os.ReadFile(command); err != nil || string(raw) != "old updater" {
