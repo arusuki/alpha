@@ -1,12 +1,12 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 const elements=new Map();
-function element(id){if(!elements.has(id))elements.set(id,{id,value:'',checked:false,hidden:false,disabled:false,innerHTML:'',textContent:'',listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},reset(){},focus(){},showModal(){this.open=true;},close(){this.open=false;this.listeners.close?.();}});return elements.get(id);}
+function element(id){if(!elements.has(id))elements.set(id,{id,value:'',checked:false,hidden:false,disabled:false,innerHTML:'',textContent:'',listeners:{},addEventListener(type,fn){this.listeners[type]=fn;},reset(){},focus(){},querySelector(key){return element(id+key);},querySelectorAll(){return [];},setAttribute(key,value){this[key]=value;},showModal(){this.open=true;},close(){this.open=false;this.listeners.close?.();}});return elements.get(id);}
 const calls=[];let failCreate=false,pending=null;
 const mountWarning='容器操作已完成，服务挂载尚未完成，请在节点服务中重试应用。';
 let permissions={username:'worker-user',uid:1000,endpoint:'unix:///var/run/docker.sock',base_dir:'/docker',group_member:false,group_active:false,group_error:'',restart_required:false,directory_writable:false,directory_error:'permission denied',docker_available:false,docker_error:'socket permission denied',sudo_error:''};
 const managed={id:'a'.repeat(64),name:'alice',owner:'<unsafe>',origin:'adopt',state:'running',initialized:true,spec:{image:'train:test',port:2222,gpus:'all',network:'bridge'}};
-const sandbox={console,$:element,window:{},document:{querySelectorAll(){return [...elements.values()];}},platform:{generation:1,user:{role:'admin'}},esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),api:async(path,options={})=>{
+const sandbox={console,$:element,window:{},document:{getElementById:element,querySelectorAll(){return [...elements.values()];}},platform:{generation:1,user:{role:'admin'}},esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),api:async(path,options={})=>{
  calls.push({path,options:{...options}});if(pending)return new Promise(resolve=>pending.resolve=resolve);
  if(path==='/api/containers/permissions'){
   if(options.method==='POST'){
@@ -22,7 +22,10 @@ const sandbox={console,$:element,window:{},document:{querySelectorAll(){return [
  if(path.endsWith('/initialize'))return {name:'alice',port:2222,password:'initialized-secret',warning:mountWarning};
  return {ok:true};
 }};
-vm.createContext(sandbox);vm.runInContext("let containerView='chart'; function renderContainers(){return 'storage';}",sandbox);vm.runInContext(fs.readFileSync('dist/containers.js','utf8'),sandbox);
+sandbox.DiskCapacity={esc:sandbox.esc};
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('dist/app.js','utf8'),sandbox);
+vm.runInContext("let containerView='chart'; function renderContainers(){return 'storage';}",sandbox);vm.runInContext(fs.readFileSync('dist/containers.js','utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox),flush=()=>new Promise(resolve=>setImmediate(resolve));
 async function submit(id){element(id).listeners.submit({preventDefault(){}});await flush();}
 (async()=>{

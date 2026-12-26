@@ -52,7 +52,9 @@ function render(){
   $('allocationUnassignedCount').textContent=unassigned;
   $('allocationNodeCount').textContent=data.nodes.filter(n=>n.kind==='worker'&&nodeAvailable(n)).length;
   $('allocationStatus').dataset.state=data.partial?'partial':'ready';
-  $('allocationStatus').textContent=(data.partial?'统计不完整：部分节点未返回完整的容器清单。':'计算节点统计完整。')+` ${data.container_count-unassigned} 个有使用者的容器 · ${unassigned} 个未归属容器 · ${dateTime(data.checked_at)}`;
+  const coverage=data.partial?'统计不完整，部分节点清单缺失':'计算节点统计完整';
+  $('allocationStatus').textContent=`${coverage} · ${dateTime(data.checked_at)}`;
+  $('allocationAssigned').textContent=data.container_count-unassigned;
   renderAllocations();
 }
 function renderNodeDisks(inventory){
@@ -79,7 +81,7 @@ function renderNodeGPUs(n){
 function renderNodeServices(n){
   const unavailable=state.refreshFailed?'刷新失败，状态待确认':!n.online?'节点离线，状态未知':!n.inventory?'节点详情不可用':'';
   const services=n.inventory?.services||[];
-  const labels={running:'运行中',exited:'已停止',restarting:'重启中',paused:'已暂停',created:'尚未启动',removing:'移除中',dead:'异常',missing:'未部署',unknown:'状态未知'};
+  const labels={...containerStates,missing:'未部署'};
   return `<section class="node-services" aria-label="节点服务状态"><div class="node-resource-heading"><span>节点服务</span>${admin()?`<a data-open-node="${esc(n.id)}" href="/nodes/${esc(n.id)}/#services">管理服务 ↗</a>`:'<small>容器运行状态</small>'}</div>${['tetragon','dram-bw','rootless-docker'].map(name=>{
     const service=services.find(s=>s.name===name);
     const status=unavailable?'unknown':service?.state||'unknown';
@@ -114,7 +116,7 @@ function renderNodes(){
       <span>有容器的使用者</span></div>
       <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></div>
       ${renderNodeServices(n)}${inventory?`${renderNodeDisks(inventory)}${renderNodeGPUs(n)}<dl class="node-details">
-      <div><dt>未归属容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div>
+      <div><dt>未关联成员的容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div>
       <div><dt>主机</dt><dd>${esc(inventory.host||'尚未获取')}</dd></div>
       </dl>
       <p class="node-observed">${inventory.docker_error?esc(inventory.docker_error):observed?'最近读取 · '+esc(observed):'尚未获取节点状态'}</p>`:`<div class="node-unavailable"><strong>${n.online?'节点在线，详情暂不可用':'暂时无法连接此节点'}</strong><p>${esc(state.reconnectErrors.get(n.id)||n.error)}</p></div>`}<div class="node-actions">
@@ -287,7 +289,7 @@ async function generateShare(){
   }}
 }
 function matchingAllocations(member,query){
-  if([member.username||'未归属容器',member.id].join(' ').toLowerCase().includes(query))return [member];
+  if([member.username||'未关联成员的容器 未归属',member.id].join(' ').toLowerCase().includes(query))return [member];
   const nodes=member.nodes.flatMap(n=>{
     if(n.name.toLowerCase().includes(query))return [n];
     const containers=n.containers.filter(c=>[c.name,c.id].join(' ').toLowerCase().includes(query));
@@ -295,56 +297,92 @@ function matchingAllocations(member,query){
   });
   return nodes.length?[{...member,nodes,count:nodes.reduce((sum,n)=>sum+n.containers.length,0)}]:[];
 }
-function allocationNode(n,index){
-  const {items,page,pages}=directoryPage(n.containers,index);
-  return `<section class="allocation-node" data-node="${esc(n.id)}" data-page-index="${page}">
-      <h3>
-      <a data-open-node="${n.id}" href="/nodes/${n.id}/#containers">
-      <svg class="ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg>${esc(n.name)} <span aria-hidden="true">↗</span></a><small>${n.containers.length} 个容器</small></h3>
-      <div class="table-scroll">
-      <table>
-      <thead>
-      <tr><th scope="col">容器 / ID</th><th scope="col">记录来源</th><th scope="col">当前状态</th></tr></thead>
-      <tbody>${items.map(c=>`<tr>
-      <td><strong>${esc(c.name)}</strong><small class="sub mono">${esc(c.id)}</small></td>
-      <td>
-      <span class="resource-tag">${c.managed?'已接管':'Docker'}</span></td>
-      <td>
-      <span class="resource-tag" ${c.state==='running'?'data-tone="success"':''}>${esc(c.state||'状态未知')}</span><small class="sub">${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td></tr>`).join('')}</tbody></table></div>
-      ${pages===1?'':`<nav class="directory-pager" aria-label="${esc(n.name)} 容器分页">
+function allocationNode(node,index){
+  const {items,page,pages}=directoryPage(node.containers,index);
+  const id=esc(node.id),name=esc(node.name);
+  const link=`<th scope="rowgroup" rowspan="${items.length}">
+    <a data-open-node="${id}" href="/nodes/${id}/#containers">${name} <span aria-hidden="true">↗</span></a>
+    <small>${node.containers.length} 个容器</small></th>`;
+  return `<tbody class="allocation-node" data-node="${id}" data-page-index="${page}">
+    ${items.map((c,i)=>`<tr>${i===0?link:''}
+      <td><strong>${esc(c.name)}</strong><code>${esc(c.id)}</code></td>
+      <td>${c.managed?'已接管':'Docker'}</td>
+      <td>${containerStatus(c.state)}<small>${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td>
+    </tr>`).join('')}
+    ${pages===1?'':`<tr class="allocation-pagination"><td colspan="4">
+      <nav class="directory-pager" aria-label="${name} 容器分页">
         <button data-container-page="${page-1}" ${page===0?'disabled':''}>上一页</button>
         <span role="status">第 ${page+1} / ${pages} 页</span>
         <button data-container-page="${page+1}" ${page===pages-1?'disabled':''}>下一页</button>
-      </nav>`}</section>`;
+      </nav></td></tr>`}
+  </tbody>`;
+}
+function allocationState(member){
+  const records=member.nodes.flatMap(n=>n.containers);
+  if(!records.length)return state.data.partial?'尚未确认':'无容器';
+  const running=records.filter(c=>c.state==='running').length;
+  if(records.every(c=>c.state===records[0].state))return containerStatus(records[0].state);
+  return `<span class="container-state" data-state="mixed">${running} / ${records.length} 运行中</span>`;
+}
+function allocationRow(member,previous,expand){
+  const name=member.username||'未关联成员';
+  const nodes=member.nodes.map(n=>n.name).join('、');
+  const actions=admin()&&member.registered&&member.id;
+  return `<details class="allocation-user" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
+    <summary class="allocation-grid">
+      <span class="allocation-identity">
+        <span class="allocation-avatar" aria-hidden="true">${member.username?esc(Array.from(name)[0].toUpperCase()):'<svg class="ui-icon"><use href="#icon-storage"/></svg>'}</span>
+        <strong>${esc(name)}</strong>
+      </span>
+      <span class="allocation-sites" title="${esc(nodes)}">${esc(nodes||'—')}</span>
+      <span class="allocation-counts">${member.count} 个容器 · ${member.nodes.length} 个节点</span>
+      <span class="allocation-run">${allocationState(member)}</span>
+      <span class="directory-chevron" aria-hidden="true">›</span>
+    </summary>
+    <div class="allocation-content">
+      ${member.nodes.length?`<table aria-label="${esc(name)}的节点明细">
+        <thead><tr><th scope="col">节点</th><th scope="col">容器名与 ID</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
+        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0)).join('')}
+      </table>`:`<p class="empty">${state.data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}
+      ${actions?`<div class="allocation-account-actions">
+        <button data-reset-member="${esc(member.id)}">重置密码</button>
+        <button class="danger" data-delete-member="${esc(member.id)}">删除使用者</button>
+      </div>`:''}
+    </div></details>`;
+}
+function allocationFocus(list){
+  const active=document.activeElement;
+  if(!list.contains(active))return null;
+  const row=active.closest('details');
+  let target=`details[data-owner="${CSS.escape(row.dataset.owner)}"] `;
+  const node=active.closest('[data-node]');
+  if(node)target+=`[data-node="${CSS.escape(node.dataset.node)}"] `;
+  const key=['data-reset-member','data-delete-member','data-container-page'].find(attr=>active.hasAttribute(attr));
+  return target+(key?`[${key}="${CSS.escape(active.getAttribute(key))}"]`:active.localName);
 }
 function renderAllocations(){
   const data=state.data;if(!data)return;
-  const query=$('allocationSearch').value.trim().toLowerCase();
-  const previous=new Map();
-  const container=$('allocationRows');
-  if(container.dataset.query===query){
+  const query=$('allocationSearch').value.trim().toLowerCase(),filter=allocations.filter;
+  const previous=new Map(),container=$('allocationRows');
+  const scope=filter+':'+query,focus=allocationFocus(container);
+  if(container.dataset.scope===scope){
     for(const el of container.querySelectorAll('details[data-owner]')){
       const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
       previous.set(el.dataset.owner,{open:el.open,pages});
     }
   }
-  container.dataset.query=query;
+  container.dataset.scope=scope;
   const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
-  const memberCount=data.members.filter(m=>m.username).length;
-  const matchedMembers=rows.filter(m=>m.username).length;
-  $('allocationResultCount').textContent=query?`${matchedMembers} / ${memberCount} 名使用者`:`${memberCount} 名使用者`;
-  const regular=rows.filter(m=>m.username);
-  const unassigned=rows.filter(m=>!m.username);
-  const renderUser=m=>`<details class="allocation-user" data-owner="${esc(m.username)}" ${(previous.get(m.username)?.open??!!query)?'open':''}>
-    <summary>
-      <span class="allocation-avatar" aria-hidden="true">${esc(Array.from(m.username||'?')[0].toUpperCase())}</span>
-      <span class="allocation-identity"><strong>${esc(m.username||'未归属容器')}</strong>${!m.username?'<small>不计入使用者人数</small>':''}</span>
-      <span class="allocation-counts">${m.count} 个容器 · ${m.nodes.length} 个节点</span>${admin()&&m.registered&&m.id?`<span class="allocation-account-actions">
-      <button data-reset-member="${esc(m.id)}">重置密码</button>
-      <button class="danger" data-delete-member="${esc(m.id)}">删除使用者</button></span>`:''}<span class="allocation-chevron" aria-hidden="true">›</span></summary>
-    <div class="allocation-content">${m.nodes.map(n=>allocationNode(n,previous.get(m.username)?.pages.get(n.id)||0)).join('')||
-      `<p class="empty">${data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}</div></details>`;
-  container.innerHTML=allocations.slice([...regular,...unassigned]).map(renderUser).join('')||`<div class="cluster-empty"><h3>${query?'没有匹配的使用者或容器':'暂无使用者容器记录'}</h3><p>${query?'试试其他使用者、节点名称或容器 ID。':'节点接入并分配容器后，可在这里查看归属。'}</p></div>`;
+  const regular=rows.filter(m=>m.username),unassigned=rows.filter(m=>!m.username);
+  const visible=filter==='members'?regular:filter==='unassigned'?unassigned:[...regular,...unassigned];
+  const count=data.members.filter(m=>m.username).length;
+  const containerOnly=filter==='unassigned'||(!regular.length&&unassigned.length);
+  const members=query?`${regular.length} / ${count}`:count;
+  $('allocationResultCount').textContent=containerOnly?`${unassigned[0]?.count||0} 个容器`:`${members} 名使用者`;
+  const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
+  container.innerHTML=allocations.slice(visible).map(m=>allocationRow(m,previous.get(m.username),!!query||filter==='unassigned')).join('')||
+    `<p class="empty">${empty}</p>`;
+  if(focus)(container.querySelector(focus)||$('allocationSearch')).focus({preventScroll:true});
 }
 async function refresh(){
   if(!platform.user||platform.nodeID)return;
@@ -423,7 +461,7 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   document.body.classList.remove('control-room');
   collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
   $('clusterSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
-  for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
+  for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationAssigned','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
   $('allocationResultCount').textContent='';$('allocationStatus').textContent='';delete $('allocationStatus').dataset.state;
   $('clusterHealth').textContent='正在连接集群…';$('clusterHealth').parentElement.dataset.state='empty';$('clusterChecked').textContent='正在获取节点状态…';
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter==='all')));
@@ -443,7 +481,7 @@ $('allocationRows').addEventListener('click',event=>{
     const owner=section.closest('details').dataset.owner;
     renderAllocations();
     const group=[...$('allocationRows').children].find(el=>el.dataset.owner===owner);
-    group.querySelector(`[data-node="${section.dataset.node}"] h3 a`).focus();
+    group.querySelector(`[data-node="${section.dataset.node}"] a`).focus();
     return;
   }
   const reset=event.target.closest('[data-reset-member]');

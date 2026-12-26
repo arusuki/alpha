@@ -2,12 +2,15 @@
 import json
 from urllib.parse import urlparse
 from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 
 user = None
 calls = []
 unavailable = False
+managed = []
+settings = dict(endpoint='unix:///var/run/docker.sock', image='train:test', base_dir='/docker',
+                start_port=2222, ssh_host='host.example', proxy_jump='')
 
 
 def process(pid, binary, children=None, command=None):
@@ -27,9 +30,12 @@ class Handler(NodeHandler):
         if path == '/api/session':
             return self.respond(dict(user=user, csrf='test', setup_required=False))
         if path == '/api/containers':
-            return self.respond(dict(managed=[]))
+            return self.respond(dict(managed=managed, ssh_host=settings['ssh_host'], proxy_jump=settings['proxy_jump']))
         if path == '/api/containers/settings':
-            return self.respond(dict(endpoint='unix:///var/run/docker.sock', image='train:test', base_dir='/docker', start_port=2222, ssh_host='host.example', proxy_jump=''))
+            return self.respond(settings)
+        if path == '/api/containers/permissions':
+            return self.respond(dict(username='worker', uid=1001, endpoint=settings['endpoint'], base_dir='/docker',
+                                     directory_writable=True, docker_available=True, group_member=True))
         if path == '/api/process/forest':
             if unavailable:
                 return self.respond(dict(error='未启用容器进程监控'), 503)
@@ -92,15 +98,84 @@ try:
         assert page.locator('#page-containers').is_visible()
         assert page.locator('#containerEndpoint').input_value() == 'unix:///var/run/docker.sock', (page.locator('#containersError').inner_text(), calls, errors)
         assert '命令行' in page.locator('#page-containers').inner_text()
-        page.locator('#page-containers summary').filter(has_text='创建容器').click()
+        page.locator('#containerCreateToggle').click()
+        expect(page.locator('#newContainerName')).to_be_focused()
+        page.locator('#newContainerPassword').fill('clear-on-cancel')
+        page.locator('#containerCreateCancel').click()
+        expect(page.locator('#newContainerPassword')).to_have_value('')
+        expect(page.locator('#containerCreateToggle')).to_be_focused()
+        page.locator('#containerCreateToggle').click()
         page.locator('#newContainerName').fill('bob')
         page.locator('#newContainerOwner').fill('bob')
-        page.locator('#createContainerForm button').click()
+        page.locator('#createContainerForm button[type=submit]').click()
         page.locator('#containerCredentialsDialog').wait_for(state='visible')
         assert 'generated-test-secret' in page.locator('#containerCredentials').inner_text()
         page.locator('#containerCredentialsClose').click()
         assert page.locator('#containerCredentials').inner_text() == ''
+        expect(page.locator('#containerCreatePanel')).to_be_hidden()
+        managed.extend(dict(id=f'{i:064x}', name=f'alpha-{i:032x}', owner=f'member-{i:02d}', initialized=True,
+                            origin='create', state='exited' if i == 10 else 'running',
+                            spec=dict(image='training:test', port=2200+i, network='bridge', gpus='all'))
+                       for i in range(12))
+        managed[-1]['owner'] = 'an-operator-with-a-long-username'
+        managed[-1]['spec']['image'] = 'registry.example.org/research/' + 'image-name-' * 10 + 'v2'
+        managed[2].update(owner='', state='', error='检查失败 <unsafe>')
+        managed[3].update(initialized=False, state='created')
+        page.locator('#containersRefresh').click()
+        rows = page.locator('#managedContainerRows details')
+        expect(rows).to_have_count(10)
+        expect(page.locator('#managedRunning')).to_have_text('9')
+        expect(page.locator('#managedStopped')).to_have_text('1')
+        expect(page.locator('#managedOther')).to_have_text('2')
+        expect(rows.first.locator('summary button')).to_have_count(0)
+        rows.first.locator('summary').press('Enter')
+        expect(rows.first.locator('[data-container-action=stop]')).to_be_visible()
+        expect(rows.first.locator('[data-container-action=delete]')).to_have_count(0)
+        expect(rows.first.locator('dl')).to_contain_text('ssh -p 2200 root@host.example')
+        rows.first.locator('[data-copy-ssh]').click()
+        expect(rows.first.locator('[role=status]')).to_have_text('已复制')
+        page.locator('#containersRefresh').click()
+        expect(page.locator('#containersRefresh')).to_be_enabled()
+        expect(rows.first).to_have_attribute('open', '')
+        rows.first.locator('[data-container-action=stop]').click()
+        expect(page.locator('#containerActionClose')).to_be_focused()
+        expect(page.locator('#containerActionSubmit')).to_have_text('确认停止')
+        page.locator('#containerActionClose').press('Enter')
+        expect(page.locator('#containerActionDialog')).to_be_hidden()
+        page.locator('#containerPager [data-next]').click()
+        expect(rows).to_have_count(2)
+        page.get_by_label('按容器状态筛选').get_by_text('已停止').click()
+        expect(rows).to_have_count(1)
+        expect(rows.first.locator('summary')).to_contain_text('member-10')
+        rows.first.locator('summary').click()
+        rows.first.locator('[data-container-action=delete]').click()
+        expect(page.locator('#containerConfirmName')).to_be_visible()
+        expect(page.locator('#containerActionTitle')).to_contain_text(managed[10]['name'])
+        page.locator('#containerActionClose').click()
+        page.locator('#containerSearch').fill('2202')
+        expect(page.locator('#managedContainerRows')).to_contain_text('没有匹配')
+        page.get_by_label('按容器状态筛选').get_by_text('其他').click()
+        expect(rows).to_have_count(1)
+        rows.first.locator('summary').click()
+        expect(rows.first.locator('[data-container-action]')).to_have_count(1)
+        expect(rows.first.locator('[data-container-action=release]')).to_be_visible()
+        expect(rows.first).to_contain_text('检查失败 <unsafe>')
+        expect(rows.first.locator('unsafe')).to_have_count(0)
+        page.locator('#containerSearch').fill('')
+        expect(rows.last.locator('[data-container-action=initialize]')).to_have_count(1)
+        page.get_by_label('按容器状态筛选').get_by_text('全部').click()
+        expect(page.locator('#containerPager [data-prev]')).to_be_disabled()
+        page.locator('#containerSearch').fill(managed[-1]['id'])
+        expect(rows).to_have_count(1)
+        rows.first.locator('summary').click()
         page.screenshot(path='/tmp/project-alpha-containers.png', full_page=True, animations='disabled')
+        page.set_viewport_size(dict(width=320, height=740))
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'container mobile overflow'
+        assert rows.first.evaluate('(el) => el.scrollWidth <= el.clientWidth'), 'container detail clipped'
+        expect(rows.first.locator('dt.managed-hardware')).to_be_visible()
+        expect(rows.first.locator('dl')).to_contain_text(managed[-1]['spec']['image'])
+        expect(rows.first.locator('summary')).to_contain_text(managed[-1]['owner'])
+        page.set_viewport_size(dict(width=1440, height=1080))
         page.locator('.platform-nav [data-page="dashboard"]').click()
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH + '#processes')
         page.wait_for_function('processView.data !== null')
@@ -183,6 +258,9 @@ try:
         page.locator('.module-containers').click()
         page.wait_for_function("document.querySelector('#managedContainerRows').children.length > 0 && !document.querySelector('#containersRefresh').disabled")
         assert page.locator('#createContainerForm').is_hidden()
+        expect(page.locator('#containerCreateToggle')).to_be_hidden()
+        expect(page.locator('#containerSearch')).to_have_value('')
+        expect(page.locator('#managedContainerRows [data-container-action]')).to_have_count(0)
         page.locator('.platform-nav [data-page=dashboard]').click()
         unavailable = True
         page.locator('.module-process').click()

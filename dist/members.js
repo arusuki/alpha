@@ -1,35 +1,4 @@
 'use strict';
-function directoryPage(rows,requested){
-  const size=10,pages=Math.max(1,Math.ceil(rows.length/size));
-  const page=Math.max(0,Math.min(requested,pages-1));
-  return {page,pages,items:rows.slice(page*size,(page+1)*size)};
-}
-function directoryPager(prefix,render) {
-  const search=$(prefix+'Search'),pager=$(prefix+'Pager');
-  const previous=pager.querySelector('[data-prev]'),next=pager.querySelector('[data-next]');
-  let page=0;
-  function change(delta){
-    page+=delta;
-    render();
-    search.scrollIntoView({block:'nearest'});
-  }
-  previous.addEventListener('click',()=>change(-1));
-  next.addEventListener('click',()=>change(1));
-  search.addEventListener('input',()=>{page=0;render();});
-  return {
-    reset(){search.value='';page=0;pager.hidden=true;},
-    slice(rows){
-      const result=directoryPage(rows,page);
-      page=result.page;
-      const pages=result.pages;
-      pager.hidden=pages===1;
-      previous.disabled=page===0;
-      next.disabled=page===pages-1;
-      pager.querySelector('span').textContent=`第 ${page+1} / ${pages} 页`;
-      return result.items;
-    }
-  };
-}
 (()=>{
 const state={schema:null,busy:false,epoch:0,deleting:null,resetting:null,permissions:null,nodes:[],members:[]};
 const admin=()=>platform.user?.role==='admin';

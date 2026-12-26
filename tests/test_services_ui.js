@@ -2,10 +2,10 @@
 const assert=require('assert'),fs=require('fs'),vm=require('vm');
 const elements=new Map();
 function element(id){
-  if(!elements.has(id))elements.set(id,{value:'',dataset:{},parentElement:{dataset:{}},innerHTML:'',textContent:'',addEventListener(){},setAttribute(){},contains(){return false;},querySelectorAll(){return [];}});
+  if(!elements.has(id))elements.set(id,{value:'',dataset:{},parentElement:{dataset:{}},innerHTML:'',textContent:'',addEventListener(){},setAttribute(){},contains(){return false;},querySelector(key){return element(id+key);},querySelectorAll(){return [];}});
   return elements.get(id);
 }
-const sandbox={console,AbortSignal,directoryPager:()=>({slice:rows=>rows}),document:{getElementById:element,activeElement:null,querySelectorAll(){return [];}},window:{},
+const sandbox={console,AbortSignal,document:{getElementById:element,activeElement:null,querySelectorAll(){return [];}},window:{},
   platform:{user:{role:'viewer'}},dateTime:n=>String(n),
   GPUUI:{view:()=>({devices:[],unavailable:false,note:''})}};
 vm.createContext(sandbox);

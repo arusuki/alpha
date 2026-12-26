@@ -176,6 +176,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 page.locator('.platform-nav [data-page="allocations"]').click()
                 page.set_viewport_size(dict(width=390, height=844))
                 reset_button = page.locator(f'#allocationRows [data-reset-member="{member_id}"]')
+                expect(reset_button).to_be_hidden()
+                page.locator('#allocationRows details[data-owner="alice"] summary').click()
                 expect(reset_button).to_be_visible()
                 assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
                 reset_button.click()

@@ -1,8 +1,10 @@
 'use strict';
 (()=>{
 const containerView={busy:false,data:null,action:null,sequence:0,permissions:null,permissionAction:null};
+const pager=directoryPager('container',renderContainers);
 function containerControls(){
-  document.querySelectorAll('#page-containers button, #page-containers input, #page-containers select, #containerActionDialog button, #containerActionDialog input, #containerPermissionDialog button, #containerPermissionDialog input').forEach(el=>el.disabled=containerView.busy);
+  document.querySelectorAll('.container-heading button, #page-containers button:not([data-prev],[data-next]), #page-containers form input, #page-containers select, #containerActionDialog button, #containerActionDialog input, #containerPermissionDialog button, #containerPermissionDialog input')
+    .forEach(el=>el.disabled=containerView.busy);
   $('newContainerProxy').disabled=containerView.busy||$('newContainerNetwork').value!=='bridge';
   const p=containerView.permissions;
   $('containerGroupRepair').disabled=containerView.busy||!p||!!p.sudo_error||p.uid===0||p.group_member;
@@ -28,14 +30,73 @@ async function refreshPermissions(){
   if(generation!==platform.generation)return;
   containerView.permissions=p;renderPermissions();
 }
+function managedActions(c){
+  if(platform.user?.role!=='admin')return '';
+  const actions=[];
+  const available=!c.error&&['running','created','exited'].includes(c.state);
+  if(available){
+    if(!c.initialized)actions.push('initialize');
+    else actions.push(c.state==='running'?'stop':'start','restart');
+  }
+  actions.push('release');
+  if(available&&c.state!=='running')actions.push('delete');
+  return `<div class="managed-actions">${actions.map(action=>
+    `<button data-container-action="${action}" data-id="${esc(c.id)}" ${action==='delete'?'class="danger"':''}>${containerActionNames[action]}</button>`
+  ).join('')}</div>`;
+}
+function managedRow(c,open){
+  const {port,image,network,gpus}=c.spec;
+  const hardware=`${esc(network)} · GPU ${esc(gpus==='all'?'全部':gpus)}`;
+  const note=c.error?'需检查':!c.initialized?'待初始化':'';
+  const owner=c.owner||'未指定使用者';
+  const origin=c.origin==='adopt'?'命令行导入':'平台创建';
+  return `<details class="managed-container" data-id="${esc(c.id)}" ${open?'open':''}>
+    <summary class="managed-grid">
+      <span class="managed-identity">
+        <strong>${esc(owner)}</strong>
+        <code title="${esc(c.name)}">${esc(c.name)}</code>
+      </span>
+      <span class="managed-state">${containerStatus(c.state)}${note?`<small>${note}</small>`:''}</span>
+      <span class="managed-spec">
+        <span title="${esc(image)}">${esc(image)}</span>
+        <small>${hardware}</small>
+      </span>
+      <span class="managed-port"><span>SSH </span>${esc(port)}</span>
+      <span aria-hidden="true" class="directory-chevron">›</span>
+    </summary>
+    <div class="managed-details">
+      ${c.error?`<p class="error-text">${esc(c.error)}</p>`:''}
+      <dl>
+        <dt>容器名</dt><dd><code>${esc(c.name)}</code><span class="resource-tag">${origin}</span></dd>
+        <dt>容器 ID</dt><dd><code>${esc(c.id)}</code></dd>
+        <dt>镜像</dt><dd><code>${esc(image)}</code></dd>
+        <dt class="managed-hardware">配置</dt><dd class="managed-hardware">${hardware}</dd>
+        <dt>SSH 命令</dt><dd><code>${esc(sshCommand(port))}</code>
+          ${!containerView.data.ssh_host?'<small>请替换主机地址</small>':c.error?'':'<button data-copy-ssh>复制命令</button><span role="status"></span>'}
+        </dd>
+      </dl>
+      ${managedActions(c)}
+    </div>
+  </details>`;
+}
 function renderContainers(){
   const data=containerView.data;if(!data)return;
-  const admin=platform.user?.role==='admin';
-  $('containersError').textContent=data.error||'';
-  $('managedContainerRows').innerHTML=data.managed.map(c=>{
-    const actions=admin?`${!c.error?(!c.initialized?`<button data-container-action="initialize" data-id="${esc(c.id)}">初始化密码并启动</button>`:`<button data-container-action="${c.state==='running'?'stop':'start'}" data-id="${esc(c.id)}">${c.state==='running'?'停止':'启动'}</button> <button data-container-action="restart" data-id="${esc(c.id)}">重启</button>`)+` <button data-container-action="delete" data-id="${esc(c.id)}">删除</button>`:''} <button data-container-action="release" data-id="${esc(c.id)}">解除接管</button>`:'只读';
-    return `<tr><td><strong class="managed-container-owner">${esc(c.owner||'未归属')}</strong><span class="sub">${c.origin==='adopt'?'已接管':'平台创建'}</span><small class="process-container-id">名称：${esc(c.name)}</small><small class="process-container-id">ID：${esc(c.id)}</small></td><td>${esc(c.state||'无法确认')}${!c.initialized?'<span class="sub">等待密码初始化</span>':''}${c.error?`<p class="error-text">${esc(c.error)}</p>`:''}</td><td>${esc(c.spec.image)}<span class="sub">${esc(c.spec.network)} · GPU ${esc(c.spec.gpus)} · SSH ${c.spec.port}</span><code>${esc(sshCommand(c.spec.port))}</code></td><td>${actions}</td></tr>`;
-  }).join('')||'<tr><td colspan="4" class="empty">尚无管理记录。可以创建容器，或通过命令行导入已有容器。</td></tr>';
+  const list=$('managedContainerRows');
+  const expanded=new Set([...list.querySelectorAll('details[open]')].map(el=>el.dataset.id));
+  const query=$('containerSearch').value.trim().toLowerCase(),filter=pager.filter;
+  const counts={running:0,exited:0,other:0};
+  const rows=data.managed.filter(c=>{
+    const status=['running','exited'].includes(c.state)?c.state:'other';
+    counts[status]++;
+    if(filter!=='all'&&status!==filter)return false;
+    return [c.owner||'未指定使用者 未归属',c.name,c.id,c.spec.image,c.spec.port].join(' ').toLowerCase().includes(query);
+  });
+  $('managedCount').textContent=data.managed.length;
+  $('managedRunning').textContent=counts.running;
+  $('managedStopped').textContent=counts.exited;
+  $('managedOther').textContent=counts.other;
+  const empty=data.managed.length?'没有匹配的容器，请调整筛选或搜索条件。':'尚无管理记录。';
+  list.innerHTML=pager.slice(rows).map(c=>managedRow(c,expanded.has(c.id))).join('')||`<p class="empty">${empty}</p>`;
   containerControls();
 }
 function sshCommand(port){const d=containerView.data||{};return `ssh ${d.proxy_jump?'-J '+d.proxy_jump+' ':''}-p ${port} root@${d.ssh_host||'<主机地址>'}`;}
@@ -43,7 +104,9 @@ async function refreshContainers(){
   const generation=platform.generation,sequence=++containerView.sequence;
   const data=await api('/api/containers');
   if(generation!==platform.generation||sequence!==containerView.sequence)return;
-  containerView.data=data;renderContainers();
+  containerView.data=data;
+  $('containersError').textContent=data.error||'';
+  renderContainers();
 }
 async function containerTask(fn){
   if(containerView.busy||!platform.user)return;
@@ -55,6 +118,13 @@ function showContainerCredentials(value){
   $('containerCredentials').textContent=`容器：${value.name}\nroot 密码：${value.password}\n${sshCommand(value.port)}${value.warning?"\n\n"+value.warning:""}`;
   $('containerCredentialsDialog').showModal();
 }
+function showCreate(visible){
+  $('containerCreatePanel').hidden=!visible;
+  $('containerCreateToggle').setAttribute('aria-expanded',String(visible));
+  if(visible)$('newContainerName').focus();
+  else $('createContainerForm').reset();
+  containerControls();
+}
 function resetContainers(){
   containerView.sequence++;Object.assign(containerView,{busy:false,data:null,action:null,permissions:null,permissionAction:null});
   for(const id of ['containerActionDialog','containerCredentialsDialog','containerPermissionDialog'])if($(id).open)$(id).close();
@@ -62,7 +132,9 @@ function resetContainers(){
   $('containerPermissionAccount').textContent='检查运行 worker 的系统账号及已保存的数据目录。';
   $('containerGroupStatus').textContent='等待检查';$('containerDirectoryStatus').textContent='等待检查';$('containerDockerStatus').textContent='';$('containerSudoStatus').textContent='';
   $('containerCredentials').textContent='';$('managedContainerRows').innerHTML='';$('containersStatus').textContent='';$('containersError').textContent='';
-  $('createContainerForm').reset();$('containerSettingsForm').reset();containerControls();
+  pager.reset();
+  for(const id of ['managedCount','managedRunning','managedStopped','managedOther'])$(id).textContent='';
+  $('containerSettingsForm').reset();showCreate(false);
 }
 window.ContainersUI={reset:resetContainers,open(){containerTask(async generation=>{
   await refreshContainers();
@@ -80,6 +152,10 @@ $('containerSettingsForm').addEventListener('submit',event=>{event.preventDefaul
   await api('/api/containers/settings',{method:'PUT',body:JSON.stringify(value)});if(generation!==platform.generation)return;
   containerView.permissions=null;containerControls();$('containersStatus').textContent='容器配置已保存。';await refreshPermissions();if(generation===platform.generation)await refreshContainers();
 });});
+$('containerCreateToggle').addEventListener('click',()=>{
+  if(platform.user?.role==='admin')showCreate($('containerCreatePanel').hidden);
+});
+$('containerCreateCancel').addEventListener('click',()=>{showCreate(false);$('containerCreateToggle').focus();});
 $('newContainerNetwork').addEventListener('change',()=>{if($('newContainerNetwork').value!=='bridge')$('newContainerProxy').checked=false;containerControls();});
 $('createContainerForm').addEventListener('submit',event=>{event.preventDefault();containerTask(async generation=>{
   const value={name:$('newContainerName').value.trim(),owner:$('newContainerOwner').value.trim(),image:$('newContainerImage').value.trim(),network:$('newContainerNetwork').value,port:Number($('newContainerPort').value),gpus:$('newContainerGPUs').value,local_proxy:$('newContainerProxy').checked,password:$('newContainerPassword').value};
@@ -91,15 +167,31 @@ $('createContainerForm').addEventListener('submit',event=>{event.preventDefault(
     throw error;
   }
   if(generation!==platform.generation)return;
-  $('containersStatus').textContent=`已创建 ${result.name}。${result.warning||""}`;$('createContainerForm').reset();showContainerCredentials(result);await refreshContainers();
+  $('containersStatus').textContent=`已创建 ${result.name}。${result.warning||""}`;showCreate(false);showContainerCredentials(result);await refreshContainers();
 });});
 const containerActionNames={start:'启动',stop:'停止',restart:'重启',delete:'删除',release:'解除接管',initialize:'初始化密码并启动'};
+const actionHints={
+  delete:'仅允许删除已停止的容器。容器可写层（含 /root）将永久删除，宿主机挂载目录与数据卷保留。',
+  release:'仅解除平台管理记录，容器继续保持当前状态。之后可以通过命令行重新导入。',
+  initialize:'为尚未完成初始化的容器生成新的随机 root 密码，并启动 SSH。',
+  start:'启动此容器。'
+};
+$('managedContainerRows').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-copy-ssh]');
+  if(!button)return;
+  const status=button.nextElementSibling;
+  try{await AlphaClipboard.writeText(button.previousElementSibling.textContent);status.textContent='已复制';}
+  catch{status.textContent='复制失败，请手动复制。';}
+});
 $('managedContainerRows').addEventListener('click',event=>{
-  const button=event.target.closest('[data-container-action]');if(!button||containerView.busy)return;
+  const button=event.target.closest('[data-container-action]');if(!button||containerView.busy||platform.user?.role!=='admin')return;
   const row=containerView.data?.managed.find(c=>c.id===button.dataset.id);if(!row)return;
   const action=button.dataset.containerAction;containerView.action={row,action};
   $('containerActionTitle').textContent=`${containerActionNames[action]} ${row.name}`;
-  $('containerActionHint').textContent=action==='delete'?'仅允许删除已停止的容器。容器可写层（含 /root）将永久删除；宿主机挂载目录与数据卷保留。':action==='release'?'仅解除平台管理记录，容器继续保持当前状态。之后可以通过命令行重新导入。':action==='initialize'?'为尚未完成初始化的容器生成新的随机 root 密码，并启动 SSH。':action==='stop'||action==='restart'?'此操作会中断容器内正在执行的任务和 SSH 连接。':'启动此容器。';
+  const hint=actionHints[action]||'此操作会中断容器内正在执行的任务和 SSH 连接。';
+  $('containerActionHint').textContent=row.owner?`使用者为 ${row.owner}。${hint}`:hint;
+  $('containerActionSubmit').textContent=`确认${containerActionNames[action]}`;
+  $('containerActionSubmit').className=['delete','release','stop','restart'].includes(action)?'danger':'primary';
   $('containerConfirmLabel').hidden=!['delete','release'].includes(action);$('containerConfirmName').required=!$('containerConfirmLabel').hidden;$('containerConfirmName').value='';$('containerActionError').textContent='';$('containerActionDialog').showModal();
 });
 $('containerActionForm').addEventListener('submit',event=>{event.preventDefault();containerTask(async generation=>{
