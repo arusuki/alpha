@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from difflib import SequenceMatcher
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -10,48 +11,83 @@ import zipfile
 
 ROOTS = ('cmd', 'internal', 'dist')
 POLICIES = ('rules.json', 'imports.json', 'state_contracts.json')
-# A modified high-risk path must make progress even when its counts are unchanged.
-REPAIR = {'LOCK_IO', 'READ_WRITE', 'RESPONSE_WRITE', 'STATE_INVALID', 'STATE_WRITER',
-          'STATE_UNKNOWN', 'JS_SHARED', 'API_CONTRACT', 'CLIENT_MODEL'}
+POLICY_DIR = Path('scripts/archcheck')
+
+
+def read_policy(path):
+    def unique(pairs):
+        obj = {}
+        for name, value in pairs:
+            if name in obj:
+                raise ValueError(f'{path} 重复键 {name}')
+            obj[name] = value
+        return obj
+
+    return json.loads(path.read_text(), object_pairs_hook=unique)
+
+
+def changed_contracts(base, changes, rules):
+    """A candidate policy is also applied to the base, so compare declarations separately."""
+    def previous(name):
+        path = base / POLICY_DIR / name
+        return json.loads(path.read_text()) if path.is_file() else {}
+
+    touched = set()
+    if str(POLICY_DIR/'imports.json') in changes:
+        old = previous('imports.json').get('surface', {})
+        for src, targets in rules['imports']['surface'].items():
+            for dst, symbols in targets.items():
+                added = set(symbols) - set(old.get(src, {}).get(dst, []))
+                touched.update((src, dst, sym) for sym in added)
+    if str(POLICY_DIR/'state_contracts.json') in changes:
+        old = previous('state_contracts.json')
+        for field, spec in rules['state_contracts'].items():
+            if old.get(field) != spec:
+                touched.add((field,))
+    return touched
 
 
 def policy_changes(tree):
-    paths = [Path('scripts/archcheck')/name for name in POLICIES]
+    paths = [POLICY_DIR/name for name in POLICIES]
     return [str(p) for p in paths if p.exists() and
             (not (tree/p).exists() or p.read_bytes() != (tree/p).read_bytes())]
 
 
-def sources():
-    return sorted(p for root in ROOTS for p in Path(root).rglob('*')
+def sources(tree=Path('.')):
+    return sorted(p for root in ROOTS for p in (tree/root).rglob('*')
                   if p.is_file() and 'testdata' not in p.parts and p.suffix in ('.go', '.js', '.sql')
                   and not p.name.endswith(('_test.go', '.test.js')))
 
 
-def test_sources():
-    go = (p for root in ROOTS for p in Path(root).rglob('*_test.go'))
-    return sorted(p for p in (*go, *Path('tests').rglob('*.py'))
+def test_sources(tree=Path('.')):
+    go = (p for root in ROOTS for p in (tree/root).rglob('*_test.go'))
+    return sorted(p for p in (*go, *(tree/'tests').rglob('*.py'))
                   if p.is_file() and 'testdata' not in p.parts)
 
 
 def modified_lines(tree, paths):
-    """Use the same baseline as the scan, including new, untracked sources."""
-    result = {}
-    for path in paths:
+    """Compare both sides so a pure deletion never implicates the next function."""
+    old, new = {}, {}
+    previous = {p.relative_to(tree) for p in sources(tree) + test_sources(tree)}
+    for path in previous.union(paths):
         original = tree / path
         before = original.read_bytes() if original.is_file() else b''
-        after = path.read_bytes()
+        after = path.read_bytes() if path.is_file() else b''
         if before == after:
             continue
         diff = SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False)
-        result[str(path)] = [(i+1, j) for tag, _, _, i, j in diff.get_opcodes()
-                             if tag in ('insert', 'replace')]
-    return result
+        for tag, i, j, a, b in diff.get_opcodes():
+            if tag in ('replace', 'delete'):
+                old.setdefault(str(path), []).append((i+1, j))
+            if tag in ('replace', 'insert'):
+                new.setdefault(str(path), []).append((a+1, b))
+    return old, new
 
 
-def touched_location(finding, ranges, budgets):
-    """Intersect evidence sites and named functions with edits."""
+def touched_location(finding, ranges, report):
+    """Match evidence sites and named functions, including callback bodies."""
     def match(location, end=None):
-        if ':' not in location:  # IMPORT_UNKNOWN reports whole files.
+        if ':' not in location:
             return location if ranges.get(location) else None
         file, lines = location.rsplit(':', 1)
         parts = lines.split('-')
@@ -60,13 +96,42 @@ def touched_location(finding, ranges, budgets):
             if start <= b and a <= stop:
                 return f'{file}:{max(start, a)}'
 
+    names = dict.fromkeys(finding['subject'].split(' / '))
     for loc in finding['locations']:
         if hit := match(loc):
             return hit
-    for name in finding['subject'].split(' / '):
-        fn = budgets.get(name)
+    for path in finding.get('paths', ()):
+        for step in path:
+            names[step['from']] = None
+            if hit := match(step['loc']):
+                return hit
+            if step.get('handler') and (hit := match(step['handler'])):
+                return hit
+    for name in names:
+        fn = report['functions'].get(name) or report['budgets'].get(name)
         if fn and (hit := match(fn['location'], fn['end'])):
             return hit
+
+
+def mark_touched(report, before, base):
+    changes = policy_changes(base)
+    report['policy_changes'] = changes
+    policy_edits = changed_contracts(base, changes, report['rules'])
+    old, new = modified_lines(base, sources() + test_sources())
+    deleted = {}
+    for item in before['findings']:
+        if hit := touched_location(item, old, before):
+            deleted[item['rule'], item['subject']] = hit
+    for item in report['findings']:
+        key = item['rule'], item['subject']
+        if tuple(item.get('contract', ())) in policy_edits:
+            item['touched'] = item['locations'][0]
+            item['must_repair'] = True
+        elif hit := touched_location(item, new, report):
+            item['touched'] = hit
+        elif key in deleted:
+            item['touched'] = deleted[key] + '（基线）'
+    return new
 
 
 @contextmanager

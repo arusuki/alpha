@@ -1,16 +1,18 @@
 """Project-wide evidence. No application paths, identifiers or policy allowlists."""
 from collections import defaultdict
-from itertools import combinations
+
+import database
 
 
-def data_access(edges, emit):
+def data_access(edges, tables, migrations, emit):
     """Infer the mutation package. Count external readers by package pair."""
     writes, reads = defaultdict(lambda: defaultdict(list)), defaultdict(lambda: defaultdict(list))
     for e in edges:
         if e['kind'] not in ('read', 'write') or e['from'].startswith('trigger:'):
             continue
         package = e['from'].split('.')[0]
-        (writes if e['kind']=='write' else reads)[e['to']][package].append(e)
+        (writes if e['kind'] == 'write' else reads)[e['to']][package].append(e)
+    database.schema_owners(tables, reads, writes, migrations, emit)
     for table, packages in reads.items():
         if len(writes[table]) != 1:
             continue  # shared writes are handled by SHARED
@@ -32,26 +34,69 @@ def receiver_fields(functions, receivers, edge):
         for item in fn.get('Fields') or []:
             owner, field = item['Text'].rsplit('.', 1)
             base = name.split('#')[0]
-            if owner not in receivers or base not in functions or owner.split('.')[0]!=base.split('.')[0]:
+            if owner not in receivers or base not in functions or owner.split('.')[0] != base.split('.')[0]:
                 continue
             groups[owner][field].add(base)
             edge(name, 'field:'+item['Text'], 'access', f"{fn['file']}:{item['Line']}")
     return groups
 
 
-def state_writers(reports, edge, emit):
-    fields = defaultdict(lambda: defaultdict(list))
-    for r in reports:
-        for fn, field, line in r['writes']:
-            loc = f"{r['file']}:{line}"
-            edge(fn, 'js:'+field, 'assign', loc)
-            fields[field][r['file']].append((loc,fn))
-    for field, owners in fields.items():
-        for a, b in combinations(sorted(owners), 2):
-            sites = owners[a]+owners[b]
-            emit('JS_SHARED', f'{field} / {a} ~ {b}', len(sites), [s[0] for s in sites],
-                 f'{a} 与 {b} 都写入 {field}。让状态模块负责更新，调用方提交操作。',
-                 symbols=sorted({s[1] for s in sites}))
+def affiliations(records, methods):
+    owners = defaultdict(set)
+    for record in records:
+        for item in record.get('Embedded') or ():
+            if len(methods.get(item['Inner'], ())) >= 2:
+                owners[item['Inner']].add(item['Outer'])
+        for item in record.get('ShellOf') or ():
+            owners[item['Shell']].add(item['Owner'])
+    children = defaultdict(set)
+    for child, candidates in owners.items():
+        if len(candidates) == 1:
+            children[next(iter(candidates))].add(child)
+    return children
+
+
+def family(root, children):
+    pending = [root]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(children.get(current, ()))
+    return seen
+
+
+def hubs(records, functions, methods, rules, edge, emit):
+    children = affiliations(records, methods)
+    direct = defaultdict(set)
+    for name, fn in functions.items():
+        base = name.split('#', 1)[0]
+        for owner in fn.get('ParamOwners') or ():
+            direct[owner].add(base)
+        for call in fn.get('MethodCalls') or ():
+            direct[call['Owner']].add(base)
+    receivers = methods.keys() | children.keys() | direct.keys()
+    fields = receiver_fields(functions, receivers, edge)
+    for owner in sorted(receivers):
+        budget = set()
+        users = defaultdict(set)
+        for recv in sorted(family(owner, children)):
+            budget.update(methods.get(recv, ()))
+            budget.update(direct.get(recv, ()))
+            for field, names in fields[recv].items():
+                label = field if recv == owner else recv+'.'+field
+                users[label].update(names)
+        members = sorted(budget.union(*users.values()))
+        files = {functions[n]['file'] for n in members}
+        spread = ((owner in methods or owner in children)
+                  and len(members) >= rules['hub_methods'] and len(files) >= rules['hub_files'])
+        if spread or len(budget) >= rules['hub_max_methods']:
+            detail = f'{len(budget)} 个方法及参数操作，含直接字段访问共 {len(members)} 个函数，分布在 {len(files)} 个文件。'
+            if users:
+                detail += '优先检查 '+', '.join(sorted(users, key=lambda k: (-len(users[k]), k))[:4])
+            emit('HUB', owner, len(members), [functions[n]['loc'] for n in members], detail,
+                 symbols=members, field_users={k: sorted(v) for k, v in users.items()})
 
 
 def client_models(records, reports, minimum, emit):
@@ -88,62 +133,6 @@ def client_models(records, reports, minimum, emit):
                      '。核对计算口径，合并重复计算，展示换算应与业务模型分离。', fields=names)
 
 
-def frontend(reports, edge, emit, limit):
-    unused_bindings(reports, emit)
-    state_writers(reports, edge, emit)
-    exports = {ui:(methods,f"{r['file']}:{line}") for r in reports for ui,methods,line in r['exports']}
-    registered = set()
-    for r in reports:
-        resources = defaultdict(list)
-        for fn, url, line, _ in r['calls']:
-            loc = f"{r['file']}:{line}"
-            edge(fn, url, 'request', loc)
-            domain = url.split('/')[2]
-            if domain and '{}' not in domain:
-                resources[domain].append(loc)
-        if len(resources)>limit:
-            emit('JS_API_HUB', r['file'], len(resources),
-                 [loc for k in sorted(resources) for loc in resources[k]],
-                 '请求涉及 '+', '.join(sorted(resources))+'。按资源收拢请求和状态更新，页面只编排操作。', domains=dict(resources))
-        seen = set()
-        for fn, page, ui, line, obj in r['registrations']:
-            if not (ui.endswith('UI') or ui in exports and 'open' in exports[ui][0]):
-                continue
-            loc = f"{r['file']}:{line}"
-            edge(fn, 'ui:'+ui, 'register', loc)
-            if (obj,page) in seen or ui not in exports:
-                emit('UI_REGISTRY', fn+' / '+str(page), 1, [loc], '同一注册表重复键或缺少模块导出。检查 '+ui)
-            seen.add((obj,page))
-            registered.add(ui)
-    for ui, (methods, loc) in sorted(exports.items()):
-        if 'open' in methods and ui not in registered:
-            emit('UI_REGISTRY', ui, 1, [loc], '模块导出了 open 但未在页面对象中注册。')
-
-
-def state_groups(reports, limit, emit):
-    """Connected components of the field/function write graph per shared object."""
-    for report in reports:
-        objects = defaultdict(lambda: defaultdict(set))
-        sites = defaultdict(list)
-        for fn, field, line in report['writes']:
-            root, _, key = field.partition('.')
-            objects[root][fn].add(key)
-            sites[root, key].append(f"{report['file']}:{line}")
-        for root, operations in objects.items():
-            groups = []
-            for fields in operations.values():
-                overlap = [group for group in groups if group & fields]
-                groups = [group for group in groups if not group & fields]
-                groups.append(fields.union(*overlap))
-            # A lone flag is insufficient evidence for a separate responsibility.
-            groups = sorted(sorted(group) for group in groups if len(group) >= 2)
-            if len(groups) > limit:
-                emit('JS_HUB', report['file']+' / '+root, len(groups),
-                     [loc for group in groups for key in group for loc in sites[root, key]],
-                     '独立写入组 '+ '、'.join(' / '.join(g) for g in groups)+
-                     '。按实际生命周期核对是否应拆分状态对象。', groups=groups)
-
-
 def test_only(tests, functions, packages, emit):
     uses = defaultdict(list)
     for test in tests:
@@ -159,21 +148,3 @@ def test_only(tests, functions, packages, emit):
             continue  # net/http.Handler is outside the project type graph.
         emit('GO_TEST_ONLY', name, 1, [fn['loc'], *sites],
              f'仅在 Go 测试中发现 {len(sites)} 处引用，未发现生产引用。核实接口隐式调用。')
-
-
-def unused_bindings(reports, emit):
-    used = defaultdict(set)
-    for r in reports:
-        for name, field in r['bindingsUsed']:
-            used[name].add(field)
-    for r in reports:
-        for name, field, line in r['exposed']:
-            if field:
-                # An escaped module or computed access may consume any member.
-                if not used[name] or None in used[name] or field in used[name]:
-                    continue
-            elif name in used:
-                continue
-            symbol = name + ('.'+str(field) if field else '')
-            emit('JS_UNUSED', r['file']+' / '+symbol, 1, [f"{r['file']}:{line}"],
-                 '未识别到生产脚本引用。核对页面内联代码和动态访问后，清理多余导出或顶层绑定。')

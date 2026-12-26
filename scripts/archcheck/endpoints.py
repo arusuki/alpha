@@ -3,6 +3,7 @@ from collections import defaultdict
 import re
 
 import fixtures
+import routes
 
 VERBS = {'GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'CONNECT', 'TRACE'}
 PATH = re.compile(r'/api/[\w./~-]+')
@@ -61,6 +62,9 @@ def external(records, served, edge, emit):
             if key not in served:
                 emit('API_HINT', key, 1, [loc],
                      '未匹配到对应方法和完整路径。请核对 // archcheck:external METHOD /api/path 声明与实现。')
+            elif not any(site.rsplit(':', 1)[0] == r['File'] for site in served[key]):
+                emit('API_HINT', key, 1, [loc, *sorted(served[key])],
+                     '外部声明应与该接口的注册、分发或委托位于同一文件。')
             elif key in hints:
                 emit('API_HINT', key, 1, [hints[key], loc], '重复声明外部接口。')
             else:
@@ -108,7 +112,12 @@ def analyze(records, reports, remote, tests, files, actions, edge, emit):
             incomplete.add(key)
         elif fields:
             shapes[key].update(fields)
-    hints = external(records, actions.union(served), edge, emit)
+    declarations = dict(served)
+    for path, evidence in actions.items():
+        if evidence['routes'] and evidence['cases']:
+            declarations[path] = evidence['cases'] + evidence['routes']
+    hints = external(records, declarations, edge, emit)
+    routes.check(actions, hints, emit)
     consumed_paths = set()
     for path, method, fn, loc in clients(reports, remote):
         if not path.startswith('/api/'):

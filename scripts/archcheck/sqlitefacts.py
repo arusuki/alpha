@@ -83,7 +83,7 @@ class Schema:
                         'SELECT lower(name),dflt_value FROM pragma_table_info(?) WHERE dflt_value IS NOT NULL',
                         (name,)))
                     self.columns[name] = [col.lower() for col, _ in cols]
-                    self.tables.append(dict(name=name, loc=loc,
+                    self.tables.append(dict(name=name, loc=loc, source=loc.rsplit(':', 1)[0],
                         fields=[f'{n.lower()} {t.upper()}' for n, t in cols],
                         references=[dict(table=t, column=k, target=c) for t, k, c in refs]))
                 elif ts[1] == 'trigger':

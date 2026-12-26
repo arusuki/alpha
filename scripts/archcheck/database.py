@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from pathlib import Path
 
 from sqlitefacts import DML, Schema, assignments, bare, statements, tokens, transitions, trigger_writes
 
@@ -27,6 +28,29 @@ def overlap(groups, kind, rules, emit):
                 ', '.join(f"{r['column']} → {r['table']}.{r['target']}" for r in t['references']) or '无'
                 for t in (a, b))
         emit(kind, subject, len(same), [a['loc'], b['loc']], note, fields=sorted(same))
+
+
+def schema_owners(tables, reads, writes, migrations, emit):
+    declarations = defaultdict(list)
+    for item in tables:
+        declarations['db:'+item['name']].append(item)
+    for table, definitions in declarations.items():
+        if len(writes[table]) != 1 or len(reads[table].keys() | writes[table].keys()) != 1:
+            continue
+        packages = {Path(t['source']).parent for t in definitions}
+        if len(packages) != 1 or any(t['source'] in migrations for t in definitions):
+            continue
+        package = packages.pop()
+        if package.parts[:1] == ('internal',):
+            package = package.relative_to('internal')
+        source = package.as_posix()
+        owner, sites = next(iter(writes[table].items()))
+        if source == owner:
+            continue
+        locs = [t['loc'] for t in definitions] + [e['loc'] for e in sites]
+        emit('DB_SCHEMA_OWNER', f'{table} / {source} → {owner}', 1, locs,
+             f'{source} 建表，只有 {owner} 直接读写，未发现迁移复用建表脚本。',
+             node=table, symbols=sorted({e['from'] for e in sites}))
 
 
 def analyze(records, files, functions, rules, edge, emit):
@@ -54,7 +78,7 @@ def scan(db, records, functions, rules, edge, emit):
     pattern = re.compile(rules['state_fields'])
     mutations, states, duplicates = defaultdict(list), defaultdict(list), defaultdict(list)
 
-    def record_access(owner, accesses, loc, dynamic=False, deleting=False):
+    def record_access(owner, accesses, loc, dynamic=False, deleting=False, executions=()):
         for (kind, table), columns in sorted(accesses.items()):
             rel = edge(owner, 'db:'+table, kind, loc)
             if rel is not None:
@@ -62,6 +86,8 @@ def scan(db, records, functions, rules, edge, emit):
                     rel['columns'] = sorted(columns)
                 if dynamic:
                     rel['dynamic'] = True
+                if executions and kind == 'write':
+                    rel['executions'] = executions
                 if deleting and kind == 'write':
                     rel['delete'] = True
 
@@ -121,7 +147,7 @@ def scan(db, records, functions, rules, edge, emit):
                 if partial:
                     emit('SQL_UNRESOLVED', name+' / '+digest(sql), 1, [loc],
                          'SQL 展开不完整或预编译失败 ' + sql[:120])
-                record_access(name, accesses, loc, lit.get('Dynamic'), ts[0] == 'delete')
+                record_access(name, accesses, loc, lit.get('Dynamic'), ts[0] == 'delete', lit.get('Executions'))
                 for kind, table in sorted(accesses):
                     if kind == 'write':
                         mutations[table].append((name, loc))

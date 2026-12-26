@@ -6,8 +6,8 @@ import re
 FAMILY = re.compile(r'\^(/api/[\w/-]+)/\([^()]+\)\((/[\w/-]+(?:\|/[\w/-]+)*)\)\??\$$')
 
 
-def analyze(records, reports, edge, emit, remote=()):
-    functions, known = {}, set()
+def analyze(records, reports, edge, remote=()):
+    functions, families = {}, {}
     matchers = defaultdict(set)
     actions = defaultdict(lambda: defaultdict(list))
     patterns = defaultdict(set)
@@ -30,7 +30,6 @@ def analyze(records, reports, edge, emit, remote=()):
             for suffix in suffixes.split('|'):
                 actions[base][suffix].append(loc)
 
-    declared = {h['Text'] for r in records for h in r.get('External', [])}
     for base in sorted(actions):
         routes = actions[base]
         roots = {fn for binding in patterns[base] for fn in matchers[binding]}
@@ -64,15 +63,18 @@ def analyze(records, reports, edge, emit, remote=()):
             if match:
                 clients[match[1]].append(request['loc'])
         for action in sorted(cases.keys() | routes.keys() | clients.keys()):
-            sources = {'处理函数': cases[action], '路由': routes[action]}
             path = base+'/{id}'+action
-            if cases[action] and routes[action]:
-                known.add(path)
-            if path not in declared or path not in known:
-                sources['调用方'] = clients[action]
-            missing = [key for key, locs in sources.items() if not locs]
-            if missing:
-                emit('API_CONTRACT', path, len(missing),
-                     [loc for locs in sources.values() for loc in locs],
-                     '未识别'+ '、'.join(missing)+'。先核对动态和外部调用，再删除失用入口或补齐分发与调用。')
-    return known
+            families[path] = dict(cases=cases[action], routes=routes[action], clients=clients[action])
+    return families
+
+
+def check(families, hints, emit):
+    for path, evidence in families.items():
+        sources = {'处理函数': evidence['cases'], '路由': evidence['routes']}
+        if path not in hints:
+            sources['调用方'] = evidence['clients']
+        missing = [key for key, locs in sources.items() if not locs]
+        if missing:
+            emit('API_CONTRACT', path, len(missing),
+                 [loc for locs in sources.values() for loc in locs],
+                 '未识别'+ '、'.join(missing)+'。先核对动态和外部调用，再删除失用入口或补齐分发与调用。')

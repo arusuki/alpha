@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
+import gate
 import graph
 import organization
 
@@ -24,10 +25,11 @@ class RelationsTest(unittest.TestCase):
             go = [name for name in files if name.endswith('.go')]
             output = subprocess.check_output([BINARY, *go], cwd=tmp)
             records = [json.loads(line) for line in output.splitlines()]
-            sources = [Path(tmp)/name for name in files if name not in go]
+            sources = [Path(name) for name in files if name not in go]
             prod = [r for r in records if not r['File'].endswith('_test.go')]
             tests = [r for r in records if r['File'].endswith('_test.go')]
-            report = graph.analyze(prod, sources, rules, tests, [p for p in sources if p.suffix == '.py'])
+            with gate.in_tree(Path(tmp)):
+                report = graph.analyze(prod, sources, rules, tests, [p for p in sources if p.suffix == '.py'])
         self.findings = report['findings']
         self.edges = report['edges']
         return {f['rule']: f for f in report['findings']}
@@ -371,8 +373,8 @@ func test(){a:=tool.Agent{}; a.Obsolete();a.Keep();tool.Start();query("UPDATE gh
     def test_script_surface_static_reads_shadowing_and_escape(self):
         files = {'internal/a/lib.go':'package a',
                  'dist/lib.js':'const View=(()=>{return {show,reset,extra}})();',
-                 'dist/ui.js':'''const {show:open}=View;open();View["reset"]();
-function local(View){View.extra()}'''}
+                 'dist/ui.js':'''(()=>{const {show:open}=View;open();View["reset"]();
+function local(View){View.extra()}})();'''}
         self.assertIn('View.extra', self.scan(files)['JS_UNUSED']['subject'])
         self.assertEqual(len(self.findings), 1)
         files['dist/ui.js'] += 'View[method]();'
@@ -428,3 +430,135 @@ func handle(r *http.Request)(int,any,error) {
         self.assertIn('API_MOCK', self.scan(files))
         files['tests/test_book.py'] = files['tests/test_book.py'].replace('1})', '1},status=403)')
         self.assertFalse(self.scan(files))
+
+    def test_schema_owner_uses_only_direct_production_dml(self):
+        files = {'internal/ddl/tables.sql': '''
+CREATE TABLE invoices(id INTEGER PRIMARY KEY);
+CREATE TABLE archived(id INTEGER);
+CREATE TABLE shadow(id INTEGER);
+CREATE VIEW report AS SELECT * FROM invoices;
+CREATE TRIGGER copy AFTER INSERT ON invoices BEGIN INSERT INTO shadow VALUES(NEW.id); END;
+''', 'internal/billing/write.go': '''package billing
+func Add(){db.Exec("INSERT INTO invoices VALUES(1)")}'''}
+        issue = self.scan(files)['DB_SCHEMA_OWNER']
+        self.assertEqual(len([f for f in self.findings if f['rule'] == 'DB_SCHEMA_OWNER']), 1)
+        self.assertEqual(issue['locations'], ['internal/ddl/tables.sql:2', 'internal/billing/write.go:2'])
+        self.assertEqual(issue['node'], 'db:invoices')
+        files['internal/service/list.go'] = 'package service; func list(){db.Query("SELECT * FROM report")}'
+        self.assertEqual(set(self.scan(files)), {'DB_BOUNDARY'})
+        files['internal/service/list.go'] = 'package service; func drop(){db.Exec("DELETE FROM invoices")}'
+        self.assertIn('SHARED', self.scan(files))
+        self.assertNotIn('DB_SCHEMA_OWNER', {f['rule'] for f in self.findings})
+
+    def test_only_migration_reusing_the_same_ddl_exempts_owner(self):
+        files = {
+            'internal/ddl/tables.sql': 'CREATE TABLE invoices (id INTEGER);',
+            'internal/ddl/other.sql': 'CREATE TABLE customers (id INTEGER);',
+            'internal/ddl/init.go': '''package ddl
+import "database/sql"
+import _ "embed"
+//go:embed tables.sql
+var statements string
+//go:embed other.sql
+var other string
+func install(tx *sql.Tx, v bool){
+    var script string
+    switch v {case true: script=statements; default: script=other}
+    tx.Exec(script)
+}
+func migrate(tx *sql.Tx) {
+    install(tx,true)
+    tx.Query("PRAGMA foreign_key_check")
+    tx.Exec("PRAGMA user_version=7")
+}
+''',
+            'internal/app/write.go': 'package app;func persist(){db.Exec("DELETE FROM invoices")}',
+        }
+        self.assertNotIn('DB_SCHEMA_OWNER', self.scan(files))
+        code = files['internal/ddl/init.go']
+        for part in ['install(tx,true)', 'tx.Query("PRAGMA foreign_key_check")',
+                     'tx.Exec("PRAGMA user_version=7")']:
+            files['internal/ddl/init.go'] = code.replace(part, '')
+            self.assertIn('DB_SCHEMA_OWNER', self.scan(files), part)
+
+    def test_external_in_unrelated_file_never_suppresses_missing_client(self):
+        files = {
+            'internal/catalog/route.go': '''package catalog
+import "net/http"
+func serve(r *http.Request) {
+    if r.URL.Path=="/api/catalog" && r.Method=="GET" { handle() }
+}''',
+            'internal/catalog/doc.go': 'package catalog\n// archcheck:external GET /api/catalog',
+        }
+        self.assertEqual(set(self.scan(files)), {'API_HINT', 'API_UNUSED'})
+        files['internal/catalog/route.go'] = '''package catalog
+import "regexp"
+var route = regexp.MustCompile(`^/api/catalog/([0-9]+)(/pay|/refund)$`)
+func serve(path string){switch route.FindStringSubmatch(path)[2]{case "/pay","/refund":}}
+'''
+        files['internal/catalog/doc.go'] = 'package catalog\n// archcheck:external /api/catalog/{id}/pay'
+        self.assertEqual(set(self.scan(files)), {'API_HINT', 'API_CONTRACT'})
+        self.assertEqual(len([f for f in self.findings if f['rule']=='API_CONTRACT']), 2)
+
+    def test_schema_owner_inlined_declaration_and_dom_index(self):
+        files = {
+            'internal/ddl/init.go': 'package ddl; func initSchema(){tx.Exec("CREATE TABLE invoices (id INTEGER)")}',
+            'internal/orders/work.go': 'package orders;func cancel(){db.Exec("DELETE FROM invoices")}',
+        }
+        self.assertEqual(self.scan(files)['DB_SCHEMA_OWNER']['locations'][0], 'internal/ddl/init.go:1')
+        resources = organization.index([dict(kind='assign', to='dom:#form.hidden', loc='dist/a.js:3',
+                                             **{'from': 'render'})])
+        self.assertEqual(list(organization.affected(resources, {'dist/a.js': [(3, 3)]})), ['dom:#form.hidden'])
+
+    def test_private_embeds_shells_and_parameters_share_single_hub_budget(self):
+        files = {'internal/demo/service.go': '''package demo
+import "net/http"
+type inner struct{}
+func (*inner) a(){}
+func (*inner) b(){}
+type Server struct{ inner; state int }
+func (s *Server) work(){ req := request{s, nil}; req.run() }
+type request struct { server *Server; r *http.Request }
+func (q request) run(){ q.server.work() }
+func increment(s *Server){ s.state++ }
+func dispatch(s *Server){ s.work() }
+func local(){ var s Server; s.state++ }
+'''}
+        hit = self.scan(files, hub_max_methods=6)['HUB']
+        self.assertEqual(hit['subject'], 'demo.Server')
+        self.assertTrue({'demo.inner.a','demo.inner.b','demo.increment','demo.dispatch',
+                         'demo.Server.work','demo.request.run'} <= set(hit['symbols']))
+        self.assertNotIn('HUB', self.scan(files, hub_max_methods=7))
+        files['internal/demo/service.go'] += 'type Second struct{ inner }'
+        self.assertNotIn('HUB', self.scan(files, hub_max_methods=6))
+
+    def test_absolute_hub_budget_does_not_drop_inner_or_cycle(self):
+        data = {'internal/demo/service.go': '''package demo
+type outer struct{ *core }
+func (outer) run(){}
+type core struct{ *outer }
+func (core) a(){}
+func (core) b(){}
+'''}
+        self.scan(data, hub_max_methods=2)
+        self.assertEqual({f['subject'] for f in self.findings if f['rule']=='HUB'},
+                         {'demo.outer', 'demo.core'})
+
+    def test_field_access_does_not_promote_data_only_type_to_receiver(self):
+        files = {
+            'internal/demo/item.go': 'package demo; type Item struct{ name string }; func name(i Item)string{return i.name}',
+            'internal/demo/format.go': 'package demo; func format(i Item)string{return i.name}',
+        }
+        self.assertNotIn('HUB', self.scan(files, hub_methods=2, hub_files=2))
+        self.assertIn('HUB', self.scan(files, hub_max_methods=2))
+
+    def test_predicate_cannot_justify_external_declaration(self):
+        files = {'internal/policy/filter.go': """package policy
+import "net/http"
+// archcheck:external GET /api/secret
+func allowed(r *http.Request)bool{
+    if r.URL.Path=="/api/secret" && r.Method=="GET"{return true}
+    return false
+}"""}
+        self.assertEqual(set(self.scan(files)), {'API_HINT'})
+        self.assertFalse(any(e['kind']=='serve' for e in self.edges))

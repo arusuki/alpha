@@ -67,7 +67,7 @@ def section(report):
             endpoints.add(key.split(' ', 1)[1])
             out.append(f'- `{key}` · {describe(roles)}')
     out.append('')
-    for prefix, title in [('db:', '数据表'), ('js:', '前端状态'), ('/api/', '接口路径')]:
+    for prefix, title in [('db:', '数据表'), ('js:', '前端状态'), ('dom:', 'DOM 写入'), ('/api/', '接口路径')]:
         out.extend(['### '+title,''])
         for key, roles in resources.items():
             if not key.startswith(prefix):

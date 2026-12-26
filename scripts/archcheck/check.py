@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from typing import NamedTuple
 
 import behavior
 import clones
@@ -16,85 +17,74 @@ import organization
 HERE = Path(__file__).resolve().parent
 # Fixed at the first scan of dcda33a. Never rebase the scale on HEAD.
 ZERO_POINT = 400
-LABELS = {
-    'TX_PUBLISH': '事务提交前修改共享状态或通知外部',
-    'STATE_ACK_ERROR': '未确认前序调用成功就推进关联状态',
-    'DB_MIRROR': '触发器双向复制字段',
-    'CALLBACK_MIXED': '同一方法混用字段回调和直接调用',
-    'DB_BOUNDARY': '跨包直读业务表',
-    'JS_UNUSED': '前端导出或绑定缺少生产引用',
-    'JS_SHARED': '多个模块写同一状态',
-    'JS_API_HUB': '单模块聚集多个 API 资源',
-    'CLIENT_MODEL': '跨语言重复计算候选',
-    'JS_HUB': '同一状态对象包含多个独立写入组',
-    'UI_REGISTRY': '页面注册契约不完整',
-    'API_CONTRACT': '路由、实现与消费者不一致',
-    'API_METHOD': '调用方法与服务端不符',
-    'API_UNUSED': '内部接口缺少生产调用方',
-    'API_HINT': '外部接口声明无效',
-    'API_TEST': '测试请求的 API 资源或方法未识别',
-    'API_MOCK': '测试响应与服务端字段不符',
-    'GO_TEST_ONLY': '仅测试引用的 Go 导出函数',
-    'STATE_INVALID': '状态值或转换违反契约',
-    'STATE_MISSING': '规定的转换或条件缺失',
-    'STATE_WRITER': '同一状态转换有多个写入者',
-    'IMPORT_API': '超出跨包接口约定',
-    'IMPORT_DIRECTION': '包依赖方向越界',
-    'IMPORT_REACH': '独立命令引入其他角色',
-    'IMPORT_UNKNOWN': '新增包未分类',
-    'RESPONSE_WRITE': '响应回调触发写入',
-    'READ_WRITE': '查询命名的函数可达写入',
-    'LOCK_IO': '持锁区禁止可达远程请求',
-    'ROUTE': 'API 字面量散落多处',
-    'ENTRY': '请求与后台任务共用状态写入点',
-    'STATE': '状态字段的写入点分散',
-    'SHARED': '多个包写同一张表',
-    'HUB': '接收者跨文件聚集',
-    'FANOUT': '直接调用目标过多',
-    'COMPLEXITY': '单函数圈复杂度超限',
-    'NESTING': '控制流嵌套超限',
-    'SIMILAR': '函数结构相似度超限',
-    'CLONE': '连续代码重复',
-    'SQL': '重复 SQL',
-    'SQL_UNRESOLVED': 'SQL 未完整展开或预编译失败',
-    'STATE_UNKNOWN': '状态转换证明失败',
-    'CALLBACK_UNKNOWN': '回调目标集不完整',
-    'CALLBACK_AMBIGUOUS': '回调目标不唯一',
-    'FIELDS': 'JSON 字段集合相似',
-    'TABLE': '表结构相似',
-    'ASSERT': '单值类型断言集中',
-    'ZERO': '零值响应约定',
-    'UI': '跨模块页面生命周期',
-    'LONG_JS': '超长 JavaScript 行',
-}
 
 
-# Offer a concrete repair and an observable acceptance criterion for each risk.
-REPAIRS = {
-    'TX_PUBLISH': '在事务中只收集局部结果。提交成功后再更新共享状态，提交失败时保留重试途径，补回滚测试。',
-    'STATE_ACK_ERROR': '区分已落库的业务失败和未提交的结果。只有确认任务结束后才清理标记，验证写入失败后仍可恢复。',
-    'DB_MIRROR': '确定字段的唯一数据源，优先通过查询读取派生值，保留唯一性和并发写入约束。',
-    'CALLBACK_MIXED': '核对回调与直调是否应共用入口，统一依赖传递方式，检查测试替换能否覆盖实际调用路径。',
-    'API_UNUSED': '核对方法、路径和调用方。清理旧入口与无效测试，外部契约在 Go 源码中按方法和完整路径声明。',
-    'GO_TEST_ONLY': '优先通过真实生产入口测试。仅供测试使用的辅助方法可移入测试文件。',
-    'JS_API_HUB': '按资源定位调用方，先收拢同一资源的请求和状态更新，再检查页面是否只做编排。',
-    'DB_BOUNDARY': '先查资源索引里的读写入口，复用已有投影或注入查询接口，避免引入反向依赖。',
-    'JS_SHARED': '确定唯一的状态写入模块。页面切换、重置和后台更新也要经过同一入口。',
-    'LOCK_IO': '锁内取快照，锁外请求，重新上锁校验版本。补慢节点和并发修改测试。',
-    'READ_WRITE': '分离查询和写入，由命令入口显式触发副作用。测试只读请求不写库、不下发更新。',
-    'RESPONSE_WRITE': '把写操作移出响应回调，验证重放响应不会重复提交。',
-    'ENTRY': '确认谁负责状态转换。让 HTTP 与后台入口提交同一命令，验证并发、取消和重试。',
-    'STATE_UNKNOWN': '用条件 UPDATE 明确前态，检查受影响行数，补失败回滚和竞争测试。',
-    'STATE': '收拢到状态转换入口，保留事务边界与前态条件。',
-    'SHARED': '指定表的写入模块，其他调用方使用同一事务接口。',
-    'HUB': '按拥有的状态、锁与生命周期提取独立组件，避免把方法改写成传入同一对象的函数。',
-    'FANOUT': '将同一职责的调用交给其所属模块，删除平行实现。',
-    'COMPLEXITY': '先删除失用分支，再按职责提取有独立输入输出的操作。',
-    'IMPORT_DIRECTION': '将共同依赖下沉或注入小接口，验证命令依赖图。',
-    'IMPORT_REACH': '沿最短路径切断跨角色依赖，复查独立命令的传递依赖。',
-    'CALLBACK_UNKNOWN': '明确回调绑定与空值处理，补齐组装入口。',
-    'CALLBACK_AMBIGUOUS': '检查是否混用了不同职责的回调，确认真实调用目标。',
+class Rule(NamedTuple):
+    label: str
+    repair: str = ''
+    required: bool = False
+    show: bool = False
+
+
+RULES = {
+    'TX_PUBLISH': Rule('事务提交前修改共享状态或通知外部', '在事务中只收集局部结果。提交成功后再更新共享状态，提交失败时保留重试途径，补回滚测试。'),
+    'STATE_ACK_ERROR': Rule('未确认前序调用成功就推进关联状态', '区分已落库的业务失败和未提交的结果。只有确认任务结束后才清理标记，验证写入失败后仍可恢复。'),
+    'DB_MIRROR': Rule('触发器双向复制字段', '确定字段的唯一数据源，优先通过查询读取派生值，保留唯一性和并发写入约束。'),
+    'CALLBACK_MIXED': Rule('同一方法混用字段回调和直接调用', '核对回调与直调是否应共用入口，统一依赖传递方式，检查测试替换能否覆盖实际调用路径。'),
+    'DB_BOUNDARY': Rule('跨包直读业务表', '先查资源索引里的读写入口，复用已有投影或注入查询接口，避免引入反向依赖。', show=True),
+    'JS_UNUSED': Rule('前端导出或绑定缺少生产引用', show=True),
+    'JS_SHARED': Rule('多个模块写同一状态', '确定唯一的状态写入模块。页面切换、重置和后台更新也要经过同一入口。', required=True, show=True),
+    'JS_API_HUB': Rule('单模块聚集多个 API 资源', '按资源定位调用方，先收拢同一资源的请求和状态更新，再检查页面是否只做编排。', show=True),
+    'CLIENT_MODEL': Rule('跨语言重复计算候选', required=True, show=True),
+    'JS_HUB': Rule('同一状态对象包含多个独立写入组', show=True),
+    'UI_REGISTRY': Rule('页面注册契约不完整', show=True),
+    'API_CONTRACT': Rule('路由、实现与消费者不一致', required=True, show=True),
+    'API_METHOD': Rule('调用方法与服务端不符', show=True),
+    'API_UNUSED': Rule('内部接口缺少生产调用方', '核对方法、路径和调用方。清理旧入口与无效测试，外部契约在 Go 源码中按方法和完整路径声明。', show=True),
+    'API_HINT': Rule('外部接口声明无效', show=True),
+    'API_TEST': Rule('测试请求的 API 资源或方法未识别', show=True),
+    'API_MOCK': Rule('测试响应与服务端字段不符', show=True),
+    'GO_TEST_ONLY': Rule('仅测试引用的 Go 导出函数', '优先通过真实生产入口测试。仅供测试使用的辅助方法可移入测试文件。', show=True),
+    'STATE_INVALID': Rule('状态值或转换违反契约', required=True),
+    'STATE_MISSING': Rule('规定的转换或条件缺失'),
+    'STATE_WRITER': Rule('同一状态转换有多个写入者', required=True),
+    'IMPORT_API': Rule('超出跨包接口约定'),
+    'IMPORT_DIRECTION': Rule('包依赖方向越界', '将共同依赖下沉或注入小接口，验证命令依赖图。'),
+    'IMPORT_REACH': Rule('独立命令引入其他角色', '沿最短路径切断跨角色依赖，复查独立命令的传递依赖。'),
+    'IMPORT_UNKNOWN': Rule('新增包未分类'),
+    'RESPONSE_WRITE': Rule('响应回调触发写入', '把写操作移出响应回调，验证重放响应不会重复提交。', required=True),
+    'READ_WRITE': Rule('只读函数或请求可达写入', '分离查询和写入，验证只读请求不写库、不落盘、不下发更新。', required=True),
+    'LOCK_IO': Rule('持锁可达远程请求或外部命令', '锁内取快照，锁外请求，重新上锁校验版本。补慢节点和并发修改测试。', required=True),
+    'ROUTE': Rule('API 字面量散落多处'),
+    'ENTRY': Rule('请求与后台任务共用状态写入点', '确认谁负责状态转换。让 HTTP 与后台入口提交同一命令，验证并发、取消和重试。'),
+    'STATE': Rule('状态字段的写入点分散', '收拢到状态转换入口，保留事务边界与前态条件。'),
+    'SHARED': Rule('多个包写同一张表', '指定表的写入模块，其他调用方使用同一事务接口。'),
+    'HUB': Rule('接收者职责聚集', '按拥有的状态、锁与生命周期提取独立组件，避免把方法改写成传入同一对象的函数。'),
+    'FANOUT': Rule('直接调用目标过多', '将同一职责的调用交给其所属模块，删除平行实现。'),
+    'COMPLEXITY': Rule('单函数圈复杂度超限', '先删除失用分支，再按职责提取有独立输入输出的操作。'),
+    'NESTING': Rule('控制流嵌套超限'),
+    'SIMILAR': Rule('函数结构相似度超限'),
+    'CLONE': Rule('连续代码重复'),
+    'SQL': Rule('重复 SQL'),
+    'SQL_UNRESOLVED': Rule('SQL 未完整展开或预编译失败'),
+    'STATE_UNKNOWN': Rule('状态转换证明失败', '用条件 UPDATE 明确前态，检查受影响行数，补失败回滚和竞争测试。', required=True),
+    'CALLBACK_UNKNOWN': Rule('回调目标集不完整', '明确回调绑定与空值处理，补齐组装入口。'),
+    'CALLBACK_AMBIGUOUS': Rule('回调目标不唯一', '检查是否混用了不同职责的回调，确认真实调用目标。'),
+    'FIELDS': Rule('JSON 字段集合相似'),
+    'TABLE': Rule('表结构相似'),
+    'ASSERT': Rule('单值类型断言集中'),
+    'ZERO': Rule('零值响应约定'),
+    'UI': Rule('跨模块页面生命周期'),
+    'LONG_JS': Rule('超长 JavaScript 行'),
+    'QUEUE_MIXED': Rule('同步请求与后台慢操作共用队列', '分开同步请求和后台慢操作的执行队列。验证后台阻塞时请求仍能完成，并保持同一资源的串行约束。', required=True, show=True),
+    'DB_SCHEMA_OWNER': Rule('建表与读写职责分离在不同包', '把建表和日常读写交给同一模块。核对初始化与迁移复用关系，验证已有数据保留。', required=True, show=True),
+    'IMPORT_SURFACE_STALE': Rule('跨包接口契约含未使用符号', '清理失用的符号许可。保留空列表以禁止该包对的直接引用。', show=True),
+    'STATE_CONTRACT_STALE': Rule('状态契约字段不存在', '核对当前表结构。仅在字段确已移除时清理过期契约。', show=True),
+    'JS_PACKED': Rule('同一行包含过多语句', '将同一行的多条操作按执行顺序分行，保留原有控制流。', show=True),
+    'JS_GLOBAL_LEAK': Rule('仅文件内部使用的顶层声明', '将仅模块内部使用的声明移入局部作用域，验证其他脚本仍能使用公开入口。', show=True),
+    'JS_POLL_LIFECYCLE': Rule('页面轮询缺少可见性控制', '隐藏页面时停止对应轮询，恢复时只启动一次。用模拟时钟验证不同实例互不影响。', required=True, show=True),
 }
+LABELS = {name: rule.label for name, rule in RULES.items()}
 
 
 def project_score(count):
@@ -116,8 +106,11 @@ def collect(binary, rules, config=HERE):
     for key in ['max_state_groups', 'max_api_domains', 'shared_fields', 'duplicate_tokens', 'duplicate_lines', 'sql_min_chars', 'max_complexity', 'max_depth', 'clone_nodes']:
         if rules[key] < 1:
             raise ValueError(f'{key} 必须为正数')
-    rules = dict(rules, imports=json.loads((config/'imports.json').read_text()),
-                 state_contracts=json.loads((config/'state_contracts.json').read_text()),
+    for key, minimum in [('hub_max_methods', 1), ('packed_min_statements', 2)]:
+        if type(rules[key]) is not int or rules[key] < minimum:
+            raise ValueError(f'{key} 必须是至少为 {minimum} 的整数')
+    rules = dict(rules, imports=gate.read_policy(config/'imports.json'),
+                 state_contracts=gate.read_policy(config/'state_contracts.json'),
                  tools=json.loads((HERE/'tools.json').read_text()))
     report = graph.analyze(records, files, rules, evidence, [p for p in tests if p.suffix == '.py'])
     report['resources'] = organization.index(report['edges'])
@@ -128,8 +121,8 @@ def collect(binary, rules, config=HERE):
     report['duplication'] = clones.analyze(paths, rules, clone_hit)
     report['findings'].sort(key=lambda x: (x['rule'], -x['score'], x['subject'], x['locations']))
     for finding in report['findings']:
-        if finding['rule'] in REPAIRS:
-            finding['repair'] = REPAIRS[finding['rule']]
+        if repair := RULES[finding['rule']].repair:
+            finding['repair'] = repair
     report['passed'] = not report['findings']
     report['score'] = project_score(len(report['findings']))
     report['rules'] = rules
@@ -148,6 +141,10 @@ def measurements(report):
                 result[key+' → '+path[-1]['to']] = 1
         else:
             result[key] = result.get(key, 0) + item['score']
+            if item['rule'] == 'LOCK_IO':
+                for path in item['paths']:
+                    target = key+' → '+path[-1]['to']
+                    result[target] = result.get(target, 0) + 1
     return result
 
 
@@ -169,7 +166,7 @@ def classify(report, before):
         key = item['rule'], item['subject']
         if item.get('touched') and old[key] and new[key] == old[key]:
             item['unchanged'] = True
-            item['must_repair'] = item['rule'] in gate.REPAIR
+            item['must_repair'] = item.get('must_repair', False) or RULES[item['rule']].required
 
 
 def scan(args):
@@ -177,8 +174,8 @@ def scan(args):
     base = before = None
     with ExitStack() as stack:
         current = stack.enter_context(gate.snapshot(None)) if args.staged else None
-        config = current/'scripts/archcheck' if args.staged and args.behavior else HERE
-        rules = json.loads((args.rules or config/'rules.json').read_text())
+        config = (current or Path.cwd())/'scripts/archcheck'
+        rules = gate.read_policy(args.rules or config/'rules.json')
         if args.baseline:
             before = json.loads(args.baseline.read_text())
             if not isinstance(before, dict) or not isinstance(before.get('findings'), list):
@@ -193,12 +190,8 @@ def scan(args):
         if args.behavior:
             report['behavior'] = behavior.verify()
         if base:
-            report['policy_changes'] = gate.policy_changes(base)
-            ranges = gate.modified_lines(base, gate.sources() + gate.test_sources())
+            ranges = gate.mark_touched(report, before, base)
             report['affected'] = list(organization.affected(report['resources'], ranges))
-            for item in report['findings']:
-                if loc := gate.touched_location(item, ranges, report['budgets']):
-                    item['touched'] = loc
     if before is not None:
         classify(report, before)
         report['changes'] = compare(report, before)
@@ -263,8 +256,8 @@ def render(report):
             out.append(f"- `{d['key']}` {d['before']} → {d['after']}")
     for k, title in LABELS.items():
         out.extend(['', f'## {k} · {title}', ''])
-        if groups[k] and k in REPAIRS:
-            out.extend(['建议 · '+REPAIRS[k], ''])
+        if groups[k] and RULES[k].repair:
+            out.extend(['建议 · '+RULES[k].repair, ''])
         for x in groups[k]:
             marker = f"本次涉及 `{x['touched']}` · " if 'touched' in x else ''
             out.append(f"- {marker}**{x['score']}** `{x['subject']}` {x['detail']}")
@@ -315,9 +308,7 @@ def main():
             group = [x for x in report['findings'] if x['rule'] == k]
             print(f'{k:21} {len(group):4}  {title}  {group[0]["subject"] if group else ""}')
     for item in report['findings']:
-        if item['rule'] in ('JS_HUB','API_CONTRACT','API_HINT','API_UNUSED','API_METHOD',
-                            'API_TEST','API_MOCK','GO_TEST_ONLY','JS_UNUSED','UI_REGISTRY',
-                            'JS_SHARED','DB_BOUNDARY','JS_API_HUB','CLIENT_MODEL') and (
+        if RULES[item['rule']].show and (
                 not args.changed or item.get('touched') or any(
                     c['key']==item['rule']+' '+item['subject'] and c['after']>c['before']
                     for c in report.get('changes', []))):

@@ -133,6 +133,9 @@ def analyze(states, functions, rules, edge, emit, tables=()):
             field = table['name']+'.'+column
             if field in contracts or re.search(rules['state_fields'], column):
                 schema[field] = table['loc']
+    for field in sorted(contracts.keys() - schema.keys()):
+        emit('STATE_CONTRACT_STALE', field, 1, ['scripts/archcheck/state_contracts.json'],
+             '当前数据库结构中没有对应的状态字段。', contract=(field,))
     for field in sorted(states.keys() | schema.keys()):
         events = states.get(field, [])
         locs = [e['loc'] for e in events] or [schema[field]]

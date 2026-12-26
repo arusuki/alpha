@@ -34,7 +34,7 @@ class StateTests(unittest.TestCase):
         self.edges = []
         self.events = events['tasks.status'] if 'tasks.status' in events else []
 
-        def emit(rule, _key, _score, locs, desc):
+        def emit(rule, _key, _score, locs, desc, **extra):
             self.findings.append((rule, desc))
             self.assertTrue(locs)
 
@@ -55,6 +55,11 @@ class StateTests(unittest.TestCase):
         self.spec['transitions']['lost'] = []
         with self.assertRaises(ValueError):
             states.validate('tasks.status', self.spec)
+
+    def test_removed_column_or_entire_schema_leaves_a_stale_contract(self):
+        for ddl in ('CREATE TABLE tasks(id INTEGER);', ''):
+            with self.subTest(ddl=ddl):
+                self.assertEqual(self.evaluate('func f(){}', self.spec, ddl), ['STATE_CONTRACT_STALE'])
 
     def test_initial_transition_terminal_and_renamed_writer(self):
         rules = self.evaluate("""

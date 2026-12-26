@@ -10,6 +10,15 @@ import unittest
 from check import HERE, ZERO_POINT, project_score
 
 
+def write_policy(root, *packages):
+    config = root / 'scripts/archcheck'
+    config.mkdir(parents=True)
+    policy = dict(groups={'demo': list(packages)}, allow={}, isolated={}, contracts={}, surface={})
+    (config/'imports.json').write_text(json.dumps(policy))
+    (config/'state_contracts.json').write_text('{}')
+    return config
+
+
 class ProgressTest(unittest.TestCase):
     def test_fixed_scale(self):
         self.assertEqual(project_score(0), 100)
@@ -26,6 +35,8 @@ class ProgressTest(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         self.env['GIT_CONFIG_GLOBAL'] = os.devnull
         self.git('init', '-q')
+        self.config = write_policy(self.root, 'storage')
+        self.git('add', 'scripts')
         self.source = self.root/'internal/storage/scan.go'
         self.source.parent.mkdir(parents=True)
         rules = json.loads((HERE/'rules.json').read_text())
@@ -129,9 +140,9 @@ func save(){run(func(*sql.Tx){%s})}
         self.git('add', 'dist')
         self.baseline('func clean(){}')
         other = owner.with_name('checkout.js')
-        other.write_text("function pay(){cart.lines.push(item)}")
+        other.write_text("function pay(){cart.lines.push(item);return cart.lines}")
         self.git('add', 'dist')
-        other.write_text("function pay(){reset()}")
+        other.write_text("function pay(){reset();return cart.lines}")
         working = self.check(0, '--changed')
         self.assertFalse(working['findings'])
         staged = self.check(1, '--staged', '--changed')
@@ -173,3 +184,82 @@ func serve(r *http.Request)(int,any,error) {
         self.assertEqual(result['baseline_score'], 100)
         self.assertIn('GET /api/orders', result['affected'])
         self.assertTrue(self.check(0, '--changed')['passed'])
+
+    def test_deletion_in_witness_function_not_next_function(self):
+        self.source.with_suffix('.sql').write_text('CREATE TABLE items(id INTEGER);')
+        code = '''func unrelated() {
+    first()
+}
+func getItems() { prepare() }
+func prepare() {
+    second()
+    issue()
+}
+func issue() { query("UPDATE items SET id=1") }
+'''
+        self.baseline(code)
+        self.write(code.replace('    first()\n', ''))
+        self.assertTrue(self.check(0, '--changed')['incremental_passed'])
+        self.write(code.replace('    second()\n', ''))
+        hit = self.check(1, '--changed')['findings'][0]
+        self.assertTrue(hit['must_repair'])
+        self.assertIn('scan.go:7', hit['touched'])
+
+    def test_stale_declaration_added_only_to_index(self):
+        self.baseline('func clean(){}')
+        state = self.config / 'state_contracts.json'
+        state.write_text(json.dumps({'items.status': {'initial': ['new'], 'transitions': {'new': []}}}))
+        self.git('add', 'scripts')
+        state.write_text('{}')
+        self.assertTrue(self.check(0, '--changed')['passed'])
+        result = self.check(1, '--staged', '--changed')
+        self.assertEqual(result['changes'], [])
+        hit, = result['findings']
+        self.assertEqual(hit['rule'], 'STATE_CONTRACT_STALE')
+        self.assertTrue(hit['must_repair'])
+
+    def test_stale_surface_symbols_are_compared_individually(self):
+        path = self.config / 'imports.json'
+        policy = json.loads(path.read_text())
+        policy['groups']['demo'].append('other')
+        allowed = ['Old']
+        policy['surface'] = {'internal/storage': {'internal/other': allowed}}
+        path.write_text(json.dumps(policy))
+        self.git('add', 'scripts')
+        self.baseline('func clean(){}')
+        self.assertTrue(self.check(0, '--changed')['incremental_passed'])
+        allowed.append('Added')
+        path.write_text(json.dumps(policy))
+        report = self.check(1, '--changed')
+        changed = [f['subject'] for f in report['findings'] if f.get('must_repair')]
+        self.assertEqual(changed, ['internal/storage → internal/other.Added'])
+
+    def test_lock_targets_are_compared_in_addition_to_call_counts(self):
+        from check import compare
+        def report(*targets):
+            paths = [[{'to': t}] for t in targets]
+            return dict(rules={}, findings=[dict(rule='LOCK_IO', subject='task / mu', score=1, paths=paths)])
+        changes = compare(report('exec:a', 'exec:c'), report('exec:a', 'exec:b'))
+        self.assertEqual(changes, [
+            dict(key='LOCK_IO task / mu → exec:b', before=1, after=0),
+            dict(key='LOCK_IO task / mu → exec:c', before=0, after=1)])
+
+    def test_invalid_thresholds_and_duplicate_keys_fail_closed(self):
+        self.write('func clean(){}')
+        path = self.root / 'rules.json'
+        original = json.loads(path.read_text())
+        for key, value in [('hub_max_methods', 0), ('hub_max_methods', True),
+                           ('packed_min_statements', 1), ('packed_min_statements', 6.5)]:
+            with self.subTest(key=key, value=value):
+                path.write_text(json.dumps(dict(original, **{key: value})))
+                self.invalid_config(key)
+        path.write_text(json.dumps(original))
+        (self.config/'imports.json').write_text('{"groups": {"x":[],"x":[]}}')
+        self.invalid_config('重复键')
+
+    def invalid_config(self, reason):
+        cmd = [sys.executable, HERE/'check.py', '--binary', Path('bin/archcheck').resolve(),
+               '--rules', 'rules.json']
+        run = subprocess.run(cmd, cwd=self.root, env=self.env, text=True, capture_output=True)
+        self.assertEqual(run.returncode, 2)
+        self.assertIn(reason, run.stderr)

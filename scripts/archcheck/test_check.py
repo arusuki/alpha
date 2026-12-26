@@ -7,6 +7,8 @@ import tempfile
 import unittest
 
 import clones
+import gate
+from test_gate import write_policy
 from check import compare, HERE
 from graph import analyze
 
@@ -24,11 +26,12 @@ class ArchCheck(unittest.TestCase):
             (root/path).write_text('package demo\n'+source)
             raw = subprocess.check_output([BINARY, path], cwd=root)
             files = []
-            for name, text in [('ui.js', js), ('schema.sql', ddl)]:
+            for name, text in [('ui.js', js), ('internal/demo/schema.sql', ddl)]:
                 if text:
                     (root/name).write_text(text)
-                    files.append(root/name)
-            report = analyze([json.loads(raw)], files, rules)
+                    files.append(Path(name))
+            with gate.in_tree(root):
+                report = analyze([json.loads(raw)], files, rules)
         self.results = {(f['rule'], f['subject']): f for f in report['findings']}
         return report
 
@@ -86,7 +89,9 @@ func (p *pool) direct(){p.mu.Lock(); defer p.mu.Unlock(); runner.Command("/usr/b
 func idle(){runner.Command("ssh")}
 """)
         locks = {name for k, name in self.results if k == 'LOCK_IO'}
-        self.assertEqual(locks, {'demo.pool.sync / p.mu', 'demo.pool.direct / p.mu'})
+        self.assertEqual(locks, {'demo.pool.sync / p.mu', 'demo.pool.direct / p.mu', 'demo.pool.probe / p.mu'})
+        probe = self.results['LOCK_IO', 'demo.pool.probe / p.mu']['paths']
+        self.assertEqual([(p[-1]['kind'], p[-1]['to']) for p in probe], [('exec', 'exec:ssh-keygen')])
         path = self.results['LOCK_IO', 'demo.pool.sync / p.mu']['paths'][0]
         self.assertEqual([e['kind'] for e in path], ['callback', 'ssh'])
         self.assertFalse(any(e['kind']=='http' or e['from']=='demo.idle' for e in report['edges']))
@@ -309,6 +314,7 @@ func outer(){
     def test_import_directions_and_transitive_leaks(self):
         import imports
         policy = json.loads((HERE/'imports.json').read_text())
+        policy['surface'] = {}
         def file(pkg, *deps):
             return dict(File=pkg+'/a.go', Imports=[dict(Text=p, Line=2) for p in deps])
         rows = [file('cmd/alpha-updater', 'internal/updater'),
@@ -328,6 +334,7 @@ func outer(){
     def test_cli_rejects_new_write_but_not_line_moves(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
+            write_policy(root, 'storage')
             (root/'internal/storage').mkdir(parents=True)
             (root/'internal/storage/schema.sql').write_text('CREATE TABLE tasks (value TEXT);')
             source = root/'internal/storage/api.go'
@@ -359,6 +366,7 @@ func outer(){
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root/'rules.json').write_text(json.dumps(rules))
+            write_policy(root, 'cluster')
             app = root/'internal/cluster'
             app.mkdir(parents=True)
             for code, ddl, expected in [
@@ -479,6 +487,160 @@ func unsafe(){ db.Exec("UPDATE invoices SET phase='paid'") }
         self.assertEqual(len(compare(report('y', 3), report('x', 3))), 2)
         with self.assertRaises(ValueError):
             compare(report('x', 3), dict(rules={'threshold': 42}))
+
+
+    def test_surface_stale_per_symbol_and_deny_all(self):
+        import imports
+        policy = dict(groups={'types': ['a', 'b']}, allow={'types': ['types']}, contracts={}, isolated={},
+                      surface={'internal/a': {'internal/b': ['One', 'Two']}})
+        records = [dict(File='internal/a/c.go', Imports=[dict(Text='internal/b', Line=2)],
+                        ImportUses={'internal/b': [{'Text': 'One', 'Line': 3}]})]
+
+        def scan():
+            hits = []
+            imports.analyze(records, policy, lambda *a: {}, lambda rule, key, *a, **kw: hits.append((rule,key)))
+            return hits
+
+        self.assertEqual(scan(), [('IMPORT_SURFACE_STALE', 'internal/a → internal/b.Two')])
+        policy['surface']['internal/a']['internal/b'] = []
+        self.assertEqual(scan(), [('IMPORT_API', 'internal/a → internal/b.One')])
+        records[0]['Imports'] = []
+        self.assertFalse(scan())
+        policy['groups']['new'] = ['a']
+        with self.assertRaises(ValueError):
+            scan()
+        policy['groups'].pop('new')
+        policy['allow']['types'] = ['unknown']
+        with self.assertRaises(ValueError):
+            scan()
+
+    def test_lock_io_keeps_all_targets_but_counts_the_locked_call_once(self):
+        self.scan("""
+import "sync"
+import runner "os/exec"
+var guard sync.Mutex
+func run(program string){
+    guard.Lock()
+    work(program)
+    guard.Unlock()
+    runner.Command("outside").Run()
+}
+func work(p string){
+    _, c := 0, runner.Command(p)
+    alias := c
+    alias.Output()
+    runner.Command("inspect").CombinedOutput()
+    runner.Command("unstarted")
+    go runner.Command("background").Run()
+}
+""")
+        finding = self.results['LOCK_IO', 'demo.run / guard']
+        self.assertEqual(finding['score'], 1)
+        self.assertEqual({path[-1]['to'] for path in finding['paths']}, {'exec:*', 'exec:inspect'})
+
+    def test_request_writes_follow_methods_not_whole_dispatch(self):
+        self.scan("""
+import "net/http"
+import "os"
+func serve(r *http.Request){
+    switch {
+    case r.URL.Path=="/api/readonly" && (r.Method=="GET" || r.Method=="PUT"):
+        both(r)
+    case r.URL.Path=="/api/query" && r.Method=="GET":
+        update()
+    case r.URL.Path=="/api/conditional" && r.Method=="HEAD":
+        db.Exec("DELETE FROM items")
+    case r.URL.Path=="/api/side" && r.Method=="PUT":
+        update()
+    }
+}
+func both(r *http.Request){if r.Method=="PUT"{update()}}
+func update(){os.Rename("tmp","cfg")}
+func register(){http.HandleFunc("GET /api/handler",handler)}
+func handler(w http.ResponseWriter,r *http.Request){update()}
+func readOnly(){os.OpenFile("lock",os.O_RDWR|os.O_CREATE,0600)}
+func readSave(){os.OpenFile("data",os.O_WRONLY|os.O_CREATE,0600)}
+""", ddl='CREATE TABLE items(id INTEGER);')
+        writes = {name for k,name in self.results if k=='READ_WRITE'}
+        self.assertEqual(writes, {'GET /api/handler','GET /api/query','HEAD /api/conditional','demo.readSave'})
+        self.assertEqual(self.results['READ_WRITE','HEAD /api/conditional']['paths'][0][-1]['to'], 'db:items')
+
+    def test_path_delegation_binds_method_before_reconvergence(self):
+        self.scan("""
+import "net/http"
+import "os"
+func serve(w http.ResponseWriter, r *http.Request) (int,any,error) {
+    if r.URL.Path=="/api/delegated" {return child(w,r)}
+    if r.Method!="GET"{guard()}
+    if r.URL.Path=="/api/path-only"{unknown()}
+    return 404,nil,nil
+}
+func child(w http.ResponseWriter, r *http.Request)(int,any,error) {
+    switch r.Method {
+    case "GET": os.Rename("tmp","dst")
+    case "POST": os.WriteFile("dst",nil,0600)
+    default: return 405,nil,nil
+    }
+    return 200,nil,nil
+}
+func unknown(){os.Remove("tmp")}
+""")
+        reads = [hit for (rule,_),hit in self.results.items() if rule=='READ_WRITE']
+        self.assertEqual([x['subject'] for x in reads], ['GET /api/delegated'])
+        self.assertEqual([p[-1]['to'] for p in reads[0]['paths']], ['fs:os.Rename'])
+
+    def test_same_line_guarded_sql_and_callback(self):
+        self.scan("""
+import "net/http"
+import "os"
+type Handlers struct { change func() }
+func save(){os.WriteFile("config",nil,0600)}
+func start(){_ = Handlers{change:save}}
+func (h Handlers) Serve(r *http.Request) {
+    query := "DELETE FROM items"
+    if r.URL.Path=="/api/one" && r.Method=="GET" { h.change() }; if r.URL.Path=="/api/two" && r.Method=="POST" { h.change(); db.Exec(query) }
+    if r.URL.Path=="/api/three" && r.Method=="GET" { db.Exec(query) }
+    if r.URL.Path=="/api/unused" && r.Method=="GET" { _ = "DELETE FROM items" }
+}
+""", ddl="CREATE TABLE items(id INTEGER);")
+        writes = {name:hit for (rule,name),hit in self.results.items() if rule=='READ_WRITE'}
+        self.assertEqual(set(writes), {'GET /api/one','GET /api/three'})
+        self.assertEqual([e['kind'] for e in writes['GET /api/one']['paths'][0]], ['callback','fs_write'])
+        self.assertEqual(writes['GET /api/three']['paths'][0][-1]['to'], 'db:items')
+
+    def test_queue_requires_independent_sender_and_exact_slow_action(self):
+        code = """
+import "net/http"
+type task struct {kind int; done chan error}
+const (fast=iota; slow)
+type pool struct { q, other chan task }
+func (p *pool) serve(r *http.Request, t task) error { p.q<-t; return <-t.done }
+func (p *pool) worker() {
+    t:=<-p.q
+    err:=t.run()
+    if t.done!=nil{t.done<-err}
+}
+func (t task) run() error {
+    switch t.kind {
+    case fast: return nil
+    case slow: remote()
+    }
+    return nil
+}
+func remote(){http.Get("/api/busy")}
+func (p *pool) boot(){go p.worker(); go p.recover()}
+func (p *pool) recover(){ p.q<-task{kind:slow} }
+"""
+        self.scan(code)
+        hit, = [f for (rule,_),f in self.results.items() if rule=='QUEUE_MIXED']
+        self.assertIn('demo.pool.q', hit['subject'])
+        self.assertEqual(hit['paths'][0][-1]['kind'], 'wait')
+        self.assertEqual(hit['paths'][1][-1]['kind'], 'http')
+        for change in ['p.q<-task{kind:fast}', 'p.other<-task{kind:slow}', 'p.q<-task{kind:slow,done:make(chan error)}']:
+            self.scan(code.replace('p.q<-task{kind:slow}', change))
+            self.assertFalse(any(k=='QUEUE_MIXED' for k,_ in self.results), change)
+        self.scan(code.replace('go p.recover()', 'p.recover()'))
+        self.assertFalse(any(k=='QUEUE_MIXED' for k,_ in self.results))
 
 
 if __name__ == '__main__':
