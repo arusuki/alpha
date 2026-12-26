@@ -46,6 +46,10 @@ func (f *networkFake) DeleteInvite(context.Context, string) error {
 	return nil
 }
 
+func testBastionHandler(db *platform.Database) *Handler {
+	return NewHandler(db, &members.Store{Database: db})
+}
+
 func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	t.Helper()
 	db, e := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
@@ -58,7 +62,7 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { db.SQL.Close() })
-	h := NewHandler(db)
+	h := testBastionHandler(db)
 	f := &networkFake{}
 	h.Tailscale = f
 	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) { return CommandReply{}, nil }

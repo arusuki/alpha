@@ -30,7 +30,7 @@ func proxyTarget(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func newShareProxy(c installation) (http.Handler, func(), error) {
+func newShareProxy(c installation) (http.Handler, *http.Transport, error) {
 	target, err := proxyTarget(c.ControlURL)
 	if err != nil {
 		return nil, nil, err
@@ -65,7 +65,7 @@ func newShareProxy(c installation) (http.Handler, func(), error) {
 		}
 		proxy.ServeHTTP(w, r)
 	})
-	return handler, transport.CloseIdleConnections, nil
+	return handler, transport, nil
 }
 
 func serveShareProxy(ctx context.Context, s keyStore) error {
@@ -77,27 +77,28 @@ func serveShareProxy(ctx context.Context, s keyStore) error {
 	if os.Geteuid() != c.WorkerUID {
 		return fmt.Errorf("share node HTTP 代理必须以 alpha-worker 运行")
 	}
-	handler, closeTransport, err := newShareProxy(c)
+	handler, transport, err := newShareProxy(c)
 	if err != nil {
 		return err
 	}
-	defer closeTransport()
+	defer transport.CloseIdleConnections()
 	listener, err := net.Listen("tcp", netAddress(c.ListenHost, c.StatusPort))
 	if err != nil {
 		return err
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if server.Shutdown(shutdown) != nil {
-				server.Close()
-			}
-		case <-done:
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(stopped)
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if server.Shutdown(shutdown) != nil {
+			server.Close()
+		}
+	})
+	defer func() {
+		if !stop() {
+			<-stopped
 		}
 	}()
 	log.Printf("share node HTTP proxy: %s -> %s", listener.Addr(), c.ControlURL)

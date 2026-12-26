@@ -310,3 +310,38 @@ func TestKeyPublicationKeepsInvitationAndRejectsRevival(t *testing.T) {
 		t.Fatal(a, err)
 	}
 }
+
+func TestIgnoredKeyWriteDoesNotPublishRevocation(t *testing.T) {
+	h, _, m := fixture(t)
+	before, err := h.Access(m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.DB.SQL.Exec("CREATE TRIGGER skip_key BEFORE UPDATE OF ssh_public_key ON members BEGIN SELECT RAISE(IGNORE); END"); err != nil {
+		t.Fatal(err)
+	}
+	err = h.ChangeMemberKeys(m.ID, managerTestKey, func(*sql.Tx) error {
+		t.Fatal("scheduled key propagation for an uncommitted update")
+		return nil
+	})
+	var api *httpapi.Error
+	if !errors.As(err, &api) || api.Status != 409 {
+		t.Fatal("unconfirmed write accepted", err)
+	}
+	var count int
+	if err := h.DB.SQL.QueryRow("SELECT count(*) FROM member_key_revocations").Scan(&count); err != nil || count != 0 {
+		t.Fatal("revocation journal changed", count, err)
+	}
+	if after, err := h.Access(m.ID); err != nil || after != before {
+		t.Fatal("assignment changed", after, err)
+	}
+	items, err := h.assignments()
+	if err != nil || len(items) != 1 || items[0]["username"] != m.Username || items[0]["member_status"] != "active" {
+		t.Fatal("missing assignment identity", items, err)
+	}
+	for _, private := range []string{"invite_before", "ssh_public_key", "profile", "password_hash", "resource_token_hash"} {
+		if _, ok := items[0][private]; ok {
+			t.Fatal("assignment exposed private field", private)
+		}
+	}
+}

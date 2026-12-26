@@ -33,29 +33,45 @@ type poolKey struct {
 	Members     []poolMember `json:"members"`
 }
 
-func poolMembers(q platform.Queryer, node string) ([]poolMember, error) {
-	rows, err := q.Query(`SELECT m.id,m.username,m.ssh_public_key,m.status FROM members m JOIN member_access a ON a.member_id=m.id WHERE a.tailscale_id=? AND (m.status='active' OR a.key_state<>'deleted') ORDER BY m.username,m.id`, node)
+func (h *accessPool) poolMembers(node string) ([]poolMember, error) {
+	tx, err := h.DB.SQL.Begin()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	return h.assignedKeys(tx, node)
+}
+
+func (h *accessPool) assignedKeys(tx *sql.Tx, node string) ([]poolMember, error) {
+	rows, err := platform.Rows(tx, "SELECT member_id,key_state FROM member_access WHERE tailscale_id=?", node)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	deleted := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		id := row["member_id"].(string)
+		ids = append(ids, id)
+		deleted[id] = row["key_state"] == "deleted"
+	}
+	list, err := h.directory.AccessMembers(tx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := []poolMember{}
-	for rows.Next() {
-		var m poolMember
-		if err = rows.Scan(&m.ID, &m.Username, &m.PublicKey, &m.Status); err != nil {
-			return nil, err
+	for _, m := range list {
+		if m.Status != "active" && deleted[m.ID] {
+			continue
 		}
-		m.PublicKey, err = sshkeys.NormalizeList(m.PublicKey)
+		keys, err := sshkeys.NormalizeList(m.SSHKey)
 		if err != nil {
 			return nil, fmt.Errorf("使用者 %s 的公钥无效: %w", m.Username, err)
 		}
-		for _, key := range strings.Split(m.PublicKey, "\n") {
-			entry := m
-			entry.PublicKey = key
-			out = append(out, entry)
+		for _, key := range strings.Split(keys, "\n") {
+			out = append(out, poolMember{ID: m.ID, Username: m.Username, Status: m.Status, PublicKey: key})
 		}
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func keyReferenced(members []poolMember, key string) bool {
@@ -135,7 +151,7 @@ func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
 				problems[i] = s.Name + ": " + e.Error()
 				return
 			}
-			members, e := poolMembers(h.DB.SQL, s.ID)
+			members, e := h.poolMembers(s.ID)
 			if e != nil {
 				problems[i] = s.Name + ": " + e.Error()
 				return
@@ -158,12 +174,16 @@ func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
 // Check new references in their own write transaction. The node consumer
 // publishes its removal set before rechecking references on the same DB.
 func (h *accessPool) checkKeyRemoval(tx *sql.Tx, id string) error {
-	var node, keys string
-	if err := tx.QueryRow("SELECT COALESCE(a.tailscale_id,''),m.ssh_public_key FROM member_access a JOIN members m ON m.id=a.member_id WHERE m.id=?", id).Scan(&node, &keys); err != nil {
+	var node string
+	if err := tx.QueryRow("SELECT COALESCE(tailscale_id,'') FROM member_access WHERE member_id=?", id).Scan(&node); err != nil {
 		return err
 	}
 	if removing, ok := h.removing.Load(node); ok {
-		for _, k := range strings.Split(keys, "\n") {
+		m, err := h.accessMember(tx, id)
+		if err != nil {
+			return err
+		}
+		for _, k := range strings.Split(m.SSHKey, "\n") {
 			if slices.Contains(removing.([]string), k) {
 				return httpapi.NewError(409, "该公钥正在从分享节点移除，请稍后重试")
 			}
@@ -173,25 +193,14 @@ func (h *accessPool) checkKeyRemoval(tx *sql.Tx, id string) error {
 }
 
 func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) error) error {
-	value, err := sshkeys.NormalizeList(value)
-	if err != nil {
-		return httpapi.NewError(400, err.Error())
-	}
 	return h.DB.Transaction(func(tx *sql.Tx) error {
-		var old, status string
-		if err := tx.QueryRow("SELECT ssh_public_key,status FROM members WHERE id=?", member).Scan(&old, &status); err != nil {
-			return err
-		}
-		if status != "active" {
-			return httpapi.NewError(409, "使用者正在删除，不能修改公钥")
-		}
-		wanted := map[string]bool{}
-		for _, key := range strings.Split(value, "\n") {
-			wanted[key] = true
-		}
-		old, err = sshkeys.NormalizeList(old)
+		old, keys, err := h.directory.ReplaceSSHKeys(tx, member, value)
 		if err != nil {
 			return err
+		}
+		wanted := map[string]bool{}
+		for _, key := range strings.Split(keys, "\n") {
+			wanted[key] = true
 		}
 		for _, key := range strings.Split(old, "\n") {
 			if !wanted[key] {
@@ -199,9 +208,6 @@ func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) err
 					return err
 				}
 			}
-		}
-		if _, err := tx.Exec("UPDATE members SET ssh_public_key=? WHERE id=?", value, member); err != nil {
-			return err
 		}
 		if err := h.checkKeyRemoval(tx, member); err != nil {
 			return err
@@ -229,13 +235,14 @@ type keyChange struct {
 	revoked []string
 }
 
-func nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
+func (h *accessPool) nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
 	c := keyChange{node: node}
-	members, err := poolMembers(tx, node)
+	members, err := h.assignedKeys(tx, node)
 	if err != nil {
 		return c, err
 	}
 	retained := map[string]bool{}
+	selectedIDs := map[string]bool{}
 	for _, m := range members {
 		selected := m.ID == member || member == "" && m.Status == "active"
 		if selected {
@@ -243,6 +250,7 @@ func nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
 				return c, httpapi.NewError(409, "使用者正在删除，不能发布公钥")
 			}
 			c.members = append(c.members, m)
+			selectedIDs[m.ID] = true
 		}
 		if !selected || !remove {
 			retained[m.PublicKey] = true
@@ -251,15 +259,14 @@ func nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
 	if member != "" && len(c.members) == 0 {
 		return c, httpapi.NewError(409, "分享节点分配已变化，请重试")
 	}
-	rows, err := platform.Rows(tx, `SELECT DISTINCT r.public_key FROM member_key_revocations r
- JOIN members m ON m.id=r.member_id JOIN member_access a ON a.member_id=m.id
- WHERE a.tailscale_id=? AND ((?='' AND m.status='active') OR m.id=?)`, node, member, member)
+	rows, err := platform.Rows(tx, `SELECT r.member_id,r.public_key FROM member_key_revocations r
+ JOIN member_access a ON a.member_id=r.member_id WHERE a.tailscale_id=?`, node)
 	if err != nil {
 		return c, err
 	}
 	for _, row := range rows {
 		key := row["public_key"].(string)
-		if !retained[key] {
+		if selectedIDs[row["member_id"].(string)] && !retained[key] {
 			c.revoked = append(c.revoked, key)
 		}
 	}
@@ -275,8 +282,8 @@ func nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
 	return c, nil
 }
 
-func (c keyChange) check(tx *sql.Tx, member string, remove bool) error {
-	current, err := nodeKeys(tx, c.node, member, remove)
+func (h *accessPool) checkKeys(tx *sql.Tx, c keyChange, member string, remove bool) error {
+	current, err := h.nodeKeys(tx, c.node, member, remove)
 	if err != nil {
 		return err
 	}
@@ -296,7 +303,7 @@ func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove 
 	var change keyChange
 	err := h.DB.Transaction(func(tx *sql.Tx) error {
 		var err error
-		change, err = nodeKeys(tx, node, member, remove)
+		change, err = h.nodeKeys(tx, node, member, remove)
 		return err
 	})
 	if err != nil || len(change.members) == 0 {
@@ -320,7 +327,7 @@ func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove 
 	if len(change.revoked) > 0 {
 		h.removing.Store(node, change.revoked)
 		defer h.removing.Delete(node)
-		if err = h.DB.Transaction(func(tx *sql.Tx) error { return change.check(tx, member, remove) }); err != nil {
+		if err = h.DB.Transaction(func(tx *sql.Tx) error { return h.checkKeys(tx, change, member, remove) }); err != nil {
 			return err
 		}
 		for _, key := range change.revoked {
@@ -330,7 +337,7 @@ func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove 
 		}
 	}
 	return h.DB.Transaction(func(tx *sql.Tx) error {
-		if err := change.check(tx, member, remove); err != nil {
+		if err := h.checkKeys(tx, change, member, remove); err != nil {
 			return err
 		}
 		last := ""
@@ -406,7 +413,7 @@ func (h *accessPool) cleanEntry(ctx context.Context, node, entry, actor string) 
 	if current != s {
 		return httpapi.NewError(409, "分享节点已变化，请重新载入")
 	}
-	members, err := poolMembers(h.DB.SQL, node)
+	members, err := h.poolMembers(node)
 	if err != nil {
 		return err
 	}

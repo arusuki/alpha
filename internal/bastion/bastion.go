@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,7 +37,13 @@ type Network interface {
 	DeleteInvite(context.Context, string) error
 }
 
+type memberDirectory interface {
+	AccessMembers(*sql.Tx, []string) ([]members.Member, error)
+	ReplaceSSHKeys(*sql.Tx, string, string) (string, string, error)
+}
+
 type accessPool struct {
+	directory     memberDirectory
 	RemoteCommand func(context.Context, ShareNode, CommandRequest) (CommandReply, error)
 	DB            *platform.Database
 	Tailscale     Network
@@ -51,8 +58,8 @@ type Handler struct {
 	sshConfigErr error
 }
 
-func NewHandler(db *platform.Database) *Handler {
-	h := &Handler{accessPool: accessPool{DB: db, Tailscale: tailscale.NewHandler(db, requireEmptyPool)}}
+func NewHandler(db *platform.Database, directory memberDirectory) *Handler {
+	h := &Handler{accessPool: accessPool{DB: db, directory: directory, Tailscale: tailscale.NewHandler(db, requireEmptyPool)}}
 	cfg, err := h.sshSettings()
 	h.sshConfigErr = err
 	if err == nil {
@@ -98,7 +105,17 @@ type Access struct {
 
 func (h *accessPool) Access(id string) (Access, error) {
 	var a Access
-	err := h.DB.SQL.QueryRow(`SELECT a.member_id,m.username,COALESCE(a.tailscale_id,''),a.invite_id,a.invite_url,a.invite_state,a.accepted_by,a.key_state,a.error,COALESCE(b.ssh_host,''),COALESCE(b.ssh_port,0),COALESCE(b.status_port,0) FROM member_access a JOIN members m ON m.id=a.member_id LEFT JOIN bastion_tailscale b ON b.id=a.tailscale_id WHERE a.member_id=?`, id).Scan(&a.MemberID, &a.Username, &a.TailscaleID, &a.InviteID, &a.InviteURL, &a.InviteState, &a.AcceptedBy, &a.KeyState, &a.Error, &a.ShareHost, &a.ShareSSHPort, &a.StatusPort)
+	tx, err := h.DB.SQL.Begin()
+	if err != nil {
+		return a, err
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT a.member_id,COALESCE(a.tailscale_id,''),a.invite_id,a.invite_url,a.invite_state,a.accepted_by,a.key_state,a.error,COALESCE(b.ssh_host,''),COALESCE(b.ssh_port,0),COALESCE(b.status_port,0) FROM member_access a LEFT JOIN bastion_tailscale b ON b.id=a.tailscale_id WHERE a.member_id=?`, id).Scan(&a.MemberID, &a.TailscaleID, &a.InviteID, &a.InviteURL, &a.InviteState, &a.AcceptedBy, &a.KeyState, &a.Error, &a.ShareHost, &a.ShareSSHPort, &a.StatusPort)
+	if err != nil {
+		return a, err
+	}
+	m, err := h.accessMember(tx, id)
+	a.Username = m.Username
 	return a, err
 }
 
@@ -254,17 +271,56 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
+func (h *accessPool) accessMember(tx *sql.Tx, id string) (members.Member, error) {
+	list, err := h.directory.AccessMembers(tx, []string{id})
+	if err != nil {
+		return members.Member{}, err
+	}
+	if len(list) != 1 {
+		return members.Member{}, sql.ErrNoRows
+	}
+	return list[0], nil
+}
+
+func (h *accessPool) assignments() ([]map[string]any, error) {
+	tx, err := h.DB.SQL.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := platform.Rows(tx, "SELECT * FROM member_access")
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	byID := make(map[string]map[string]any, len(rows))
+	for _, row := range rows {
+		id := row["member_id"].(string)
+		ids = append(ids, id)
+		byID[id] = row
+		delete(row, "invite_before")
+	}
+	list, err := h.directory.AccessMembers(tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(list, func(i, j int) bool { return list[i].CreatedAt > list[j].CreatedAt })
+	for i, m := range list {
+		entry := byID[m.ID]
+		entry["username"], entry["member_status"] = m.Username, m.Status
+		rows[i] = entry
+	}
+	return rows, nil
+}
+
 func (h *accessPool) resources(ctx context.Context) (int, any, error) {
 	t, e := platform.Rows(h.DB.SQL, "SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name")
 	if e != nil {
 		return 0, nil, e
 	}
-	assignments, e := platform.Rows(h.DB.SQL, `SELECT a.*,m.username,m.status AS member_status FROM member_access a JOIN members m ON m.id=a.member_id ORDER BY m.created_at DESC`)
+	assignments, e := h.assignments()
 	if e != nil {
 		return 0, nil, e
-	}
-	for _, a := range assignments {
-		delete(a, "invite_before")
 	}
 	keys, problem, poolErr := h.keyPool(ctx)
 	if poolErr != nil {

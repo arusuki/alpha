@@ -116,12 +116,12 @@ func readInstallation(r *os.Root, previous installation) (installation, error) {
 	return c, nil
 }
 
-func lockKeyFiles(k *os.Root, c installation) (func(), error) {
+func lockKeyFiles(k *os.Root, c installation) (*os.File, error) {
 	lock, err := k.OpenFile(".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	fail := func(err error) (func(), error) {
+	fail := func(err error) (*os.File, error) {
 		lock.Close()
 		return nil, err
 	}
@@ -144,10 +144,7 @@ func lockKeyFiles(k *os.Root, c installation) (func(), error) {
 	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fail(fmt.Errorf("公钥正在更新，请重试"))
 	}
-	return func() {
-		syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-		lock.Close()
-	}, nil
+	return lock, nil
 }
 
 func appendControlKeys(s keyStore, additions []string, write func(string, []byte, os.FileMode) error) error {
@@ -167,11 +164,11 @@ func appendControlKeys(s keyStore, additions []string, write func(string, []byte
 		return err
 	}
 	defer k.Close()
-	unlock, err := lockKeyFiles(k, c)
+	lock, err := lockKeyFiles(k, c)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer lock.Close()
 	c, err = readInstallation(r, c)
 	if err != nil {
 		return err

@@ -84,8 +84,8 @@ func (p *memberProvision) endMember(id string) {
 func newMemberProvision(fleet *nodeFleet) (*memberProvision, error) {
 	h := &memberProvision{memberWorkers: memberWorkers{
 		nodeFleet: fleet, store: &members.Store{Database: fleet.DB, Workers: workerNames},
-		Bastion: bastion.NewHandler(fleet.DB),
 	}}
+	h.Bastion = bastion.NewHandler(fleet.DB, h.store)
 	h.Members = members.NewHandler(h.store, h.registerMember)
 	h.Members.Options = h.registrationOptions
 	h.provisionWake = make(chan struct{}, 1)

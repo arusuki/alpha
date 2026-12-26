@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,12 +18,12 @@ func testKeyStore(t *testing.T) (keyStore, installation) {
 		t.Skip("non-root key writer")
 	}
 	c := installation{Version: installationFormat, ControlKeys: []string{managerTestKey}, ControlURL: "http://10.0.0.1:8765", ListenHost: "100.64.0.2", StatusPort: 9765, JumpUID: os.Geteuid() + 1, JumpGID: os.Getegid(), WorkerUID: os.Geteuid(), WorkerGID: os.Getegid()}
-	s := keyStore{path: t.TempDir(), owner: os.Geteuid(), lookup: func(name string) (*user.User, error) {
+	s := keyStore{path: t.TempDir(), owner: os.Geteuid(), lookup: func(name string) (shareAccount, error) {
 		uid, gid := c.JumpUID, c.JumpGID
 		if name == WorkerUser {
 			uid, gid = c.WorkerUID, c.WorkerGID
 		}
-		return &user.User{Uid: strconv.Itoa(uid), Gid: strconv.Itoa(gid)}, nil
+		return shareAccount{name: name, uid: uid, gid: gid}, nil
 	}}
 	if err := os.Chmod(s.path, 0o700); err != nil {
 		t.Fatal(err)
@@ -103,7 +102,7 @@ func TestKeyStoreRejectsChangedIdentityFormatsAndUnsafeFiles(t *testing.T) {
 				raw, _ := os.ReadFile(manifest)
 				os.WriteFile(manifest, append(raw[:len(raw)-1], []byte(",\"extra\":true}")...), 0o644)
 			case "worker-uid":
-				s.lookup = func(name string) (*user.User, error) { return &user.User{Uid: "1", Gid: "1"}, nil }
+				s.lookup = func(name string) (shareAccount, error) { return shareAccount{name: name, uid: 1, gid: 1}, nil }
 			case "group":
 				c.JumpGID++
 				if err := os.Chmod(s.path, 0o700); err != nil {

@@ -24,11 +24,11 @@ func TestHTTPProxyPreservesStatusPathHostOriginAndToken(t *testing.T) {
 		w.Write([]byte("ok"))
 	}))
 	defer upstream.Close()
-	handler, closeTransport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: upstream.URL})
+	handler, transport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: upstream.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeTransport()
+	defer transport.CloseIdleConnections()
 	proxy := httptest.NewServer(handler)
 	defer proxy.Close()
 	r, _ := http.NewRequest("POST", proxy.URL+"/api/status/alice/containers?check=1", strings.NewReader(`{"node_id":"compute"}`))
@@ -66,11 +66,11 @@ func TestProxyRejectsVariableTargetsAndReportsUnavailableControl(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	address := upstream.URL
 	upstream.Close()
-	handler, closeTransport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: address})
+	handler, transport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: address})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeTransport()
+	defer transport.CloseIdleConnections()
 	r := httptest.NewRequest("GET", "/status/alice", nil)
 	r.Host = "100.64.0.2:9765"
 	w := httptest.NewRecorder()
@@ -87,11 +87,11 @@ func TestShareProxyBlocksManagementBeforeUpstream(t *testing.T) {
 		w.WriteHeader(204)
 	}))
 	defer upstream.Close()
-	handler, closeTransport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: upstream.URL})
+	handler, transport, err := newShareProxy(installation{ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: upstream.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeTransport()
+	defer transport.CloseIdleConnections()
 	for _, path := range []string{"/", "/nodes/" + strings.Repeat("a", 32) + "/", "/app.js", "/api/session", "/api/setup", "/api/login", "/api/cluster/overview", "/api/cluster/nodes", "/api/members", "/api/status/alice/../../cluster/overview", "/status/alice/../", "/api/status/alice/gpu/extra"} {
 		for _, method := range []string{"GET", "POST"} {
 			r := httptest.NewRequest(method, path, nil)

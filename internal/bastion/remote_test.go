@@ -384,7 +384,7 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 				h.mu.Unlock()
 				switch change {
 				case "network":
-					saveNetwork(t, NewHandler(h.DB), `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
+					saveNetwork(t, testBastionHandler(h.DB), `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
 				case "identity":
 					h.sshConfig.Store(&sshSettings{Revision: 2})
 				case "share":
@@ -426,7 +426,7 @@ func saveNetwork(t *testing.T, h *Handler, body string, want int) {
 
 func TestNetworkChangeRequiresEmptyPool(t *testing.T) {
 	fixtureHandler, _, _ := fixture(t)
-	h := NewHandler(fixtureHandler.DB)
+	h := testBastionHandler(fixtureHandler.DB)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"example.com"}`, 409)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"-","clear_api_token":true}`, 409)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)

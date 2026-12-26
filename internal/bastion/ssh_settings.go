@@ -319,32 +319,8 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 		return err
 	}
 	defer files.Close()
-	key, err := files.Lstat("id_ed25519")
-	if os.IsNotExist(err) {
-		return httpapi.NewError(404, "密钥不存在或已删除，请刷新列表")
-	}
-	if err != nil {
+	if err = checkIdentityFiles(files, cfg.IdentityFile); err != nil {
 		return err
-	}
-	if active, err := os.Stat(cfg.IdentityFile); err == nil && os.SameFile(key, active) {
-		return httpapi.NewError(409, "不能删除当前使用的 SSH 身份，请先切换并保存其他身份")
-	}
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.Name() != "id_ed25519" && entry.Name() != "id_ed25519.pub" {
-			return httpapi.NewError(400, "密钥目录包含其他文件，拒绝删除")
-		}
-		info, err := files.Lstat(entry.Name())
-		if err != nil {
-			return err
-		}
-		owner, ok := info.Sys().(*syscall.Stat_t)
-		if !info.Mode().IsRegular() || !ok || owner.Uid != uint32(os.Geteuid()) {
-			return httpapi.NewError(400, "密钥需为总控服务用户持有的普通文件，不能是符号链接")
-		}
 	}
 	if err = files.Remove("id_ed25519.pub"); err != nil && !os.IsNotExist(err) {
 		return err
@@ -356,6 +332,36 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 		return err
 	}
 	return platform.Audit(h.DB.SQL, actor, "bastion.ssh.delete", path)
+}
+
+func checkIdentityFiles(files *os.Root, activePath string) error {
+	key, err := files.Lstat("id_ed25519")
+	if os.IsNotExist(err) {
+		return httpapi.NewError(404, "密钥不存在或已删除，请刷新列表")
+	}
+	if err != nil {
+		return err
+	}
+	if active, err := os.Stat(activePath); err == nil && os.SameFile(key, active) {
+		return httpapi.NewError(409, "不能删除当前使用的 SSH 身份，请先切换并保存其他身份")
+	}
+	entries, err := rootEntries(files)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "id_ed25519" && entry.Name() != "id_ed25519.pub" {
+			return httpapi.NewError(400, "密钥目录包含其他文件，拒绝删除")
+		}
+		info, err := files.Lstat(entry.Name())
+		if err != nil {
+			return err
+		}
+		if !validPrivateFile(info, os.Geteuid(), -1, 0) {
+			return httpapi.NewError(400, "密钥需为总控服务用户持有的普通文件，不能是符号链接")
+		}
+	}
+	return nil
 }
 
 func (h *Handler) dispatchSSH(w http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {

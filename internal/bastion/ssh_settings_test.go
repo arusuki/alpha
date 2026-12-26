@@ -29,7 +29,7 @@ func sshSettingsFixture(t *testing.T) (*Handler, *testutil.Client) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.SQL.Close() })
-	h := NewHandler(db)
+	h := testBastionHandler(db)
 	client := &testutil.Client{T: t, Handler: platform.NewServer(db, h, nil, nil, false)}
 	return h, client
 }
@@ -135,7 +135,7 @@ func TestSSHSettingsAccessValidationAndPublicKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.SQL.Close()
-	saved, err := NewHandler(reopened).sshSettings()
+	saved, err := testBastionHandler(reopened).sshSettings()
 	if err != nil || saved.IdentityFile != path || saved.Revision != 2 {
 		t.Fatalf("%+v %v", saved, err)
 	}
@@ -177,7 +177,7 @@ func TestSSHGenerationPreservesIdentityAndExistingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.SQL.Close()
-	restarted := NewHandler(reopened)
+	restarted := testBastionHandler(reopened)
 	saved, err := restarted.sshSettings()
 	if err != nil || saved.IdentityFile != "" {
 		t.Fatalf("generation changed the persisted active identity: %+v %v", saved, err)
@@ -333,7 +333,7 @@ func TestSSHIdentityDeletion(t *testing.T) {
 	if cfg["identity_file"] != active || cfg["revision"] != float64(2) {
 		t.Fatal("deletion changed active identity", cfg)
 	}
-	if slices.Contains(NewHandler(h.DB).availableIdentities(), spare) {
+	if slices.Contains(testBastionHandler(h.DB).availableIdentities(), spare) {
 		t.Fatal("deleted identity returned after reload")
 	}
 	var audits int

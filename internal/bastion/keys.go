@@ -45,10 +45,38 @@ type keySnapshot struct {
 type keyStore struct {
 	path   string
 	owner  int
-	lookup func(string) (*user.User, error)
+	lookup func(string) (shareAccount, error)
 }
 
-func systemKeyStore() keyStore { return keyStore{installationDirectory, 0, user.Lookup} }
+type shareAccount struct {
+	name, home string
+	uid, gid   int
+}
+
+func (c installation) accounts() [2]shareAccount {
+	return [2]shareAccount{{JumpUser, jumpHome, c.JumpUID, c.JumpGID}, {WorkerUser, workerHome, c.WorkerUID, c.WorkerGID}}
+}
+
+func lookupShareAccount(name string) (shareAccount, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return shareAccount{}, err
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil {
+		return shareAccount{}, err
+	}
+	gid, err := strconv.Atoi(u.Gid)
+	if err != nil {
+		return shareAccount{}, err
+	}
+	return shareAccount{name, u.HomeDir, uid, gid}, nil
+}
+
+func systemKeyStore() keyStore {
+	return keyStore{path: installationDirectory, owner: 0, lookup: lookupShareAccount}
+}
+
 func strictJSON(raw []byte, v any) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -139,10 +167,10 @@ func (s keyStore) open() (*os.Root, installation, error) {
 		if _, e = proxyTarget(c.ControlURL); e != nil {
 			return e
 		}
-		for name, ids := range map[string][2]int{JumpUser: {c.JumpUID, c.JumpGID}, WorkerUser: {c.WorkerUID, c.WorkerGID}} {
-			u, e := s.lookup(name)
-			if e != nil || u.Uid != strconv.Itoa(ids[0]) || u.Gid != strconv.Itoa(ids[1]) {
-				return fmt.Errorf("%s 系统身份不匹配", name)
+		for _, expected := range c.accounts() {
+			current, e := s.lookup(expected.name)
+			if e != nil || current.uid != expected.uid || current.gid != expected.gid {
+				return fmt.Errorf("%s 系统身份不匹配", expected.name)
 			}
 		}
 		return nil
@@ -206,11 +234,11 @@ func updateKeys(r *os.Root, c installation, change func(*keySnapshot) error) (ke
 		return keySnapshot{}, err
 	}
 	defer k.Close()
-	unlock, err := lockKeyFiles(k, c)
+	lock, err := lockKeyFiles(k, c)
 	if err != nil {
 		return keySnapshot{}, err
 	}
-	defer unlock()
+	defer lock.Close()
 	// A local administrator may have appended a control key since open().
 	current, err := readInstallation(r, c)
 	if err != nil {
