@@ -3,7 +3,7 @@
 .gpu-occupancy[data-state=unknown]{--gpu-state-color:#777e7a;--gpu-state-bg:#eceeeb;--gpu-state-border:#c6cbc5}
 
 @media(min-width:1000px){
-  #console[data-page=gpus] .heading>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px}
+  #console[data-page=gpus] .heading>div:first-child{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px}
   #console[data-page=gpus] #pageEyebrow{display:none}
   #console[data-page=gpus] #pageDescription{margin:0;padding-left:20px;border-left:1px solid var(--line)}
 }

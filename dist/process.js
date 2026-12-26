@@ -28,8 +28,31 @@ function processRows(group) {
   });
 }
 function updateProcessHTML(id,html) { if(processHTML.get(id)!==html){$(id).innerHTML=html;processHTML.set(id,html);} }
-function renderProcesses() {
-  const data=processView.data,status=data?.status,groups=processGroups();
+function processGroupButton({group}) {
+  const host=group.id==='@host',id=esc(group.id);
+  return `<button data-process-group="${id}" aria-pressed="${group.id===processView.selected}">
+    <span class="process-group-symbol" aria-hidden="true">${host?'H':'C'}</span>
+    <span><strong>${esc(processGroupName(group))}</strong>
+      ${host?'':`<small class="process-container-id" title="${id}">${id}</small>`}
+      <small>${group.process_count} 个活动进程</small>
+    </span><span aria-hidden="true">›</span>
+  </button>`;
+}
+function processRow({node,depth}) {
+  const hasChildren=!!node.children?.length;
+  const folded=!processView.query&&processView.collapsed.has(node.exec_id);
+  const binary=node.binary.split('/').pop()||node.binary;
+  return `<tr><td><div class="process-command" style="--depth:${Math.min(depth,8)}">
+    <button class="process-toggle" data-process-toggle="${esc(node.exec_id)}"
+      aria-label="${folded?'展开':'收起'} PID ${node.pid} 的子进程" aria-expanded="${!folded}"
+      ${!hasChildren||processView.query?'disabled':''}>${hasChildren?(folded?'›':'⌄'):'·'}</button>
+    <span><strong title="${esc(node.binary)}">${esc(binary)}</strong><code>${esc(node.command)}</code>${node.cwd?`<small>工作目录 ${esc(node.cwd)}</small>`:''}</span>
+  </div></td>
+  <td class="mono">${node.pid}</td><td class="mono">${node.uid}</td>
+  <td>${node.started_at?esc(new Date(node.started_at).toLocaleString('zh-CN')):'—'}</td></tr>`;
+}
+function renderProcessStatus(groups) {
+  const data=processView.data,status=data?.status;
   const connected=!!status?.connected,ready=connected&&status.bootstrapped;
   $('processConnection').textContent=processView.error?'连接不可用':ready?'监控已连接':connected?'正在同步进程':'正在重连';
   $('processConnection').dataset.state=processView.error?'error':ready?'connected':'pending';
@@ -39,21 +62,32 @@ function renderProcesses() {
   $('processContainerCount').textContent=data?String(data.forest.containers?.length||0):'—';
   $('processTotalCount').textContent=data?groups.reduce((sum,g)=>sum+g.process_count,0).toLocaleString('zh-CN'):'—';
   $('processCaptured').textContent=data?new Date(data.forest.captured_at).toLocaleTimeString('zh-CN'):'—';
-  const filtered=groups.map(group=>({group,rows:processRows(group)})).filter(item=>item.rows.length);
-  if(!filtered.some(item=>item.group.id===processView.selected))processView.selected=filtered[0]?.group.id||null;
-  const selected=filtered.find(item=>item.group.id===processView.selected);
-  $('processWorkspace').hidden=!selected;$('processEmpty').hidden=!!selected;
-  $('processRetry').hidden=!!data&&!processView.error;
+  return ready;
+}
+function renderProcessEmpty(ready) {
+  $('processRetry').hidden=!!processView.data&&!processView.error;
   $('processEmptyTitle').textContent=processView.error?'暂时无法读取进程':processView.query?'没有匹配的进程':!ready?'正在等待进程监控':'暂未观测到活动进程';
   $('processEmptyHint').textContent=processView.error?`${processView.error}。请检查主机上的 Tetragon 服务与连接配置，页面会自动重试。`:processView.query?'试试进程名称、PID、命令中的关键词、容器名称或 ID。':!ready?'监控连接并完成同步后，进程关系会自动显示。':'新进程出现后会自动更新；也可以开启“包含宿主机”查看主机进程。';
+}
+function renderProcesses() {
+  const groups=processGroups(),ready=renderProcessStatus(groups);
+  const filtered=groups.map(group=>({group,rows:processRows(group)})).filter(item=>item.rows.length);
+  const selected=filtered.find(item=>item.group.id===processView.selected)||filtered[0];
+  processView.selected=selected?.group.id||null;
+  $('processWorkspace').hidden=!selected;
+  $('processEmpty').hidden=!!selected;
   $('processGroupCount').textContent=String(filtered.length);
-  updateProcessHTML('processContainers',filtered.map(({group})=>`<button data-process-group="${esc(group.id)}" aria-pressed="${group.id===processView.selected}"><span class="process-group-symbol" aria-hidden="true">${group.id==='@host'?'H':'C'}</span><span><strong>${esc(processGroupName(group))}</strong>${group.id==='@host'?'':`<small class="process-container-id" title="${esc(group.id)}">${esc(group.id)}</small>`}<small>${group.process_count} 个活动进程</small></span><span aria-hidden="true">›</span></button>`).join(''));
-  if(!selected){updateProcessHTML('processTree','');return;}
+  updateProcessHTML('processContainers',filtered.map(processGroupButton).join(''));
+  if(!selected){
+    renderProcessEmpty(ready);
+    updateProcessHTML('processTree','');
+    return;
+  }
   $('processTreeTitle').textContent=processGroupName(selected.group);
   $('processTreeID').textContent=selected.group.id==='@host'?'':selected.group.id;
   $('processTreeHint').textContent=processView.error||!ready?'上次采集的数据 · 连接恢复后更新':processView.query?'搜索结果保留父进程，方便追踪关系。':'按父子关系排列 · 点击箭头收起分支';
   const limit=500,rows=selected.rows.slice(0,limit);
-  updateProcessHTML('processTree',rows.map(({node,depth})=>`<tr><td><div class="process-command" style="--depth:${Math.min(depth,8)}"><button class="process-toggle" data-process-toggle="${esc(node.exec_id)}" aria-label="${processView.collapsed.has(node.exec_id)?'展开':'收起'} PID ${node.pid} 的子进程" aria-expanded="${!!processView.query||!processView.collapsed.has(node.exec_id)}" ${!node.children?.length||processView.query?'disabled':''}>${node.children?.length?(processView.collapsed.has(node.exec_id)&&!processView.query?'›':'⌄'):'·'}</button><span><strong title="${esc(node.binary)}">${esc(node.binary.split('/').pop()||node.binary)}</strong><code>${esc(node.command)}</code>${node.cwd?`<small>工作目录 ${esc(node.cwd)}</small>`:''}</span></div></td><td class="mono">${node.pid}</td><td class="mono">${node.uid}</td><td>${node.started_at?esc(new Date(node.started_at).toLocaleString('zh-CN')):'—'}</td></tr>`).join(''));
+  updateProcessHTML('processTree',rows.map(processRow).join(''));
   $('processTreeFoot').textContent=`显示 ${rows.length} 个进程${selected.rows.length>limit?`（共 ${selected.rows.length} 个，请搜索缩小范围）`:''} · 进程数据来自实时观测，不保证覆盖所有系统进程。`;
 }
 function scheduleProcessPoll() {

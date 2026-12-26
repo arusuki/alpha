@@ -105,18 +105,19 @@
   $('reloadNodes').onclick = loadNodes;
   $('registration').elements.username.addEventListener('change',loadNodes);
   const labels = { pending:'等待分配', running:'正在分配', ready:'已就绪', invited:'链接已生成', accepted:'已接受', creating:'正在生成链接', unknown:'需管理员核对', failed:'分配失败', unallocated:'尚未分配', deleting:'正在回收', deleted:'已回收' };
-  function render(value) {
-    const access = value.access || {};
+  function renderProgress(access, nodes) {
     const rows = [ {name:'注册信息', state:'ready'},
       {name:'Tailscale 网络分享', state:access.invite_state, error:access.error},
       {name:'SSH 公钥与跳板访问', state:access.key_state, error:access.error},
-      ...(value.nodes || []).filter(node => node.state !== 'unallocated').map(node => ({name:`${node.node_name} · 容器`, state:node.state, error:node.error})) ];
+      ...nodes.filter(node => node.state !== 'unallocated').map(node => ({name:`${node.node_name} · 容器`, state:node.state, error:node.error})) ];
     $('steps').replaceChildren();
-    let done = 0, failed = false;
+    let done = 0;
+    const problems = [];
     for (const row of rows) {
       const ready = ['ready','invited','accepted'].includes(row.state);
       const problem = !ready && (!!row.error || ['failed','unknown'].includes(row.state));
-      done += Number(ready); failed ||= problem;
+      if (ready) done++;
+      if (problem) problems.push(`${row.name}：${row.error || labels[row.state]}`);
       const li = document.createElement('li'); li.className = ready ? 'ready' : problem ? 'failed' : 'pending';
       const title = document.createElement('strong'); title.textContent = row.name;
       const state = document.createElement('span'); state.textContent = labels[row.state] || '等待分配';
@@ -124,24 +125,38 @@
       if (problem && row.error) { const detail = document.createElement('p'); detail.textContent = row.error; li.append(detail); }
       $('steps').append(li);
     }
+    const failed = problems.length > 0;
     const percent = Math.round(done / rows.length * 100);
     $('bar').value = percent; $('percent').textContent = `${percent}%`;
     $('summary').textContent = `${done} / ${rows.length} 项已完成`;
     $('progressTitle').textContent = percent === 100 ? '你的工作空间已就绪' : failed ? '部分资源需要处理' : '正在准备你的工作空间';
     $('retry').hidden = !failed;
     message(failed ? '已分配的资源会保留。分享结果未知时请管理员核对，其余失败项可重试。' : percent === 100 ? '注册与资源分配已完成。' : '注册已完成，资源分配进度会自动更新。');
-    const problems = rows.filter(row => !['ready','invited','accepted'].includes(row.state) && (row.error || ['failed','unknown'].includes(row.state)))
-      .map(row => `${row.name}：${row.error || labels[row.state]}`).join('\n');
-    if (problems && problems !== progressError) showError(`${problems}\n\n注册信息和已完成的资源会保留，请处理后重试未完成项。`);
-    progressError = problems;
-    let link;
-    try { link = new URL(access.invite_url); } catch (_) { /* No link yet. */ }
-    $('share').hidden = !(link && link.protocol === 'https:' && link.host === 'login.tailscale.com' && !link.username && !link.password && ['invited','accepted'].includes(access.invite_state));
-    if (!$('share').hidden) { $('shareLink').href = link.href; $('shareState').textContent = access.invite_state === 'accepted' ? '已接受邀请。请检查本机客户端是否已连接。' : '打开链接接受邀请。已接受可跳到下一步。'; }
-    let statusURL;
-    try { statusURL = new URL(value.control.status_url); } catch (_) { /* Not available. */ }
-    const guideReady = access.key_state === 'ready' && ['invited','accepted'].includes(access.invite_state)
-      && statusURL && ['http:','https:'].includes(statusURL.protocol) && !statusURL.username && !statusURL.password;
+    const detail = problems.join('\n');
+    if (detail && detail !== progressError) showError(`${detail}\n\n注册信息和已完成的资源会保留，请处理后重试未完成项。`);
+    progressError = detail;
+  }
+  function webLink(value) {
+    try {
+      const url = new URL(value);
+      if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) return url;
+    } catch (_) { /* The address hasn't been assigned yet. */ }
+  }
+  function render(value) {
+    const access = value.access || {};
+    renderProgress(access, value.nodes || []);
+    const invited = ['invited', 'accepted'].includes(access.invite_state);
+    const link = webLink(access.invite_url);
+    $('share').hidden = !(invited && link?.origin === 'https://login.tailscale.com');
+    if (!$('share').hidden) {
+      $('shareLink').href = link.href;
+      $('shareState').textContent = access.invite_state === 'accepted' ? '已接受邀请。请检查本机客户端是否已连接。' : '打开链接接受邀请。已接受可跳到下一步。';
+    } else {
+      $('shareLink').removeAttribute('href');
+      $('shareState').textContent = '';
+    }
+    const statusURL = webLink(value.control?.status_url);
+    const guideReady = access.key_state === 'ready' && invited && !!statusURL;
     $('controlGuide').hidden = !guideReady;
     $('proxyFix').hidden = !guideReady;
     $('pageTitle').textContent = '注册已提交，继续连接总控';
@@ -155,6 +170,11 @@
       const bypassHost = statusURL.hostname.replace(/^\[|\]$/g, '');
       if ($('proxyBypassHost').textContent !== bypassHost) $('proxyCopyStatus').textContent = '';
       $('proxyBypassHost').textContent = bypassHost;
+    } else {
+      $('controlStatusLink').removeAttribute('href');
+      $('controlAddress').textContent = '';
+      $('proxyBypassHost').textContent = '';
+      $('proxyCopyStatus').textContent = '';
     }
   }
   function watch() {

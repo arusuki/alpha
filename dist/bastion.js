@@ -23,7 +23,16 @@ function renderIdentities(){
  const cfg=state.ssh;
  $('bastionSSHInventory').innerHTML=cfg.identities.map(path=>{
   const active=path===cfg.identity_file,selected=path===state.selectedIdentity;
-  return `<article class="bastion-key-card" data-selected="${selected}"><button type="button" class="bastion-key-choice" data-select-identity="${esc(path)}" aria-pressed="${selected}"><span class="bastion-key-indicator" aria-hidden="true">${selected?'✓':''}</span><span class="bastion-key-label"><strong>${esc(identityName(path))}</strong><small>Ed25519 · ${selected?'已选择':'点击选择并查看公钥'}</small></span><span class="resource-tag" ${active?'data-tone="success"':''}>${active?'当前使用':selected?'待启用':'未启用'}</span></button><button type="button" class="bastion-key-delete" data-delete-identity="${esc(path)}" aria-label="删除密钥 ${esc(identityName(path))}" ${active?'disabled data-locked="true" title="请先启用其他密钥"':''}>删除</button></article>`;
+  const title=esc(identityName(path));
+  return `<article class="bastion-key-card" data-selected="${selected}">
+   <button type="button" class="bastion-key-choice" data-select-identity="${esc(path)}" aria-pressed="${selected}">
+    <span class="bastion-key-indicator" aria-hidden="true">${selected?'✓':''}</span>
+    <span class="bastion-key-label"><strong>${title}</strong><small>Ed25519 · ${selected?'已选择':'点击选择并查看公钥'}</small></span>
+    <span class="resource-tag" ${active?'data-tone="success"':''}>${active?'当前使用':selected?'待启用':'未启用'}</span>
+   </button>
+   <button type="button" class="bastion-key-delete" data-delete-identity="${esc(path)}" aria-label="删除密钥 ${title}"
+     ${active?'disabled data-locked="true" title="请先启用其他密钥"':''}>删除</button>
+  </article>`;
  }).join('')||'<div class="empty"><strong>还没有总控密钥</strong><p>创建密钥后，下载公钥并在分享节点授权。</p></div>';
 }
 function renderSSH(cfg){
@@ -42,7 +51,19 @@ function assignmentNodeLabel(assignment){
  const node=state.data.tailscale.find(n=>n.id===assignment.tailscale_id);
  return node?`分享节点 · ${node.name} (${node.id})`:`分享节点不可用 · ${assignment.tailscale_id}`;
 }
-function assignmentsHTML(assignments,showNode=false){return assignments.map(r=>`<article class="bastion-assignment"><div class="bastion-member-name"><strong>${esc(r.username)}</strong>${showNode?`<small class="sub">${esc(assignmentNodeLabel(r))}</small>`:''}${r.member_status==='deleting'?'<small class="sub">正在删除</small>':''}</div><div class="bastion-member-state"><span>Tailscale 邀请</span>${statusTag(r.invite_state)}</div><div class="bastion-member-state"><span>alpha-jump 公钥</span>${statusTag(r.key_state)}</div><button data-member="${esc(r.member_id)}">查看资源 <span aria-hidden="true">↗</span></button>${r.error?`<p class="error-text">${esc(r.error)}</p>`:''}</article>`).join('');}
+function assignmentsHTML(assignments,showNode=false){
+ return assignments.map(r=>`<article class="bastion-assignment">
+   <div class="bastion-member-name">
+    <strong>${esc(r.username)}</strong>
+    ${showNode?`<small class="sub">${esc(assignmentNodeLabel(r))}</small>`:''}
+    ${r.member_status==='deleting'?'<small class="sub">正在删除</small>':''}
+   </div>
+   <div class="bastion-member-state"><span>Tailscale 邀请</span>${statusTag(r.invite_state)}</div>
+   <div class="bastion-member-state"><span>alpha-jump 公钥</span>${statusTag(r.key_state)}</div>
+   <button data-member="${esc(r.member_id)}">查看资源 <span aria-hidden="true">↗</span></button>
+   ${r.error?`<p class="error-text">${esc(r.error)}</p>`:''}
+  </article>`).join('');
+}
 function keysHTML(keys){return keys.map(k=>row(k.fingerprint,`<strong>${k.state==='free'?'free · 未关联用户':'已关联'}</strong>${k.members.length?' · '+k.members.map(m=>esc(m.username)).join('、'):''}<details><summary>查看公钥</summary><code class="pool-public-key">${esc(k.public_key)}</code><small class="sub">条目 ${esc(k.id)}</small></details>`,k.state==='free'?`<button data-clean-key="${esc(k.id)}" data-key-node="${esc(k.node_id)}">清理 free 公钥</button>`:'')).join('');}
 function refreshableInvites(){return (state.data?.assignments||[]).filter(a=>a.tailscale_id&&a.invite_id&&a.member_status!=='deleting'&&!['deleted','deleting'].includes(a.invite_state));}
 function keyPoolView(nodeID){
@@ -67,7 +88,12 @@ function render(){
    <div class="section-heading"><div class="bastion-node-title"><h2>${esc(n.name)}</h2><span class="resource-tag" ${n.enabled?'data-tone="success"':''}>${n.enabled?'可分配':'已停用'}</span><span class="sub">${n.member_count} 名使用者</span></div><div class="actions">${poolButtons(n)}</div></div>
    <div class="bastion-node-connection"><span class="mono">${esc(n.ssh_host)} · SSH ${n.ssh_port} · 总控入口 ${n.status_port}</span><span>总控地址：${esc(n.control_url)}</span><small class="sub mono">节点 ID · ${esc(n.id)}</small></div>
    <div class="bastion-node-accounts"><div><strong class="mono">alpha-worker</strong><span>总控管理账号</span><p>总控通过 SSH 登录此账号管理公钥；此账号运行网页入口代理。</p></div><div><strong class="mono">alpha-jump</strong><span>成员跳板账号</span><p>使用本节点公钥池授权登录，转发到计算节点。</p></div></div>
-   <details class="bastion-node-section bastion-key-pool" ${view.open?'open':''}><summary><span>本节点公钥池</span> <span class="sub">${keys.length} 条 · ${keys.filter(k=>k.state==='free').length} 条 free</span></summary><p class="resource-description">公钥可关联多名使用者。free 公钥仍可登录，清理后撤销本节点授权。</p><label class="bastion-key-search">按用户搜索公钥<input type="search" data-key-search value="${esc(view.query)}" placeholder="输入用户名，支持部分匹配" autocomplete="off" spellcheck="false"></label><div class="bastion-key-results">${keyPoolResults(keys,view.query)}</div></details>
+   <details class="bastion-node-section bastion-key-pool" ${view.open?'open':''}>
+    <summary><span>本节点公钥池</span> <span class="sub">${keys.length} 条 · ${keys.filter(k=>k.state==='free').length} 条 free</span></summary>
+    <p class="resource-description">公钥可关联多名使用者。free 公钥仍可登录，清理后撤销本节点授权。</p>
+    <label class="bastion-key-search">按用户搜索公钥<input type="search" data-key-search value="${esc(view.query)}" placeholder="输入用户名，支持部分匹配" autocomplete="off" spellcheck="false"></label>
+    <div class="bastion-key-results">${keyPoolResults(keys,view.query)}</div>
+   </details>
    <section class="bastion-node-section"><h3>本节点使用者 <span class="sub">${members.length} 名</span></h3><div class="bastion-list">${assignmentsHTML(members)||'<p class="empty">本节点尚未分配使用者。</p>'}</div></section>
   </article>`;
  }).join('')||'<p class="empty">尚未配置分享节点。展开全局连接设置保存凭据，再查询并添加节点。</p>';
@@ -76,13 +102,47 @@ function render(){
 
 async function task(fn){if(state.busy||platform.user?.role!=='admin')return;const epoch=state.epoch;state.busy=true;controls();$('bastionError').textContent='';$('bastionMemberError').textContent='';$('bastionNodeError').textContent='';try{await fn(epoch);}catch(e){if(epoch===state.epoch)$($('bastionNodeDialog').open?'bastionNodeError':$('bastionMemberDialog').open?'bastionMemberError':'bastionError').textContent=e.message;}finally{if(epoch===state.epoch){state.busy=false;controls();}}}
 async function load(epoch,settings=false){const [data,cfg,ssh]=await Promise.all([api('/api/bastion/resources'),settings?api('/api/tailscale/settings'):null,settings?api('/api/bastion/ssh'):null]);if(epoch!==state.epoch)return;state.data=data;if(cfg){state.settings=cfg;$('bastionTailnet').value=cfg.tailnet;$('bastionTokenStatus').textContent=cfg.has_api_token?'已保存 API Key · 版本 '+cfg.revision:'尚未配置 API Key';}if(ssh)renderSSH(ssh);render();}
-async function member(epoch,id){const v=await api(`/api/members/${id}/resources`);if(epoch!==state.epoch)return;state.member=v;const a=v.access;$('bastionMemberTitle').textContent=a.username+' · '+(v.status==='deleting'?'正在删除':'资源');
- $('bastionMemberContent').innerHTML=`<p>Tailscale：${esc(a.tailscale_id||'待分配')} · ${esc(label(a.invite_state))}${a.accepted_by?' · '+esc(a.accepted_by):''}</p>${a.invite_url?`<label>分享邀请链接<input readonly value="${esc(a.invite_url)}"></label>`:''}<p>alpha-jump 公钥：${esc(label(a.key_state))}</p>${a.error?`<p class="error-text">${esc(a.error)}</p>`:''}<div class="bastion-list">${v.nodes.map(n=>row(n.node_name,`${esc(label(n.state))}${n.name?' · '+esc(n.name):''}${n.port?' · '+esc(n.internal_ip)+' · 端口 '+n.port:''}${n.error?'<br><span class="error-text">'+esc(n.error)+'</span>':''}`)).join('')||'<p>尚未添加 node。</p>'}</div>`;
+async function member(epoch,id){
+ const v=await api(`/api/members/${id}/resources`);
+ if(epoch!==state.epoch)return;
+ state.member=v;
+ const a=v.access;
+ $('bastionMemberTitle').textContent=a.username+' · '+(v.status==='deleting'?'正在删除':'资源');
+ const resources=v.nodes.map(n=>{
+  const detail=[label(n.state),n.name,n.port&&n.internal_ip,n.port&&'端口 '+n.port].filter(Boolean).map(esc).join(' · ');
+  return row(n.node_name,detail+(n.error?`<br><span class="error-text">${esc(n.error)}</span>`:''));
+ }).join('');
+ $('bastionMemberContent').innerHTML=`<p>Tailscale：${esc(a.tailscale_id||'待分配')} · ${esc(label(a.invite_state))}${a.accepted_by?' · '+esc(a.accepted_by):''}</p>
+  ${a.invite_url?`<label>分享邀请链接<input readonly value="${esc(a.invite_url)}"></label>`:''}
+  <p>alpha-jump 公钥：${esc(label(a.key_state))}</p>
+  ${a.error?`<p class="error-text">${esc(a.error)}</p>`:''}
+  <div class="bastion-list">${resources||'<p>尚未添加 node。</p>'}</div>`;
  $('bastionResolveForm').hidden=!['unknown','creating'].includes(a.invite_state);$('bastionMemberRetry').hidden=v.status!=='active';
  if(!$('bastionMemberDialog').open)$('bastionMemberDialog').showModal();
 }
 function closeNode(){state.node=null;$('bastionNodeDialog').close();}
-window.BastionUI={open(){return task(e=>load(e,true));},leave(){$('bastionToken').value='';closeNode();},reset(){closeNode();state.epoch++;state.busy=false;state.settings=null;state.ssh=null;state.selectedIdentity='';state.data=null;state.member=null;state.devices=[];state.keyPools.clear();renderIdentity(null);$('bastionSSHForm').reset();$('bastionSSHGenerateForm').reset();for(const id of ['bastionSSHCurrent','bastionSSHDirectory','bastionSSHStatus'])$(id).textContent='';$('bastionSSHCreate').open=false;$('bastionSSHInventory').innerHTML='';$('bastionToken').value='';$('bastionMemberDialog').close();for(const id of ['bastionDevices','bastionTailscalePool','bastionAssignments','bastionMemberContent','bastionInviteCandidates'])$(id).innerHTML='';$('bastionError').textContent='';$('bastionStatus').textContent='';$('bastionKeyPoolError').textContent='';$('bastionShareSummary').textContent='';$('bastionInvitesStatus').textContent='';$('bastionInvitesError').textContent='';$('bastionGlobalSettings').open=false;$('bastionSettingsForm').reset();controls();}};
+window.BastionUI={
+ open(){return task(e=>load(e,true));},
+ leave(){$('bastionToken').value='';closeNode();},
+ reset(){
+  closeNode();
+  state.epoch++;
+  Object.assign(state,{busy:false,settings:null,ssh:null,selectedIdentity:'',data:null,member:null,devices:[]});
+  state.keyPools.clear();
+  renderIdentity(null);
+  for(const id of ['bastionSSHForm','bastionSSHGenerateForm','bastionSettingsForm'])$(id).reset();
+  $('bastionSSHCreate').open=false;
+  $('bastionGlobalSettings').open=false;
+  $('bastionToken').value='';
+  $('bastionMemberDialog').close();
+  for(const id of [
+   'bastionSSHCurrent','bastionSSHDirectory','bastionSSHStatus','bastionError','bastionStatus',
+   'bastionKeyPoolError','bastionShareSummary','bastionInvitesStatus','bastionInvitesError'
+  ])$(id).textContent='';
+  for(const id of ['bastionSSHInventory','bastionDevices','bastionTailscalePool','bastionAssignments','bastionMemberContent','bastionInviteCandidates'])$(id).innerHTML='';
+  controls();
+ }
+};
 $('bastionSSHInventory').addEventListener('click',event=>{
  const remove=event.target.closest('[data-delete-identity]');
  if(remove){
@@ -179,7 +239,26 @@ $('bastionRefresh').addEventListener('click',()=>task(e=>load(e,true)));
 $('bastionSettingsForm').addEventListener('submit',event=>{event.preventDefault();task(async e=>{const value={revision:state.settings.revision,tailnet:$('bastionTailnet').value,api_token:$('bastionToken').value};$('bastionToken').value='';await api('/api/tailscale/settings',{method:'PUT',body:JSON.stringify(value)});if(e===state.epoch){state.devices=[];$('bastionDevices').innerHTML='';$('bastionStatus').textContent='凭据已保存。';}await load(e,true);});});
 $('bastionTest').addEventListener('click',()=>task(async e=>{const r=await api('/api/tailscale/test',{method:'POST',body:'{}'});if(e===state.epoch)$('bastionStatus').textContent=`连接成功，可读取 ${r.device_count} 个节点。`;}));
 $('bastionDevicesRefresh').addEventListener('click',()=>task(async e=>{const r=await api('/api/tailscale/devices');if(e!==state.epoch)return;state.devices=r.devices;$('bastionDevices').innerHTML=r.devices.map(d=>row(d.hostname||d.name,`${esc(d.nodeId)} · ${esc(d.addresses.join(' / '))}${d.isExternal?' · 外部分享节点':''}`,!d.isExternal&&d.authorized?`<button data-add-node="${esc(d.nodeId)}">配置并加入分享池</button>`:'')).join('')||'<p class="empty">暂无可用节点。</p>';}));
-$('page-bastion').addEventListener('click',event=>{const b=event.target.closest('button');if(!b)return;if(b.dataset.addNode||b.dataset.editNode)return openNode(b.dataset.addNode||b.dataset.editNode);if(b.dataset.member){$('bastionDeleteForm').reset();$('bastionResolveForm').reset();$('bastionInviteCandidates').innerHTML='';return task(e=>member(e,b.dataset.member));}if(b.dataset.pool||b.dataset.removePool)task(async e=>{const type=b.dataset.pool||b.dataset.removePool;await api(`/api/bastion/${type}/${encodeURIComponent(b.dataset.id)}`,{method:b.dataset.pool?'PUT':'DELETE',body:JSON.stringify(b.dataset.pool?{enabled:b.dataset.enabled==='true'}:{})});await load(e);});});
+$('page-bastion').addEventListener('click',event=>{
+ const b=event.target.closest('button');
+ if(!b)return;
+ const {addNode,editNode,member:memberID,pool,removePool,id,enabled}=b.dataset;
+ if(addNode||editNode)return openNode(addNode||editNode);
+ if(memberID){
+  $('bastionDeleteForm').reset();
+  $('bastionResolveForm').reset();
+  $('bastionInviteCandidates').innerHTML='';
+  return task(e=>member(e,memberID));
+ }
+ const type=pool||removePool;
+ if(type)task(async e=>{
+  await api(`/api/bastion/${type}/${encodeURIComponent(id)}`,{
+   method:pool?'PUT':'DELETE',
+   body:JSON.stringify(pool?{enabled:enabled==='true'}:{})
+  });
+  await load(e);
+ });
+});
 $('bastionMemberClose').addEventListener('click',()=>$('bastionMemberDialog').close());
 $('bastionMemberDialog').addEventListener('close',()=>{state.member=null;$('bastionMemberContent').innerHTML='';$('bastionInviteCandidates').innerHTML='';});
 $('bastionShareRefresh').addEventListener('click',()=>task(async e=>{const id=state.member.member_id;await api(`/api/bastion/members/${id}/refresh`,{method:'POST',body:'{}'});await member(e,id);await load(e);}));

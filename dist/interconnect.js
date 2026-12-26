@@ -90,6 +90,25 @@
       filter.value = nodes.has(last) ? last : 'all';
       draw();
     }
+    function choice(e) {
+      const value = key(e);
+      const selected = !attachOnly && (value === pair.a ? 'a' : value === pair.b ? 'b' : '');
+      const row = el('button', 'ic-choice'), glyph = el('span', 'ic-glyph'), copy = el('span', 'ic-identity');
+      row.type = 'button';
+      row.dataset.key = value;
+      if (selected) row.dataset.side = selected;
+      const reason = unavailable(e);
+      row.disabled = busy || !!reason || (!attachOnly && !!editing);
+      glyph.append(icon('ic-box'));
+      copy.append(el('strong', '', e.name), el('small', '', owner(e) + ' · ' + (e.ip || e.container.slice(0, 12))));
+      const mark = el('span', 'ic-pick-mark', selected ? selected.toUpperCase() : '＋');
+      row.append(glyph, copy, badge(reason || (e.ip ? '已接入' : '可接入'), reason ? 'warn' : e.ip ? 'good' : 'quiet'), mark);
+      row.title = identity(e) + ' · ' + owner(e) + ' · ' + e.container;
+      if (!attachOnly) row.setAttribute('aria-pressed', String(!!selected));
+      row.onclick = () => attachOnly ? attach(e) : pick(e);
+      return row;
+    }
+
     function draw() {
       const tokens = search.value.trim().toLocaleLowerCase().split(/\s+/);
       const groups = new Map();
@@ -109,24 +128,8 @@
         const group = el('div', 'ic-group'), header = el('div', 'ic-group-head');
         header.append(icon('icon-storage'), el('strong', '', n.name), el('span', '', items.length + ' 个'));
         group.append(header);
-        for (const e of items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.container.localeCompare(b.container))) {
-          const value = key(e);
-          const selected = !attachOnly && (value === pair.a ? 'a' : value === pair.b ? 'b' : '');
-          const row = el('button', 'ic-choice'), glyph = el('span', 'ic-glyph'), copy = el('span', 'ic-identity');
-          row.type = 'button';
-          row.dataset.key = value;
-          if (selected) row.dataset.side = selected;
-          const reason = unavailable(e);
-          row.disabled = busy || !!reason || (!attachOnly && !!editing);
-          glyph.append(icon('ic-box'));
-          copy.append(el('strong', '', e.name), el('small', '', owner(e) + ' · ' + (e.ip || e.container.slice(0, 12))));
-          const mark = el('span', 'ic-pick-mark', selected ? selected.toUpperCase() : '＋');
-          row.append(glyph, copy, badge(reason || (e.ip ? '已接入' : '可接入'), reason ? 'warn' : e.ip ? 'good' : 'quiet'), mark);
-          row.title = identity(e) + ' · ' + owner(e) + ' · ' + e.container;
-          if (!attachOnly) row.setAttribute('aria-pressed', String(!!selected));
-          row.onclick = () => attachOnly ? attach(e) : pick(e);
-          group.append(row);
-        }
+        items.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.container.localeCompare(b.container));
+        for (const e of items) group.append(choice(e));
         fragment.append(group);
       }
       if (!total) fragment.append(search.value || filter.value !== 'all'
