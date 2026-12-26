@@ -48,11 +48,7 @@ func (s Store) seal(tx *sql.Tx, purpose string, value any) (string, error) {
 	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mihomo_profiles WHERE config<>'' UNION ALL SELECT 1 FROM mihomo_sync WHERE bundle<>'' UNION ALL SELECT 1 FROM mihomo_runtime WHERE bundle<>'')`).Scan(&exists); err != nil {
 		return "", err
 	}
-	encrypt := credentials.Encrypt
-	if exists {
-		encrypt = credentials.EncryptExisting
-	}
-	return encrypt(s.DB.Directory, "mihomo.key", "mihomo/"+purpose, string(raw))
+	return credentials.Encrypt(s.DB.Directory, "mihomo.key", "mihomo/"+purpose, string(raw), exists)
 }
 
 func (s Store) Settings(target string) (Settings, error) {

@@ -67,7 +67,8 @@ class Handler(BrowserHandler):
             return self.respond(service)
         if action == 'selection':
             service = next(n for n in nodes if n['id'] == id)['service']
-            service['groups'][0].update(now=value['name'], resolved=value['name'])
+            group = next(g for g in service['groups'] if g['name'] == value['group'])
+            group.update(now=value['name'], resolved=value['name'])
             return self.respond(service)
         self.respond(dict(queued=True), 202)
 
@@ -115,9 +116,14 @@ try:
         expect(page.locator('#mihomoServiceStatus')).to_contain_text('registry')
         page.locator('[data-mihomo-service="stop"]').click()
         expect(page.locator('#mihomoServiceStatus')).to_contain_text('代理已停止')
-        page.locator('[data-mihomo-group]').select_option('DIRECT')
+        # A focused selector keeps its original DOM across a background refresh.
+        selector = page.locator('[data-mihomo-group]')
+        selector.focus()
+        with page.expect_response(lambda response: response.url.endswith('/api/mihomo/status')):
+            nodes[-1]['service']['groups'].reverse()
+        selector.select_option('DIRECT')
         expect(page.locator('#mihomoMessage')).to_have_text('已保存 PROXY → DIRECT')
-        assert writes[-1][0] == f'/api/mihomo/{registry}/selection'
+        assert writes[-1] == (f'/api/mihomo/{registry}/selection', {'group': 'PROXY', 'name': 'DIRECT'})
         expect(page.locator('#mihomoGroups select')).to_have_count(1)
         page.locator('[data-mihomo-service="start"]').click()
         expect(page.locator('#mihomoServiceStatus')).to_contain_text('代理运行中')

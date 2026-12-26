@@ -205,11 +205,7 @@ func (s *Store) CreateInvitation(label string, quota int, actor string, permissi
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM member_invitations)").Scan(&existing); err != nil {
 			return err
 		}
-		encrypt := credentials.Encrypt
-		if existing {
-			encrypt = credentials.EncryptExisting
-		}
-		ciphertext, err := encrypt(s.Directory, invitationKeyFile, "member.invitation/"+i.ID, i.Code)
+		ciphertext, err := credentials.Encrypt(s.Directory, invitationKeyFile, "member.invitation/"+i.ID, i.Code, existing)
 		if err != nil {
 			return invitationCodeError(err)
 		}

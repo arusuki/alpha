@@ -21,11 +21,7 @@ func (s *Store) encryptPassword(tx *sql.Tx, id, password string) (string, error)
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM members)").Scan(&existing); err != nil {
 		return "", err
 	}
-	encrypt := credentials.Encrypt
-	if existing {
-		encrypt = credentials.EncryptExisting
-	}
-	ciphertext, err := encrypt(s.Directory, passwordKeyFile, "member.password/"+id, password)
+	ciphertext, err := credentials.Encrypt(s.Directory, passwordKeyFile, "member.password/"+id, password, existing)
 	if err != nil {
 		return "", passwordStorageError()
 	}

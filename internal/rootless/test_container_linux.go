@@ -37,7 +37,7 @@ func (m *manager) testLookup(name string) (string, error) {
 	return "", nil
 }
 
-func (d *daemon) testUp(name string) (string, error) {
+func (d *mountJournal) testUp(name string) (string, error) {
 	m, u := d.manager, d.user
 	r, err := m.docker(u, "", "info", "--format", "{{.ID}}")
 	if err != nil {
@@ -92,7 +92,7 @@ func (d *daemon) testUp(name string) (string, error) {
 	return cid, nil
 }
 
-func (d *daemon) testContainer(args []string) error {
+func (d *mountJournal) testContainer(args []string) error {
 	m := d.manager
 	name := "rootless-cli-test"
 	if len(args) == 2 {

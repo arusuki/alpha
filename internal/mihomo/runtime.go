@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"project-alpha/internal/fsutil"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 
@@ -30,14 +32,23 @@ type process struct {
 	err  error
 }
 type Manager struct {
-	mu          sync.Mutex
+	mu        sync.Mutex
+	current   *proxyRuntime
+	active    chan struct{}
+	cancel    context.CancelFunc
+	closed    bool
+	closeOnce sync.Once
+}
+
+// Only a writer's private copy changes. Published state, including its
+// selections and groups, stays immutable while status requests are in flight.
+type proxyRuntime struct {
 	store       Store
 	state       runtimeState
 	dir, socket string
 	client      *http.Client
 	process     *process
 	error       string
-	closed      bool
 }
 type Status struct {
 	Running    bool    `json:"running"`
@@ -57,16 +68,17 @@ func New(db *platform.Database) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{store: s, state: state, dir: filepath.Join(db.Directory, "mihomo")}
+	m := &proxyRuntime{store: s, state: state, dir: filepath.Join(db.Directory, "mihomo")}
 	if err = os.MkdirAll(m.dir, 0o700); err != nil {
 		return nil, err
 	}
 	if err = os.Chmod(m.dir, 0o700); err != nil {
 		return nil, err
 	}
-	m.socket = filepath.Join(m.dir, "controller.sock")
+	socket := filepath.Join(m.dir, "controller.sock")
+	m.socket = socket
 	m.client = &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", m.socket)
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}}
 	if state.Enabled {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -75,18 +87,73 @@ func New(db *platform.Database) (*Manager, error) {
 		}
 		cancel()
 	}
-	return m, nil
+	return &Manager{current: m}, nil
 }
 
-func (m *Manager) Close() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.closed = true
-	m.stop()
-	m.client.CloseIdleConnections()
+func (h *Manager) begin(ctx context.Context) (*proxyRuntime, context.Context, error) {
+	for {
+		h.mu.Lock()
+		if h.closed {
+			h.mu.Unlock()
+			return nil, ctx, fmt.Errorf("代理服务正在关闭")
+		}
+		if err := ctx.Err(); err != nil {
+			h.mu.Unlock()
+			return nil, ctx, err
+		}
+		done := h.active
+		if done == nil {
+			m := *h.current
+			h.active = make(chan struct{})
+			ctx, h.cancel = context.WithCancel(ctx)
+			h.mu.Unlock()
+			return &m, ctx, nil
+		}
+		h.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, ctx, ctx.Err()
+		}
+	}
 }
 
-func (m *Manager) alive() bool {
+func (h *Manager) finish(m *proxyRuntime) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.current = m
+	h.cancel()
+	close(h.active)
+	h.active, h.cancel = nil, nil
+}
+
+func (h *Manager) snapshot() (*proxyRuntime, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.current, h.active == nil && !h.closed
+}
+
+func (h *Manager) Close() {
+	h.closeOnce.Do(func() {
+		h.mu.Lock()
+		h.closed = true
+		done, cancel := h.active, h.cancel
+		h.mu.Unlock()
+		if done != nil {
+			cancel()
+			<-done
+		}
+		current, _ := h.snapshot()
+		m := *current
+		m.stop()
+		m.client.CloseIdleConnections()
+		h.mu.Lock()
+		h.current = &m
+		h.mu.Unlock()
+	})
+}
+
+func (m *proxyRuntime) alive() bool {
 	if m.process == nil {
 		return false
 	}
@@ -98,7 +165,7 @@ func (m *Manager) alive() bool {
 	}
 }
 
-func (m *Manager) stop() {
+func (m *proxyRuntime) stop() {
 	p := m.process
 	if p == nil {
 		return
@@ -116,7 +183,7 @@ func (m *Manager) stop() {
 	_ = os.Remove(m.socket)
 }
 
-func (m *Manager) managed(b Bundle) ([]byte, error) {
+func (m *proxyRuntime) managed(b Bundle) ([]byte, error) {
 	if len(m.socket) > 100 {
 		return nil, fmt.Errorf("代理数据目录过长，Unix socket 路径须不超过 100 字节")
 	}
@@ -133,25 +200,6 @@ func (m *Manager) managed(b Bundle) ([]byte, error) {
 	return yaml.Marshal(c)
 }
 
-func privateWrite(path string, raw []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(raw); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), path)
-}
-
 func binaryPath(binary string) (string, error) {
 	if binary != "mihomo" && !filepath.IsAbs(binary) {
 		return "", fmt.Errorf("mihomo 路径无效")
@@ -163,7 +211,7 @@ func binaryPath(binary string) (string, error) {
 	return path, nil
 }
 
-func (m *Manager) validate(ctx context.Context, b Bundle) ([]byte, error) {
+func (m *proxyRuntime) validate(ctx context.Context, b Bundle) ([]byte, error) {
 	if b.Digest != bundleDigest(b) {
 		return nil, fmt.Errorf("代理配置摘要不匹配")
 	}
@@ -200,7 +248,7 @@ func (m *Manager) validate(ctx context.Context, b Bundle) ([]byte, error) {
 	return raw, nil
 }
 
-func (m *Manager) start(ctx context.Context) error {
+func (m *proxyRuntime) start(ctx context.Context) error {
 	if m.alive() {
 		return nil
 	}
@@ -216,7 +264,7 @@ func (m *Manager) start(ctx context.Context) error {
 		return err
 	}
 	file := filepath.Join(m.dir, "config.yaml")
-	if err = privateWrite(file, raw); err != nil {
+	if err = fsutil.WritePrivate(file, raw); err != nil {
 		return err
 	}
 	_ = os.Remove(m.socket)
@@ -258,7 +306,7 @@ func (m *Manager) start(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) api(ctx context.Context, method, path string, body, out any) error {
+func (m *proxyRuntime) api(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -292,7 +340,7 @@ func (m *Manager) api(ctx context.Context, method, path string, body, out any) e
 	return nil
 }
 
-func (m *Manager) reload(ctx context.Context, b Bundle) error {
+func (m *proxyRuntime) reload(ctx context.Context, b Bundle) error {
 	raw, err := m.managed(b)
 	if err != nil {
 		return err
@@ -300,7 +348,7 @@ func (m *Manager) reload(ctx context.Context, b Bundle) error {
 	return m.api(ctx, "PUT", "/configs?force=true", map[string]string{"path": "", "payload": string(raw)}, nil)
 }
 
-func (m *Manager) restoreSelections(ctx context.Context, s runtimeState) error {
+func (m *proxyRuntime) restoreSelections(ctx context.Context, s runtimeState) error {
 	for _, g := range s.Bundle.Groups {
 		if n := s.Selections[g.Name]; n != "" && g.Type == "select" && slices.Contains(g.Proxies, n) {
 			if err := m.api(ctx, "PUT", "/proxies/"+url.PathEscape(g.Name), map[string]string{"name": n}, nil); err != nil {
@@ -311,12 +359,12 @@ func (m *Manager) restoreSelections(ctx context.Context, s runtimeState) error {
 	return nil
 }
 
-func (m *Manager) Apply(ctx context.Context, b Bundle) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return fmt.Errorf("代理服务正在关闭")
+func (h *Manager) Apply(ctx context.Context, b Bundle) error {
+	m, ctx, err := h.begin(ctx)
+	if err != nil {
+		return err
 	}
+	defer h.finish(m)
 	if b.Digest == "" || b.Digest != bundleDigest(b) {
 		return fmt.Errorf("代理配置摘要不匹配或为空")
 	}
@@ -346,7 +394,7 @@ func (m *Manager) Apply(ctx context.Context, b Bundle) error {
 		return fmt.Errorf("更换核心路径前请先停止该节点代理")
 	}
 	configPath := filepath.Join(m.dir, "config.yaml")
-	if err = privateWrite(configPath, raw); err != nil {
+	if err = fsutil.WritePrivate(configPath, raw); err != nil {
 		return err
 	}
 	rollback := func(cause error) error {
@@ -355,7 +403,7 @@ func (m *Manager) Apply(ctx context.Context, b Bundle) error {
 			previous, e := m.managed(old.Bundle)
 			fileErr = e
 			if e == nil {
-				fileErr = privateWrite(configPath, previous)
+				fileErr = fsutil.WritePrivate(configPath, previous)
 			}
 		} else {
 			fileErr = os.Remove(configPath)
@@ -399,12 +447,12 @@ func (m *Manager) Apply(ctx context.Context, b Bundle) error {
 	return nil
 }
 
-func (m *Manager) Service(ctx context.Context, action, actor string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return fmt.Errorf("代理服务正在关闭")
+func (h *Manager) Service(ctx context.Context, action, actor string) error {
+	m, ctx, err := h.begin(ctx)
+	if err != nil {
+		return err
 	}
+	defer h.finish(m)
 	if action != "start" && action != "stop" && action != "restart" {
 		return httpapi.NewError(400, "服务操作需为 start、stop 或 restart")
 	}
@@ -430,12 +478,12 @@ func (m *Manager) Service(ctx context.Context, action, actor string) error {
 	return nil
 }
 
-func (m *Manager) Select(ctx context.Context, group, name, actor string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.closed {
-		return fmt.Errorf("代理服务正在关闭")
+func (h *Manager) Select(ctx context.Context, group, name, actor string) error {
+	m, ctx, err := h.begin(ctx)
+	if err != nil {
+		return err
 	}
+	defer h.finish(m)
 	valid := false
 	for _, g := range m.state.Bundle.Groups {
 		if g.Name == group && g.Type == "select" && slices.Contains(g.Proxies, name) {
@@ -447,10 +495,7 @@ func (m *Manager) Select(ctx context.Context, group, name, actor string) error {
 		return httpapi.NewError(400, "只能选择模板中 select 策略组的候选节点")
 	}
 	next := m.state
-	next.Selections = map[string]string{}
-	for k, v := range m.state.Selections {
-		next.Selections[k] = v
-	}
+	next.Selections = maps.Clone(m.state.Selections)
 	next.Selections[group] = name
 	var previous string
 	if m.alive() {
@@ -479,9 +524,7 @@ func (m *Manager) Select(ctx context.Context, group, name, actor string) error {
 	return nil
 }
 
-func (m *Manager) Status(ctx context.Context) Status {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *proxyRuntime) summary() Status {
 	s := Status{Running: m.alive(), Enabled: m.state.Enabled, Error: m.error, Digest: m.state.Bundle.Digest, ProxyCount: m.state.Bundle.ProxyCount, Groups: []Group{}}
 	for _, g := range m.state.Bundle.Groups {
 		copy := g
@@ -496,13 +539,25 @@ func (m *Manager) Status(ctx context.Context) Status {
 		return s
 	}
 	s.PID = m.process.cmd.Process.Pid
+	return s
+}
+
+func (h *Manager) Status(ctx context.Context) Status {
+	m, idle := h.snapshot()
+	s := m.summary()
+	if !s.Running || !idle {
+		return s
+	}
 	var live struct {
 		Proxies map[string]struct {
-			Now string   `json:"now"`
-			All []string `json:"all"`
+			Now string `json:"now"`
 		} `json:"proxies"`
 	}
-	if err := m.api(ctx, "GET", "/proxies", nil, &live); err != nil {
+	err := m.api(ctx, "GET", "/proxies", nil, &live)
+	if current, stable := h.snapshot(); current != m || !stable || !m.alive() {
+		return current.summary()
+	}
+	if err != nil {
 		s.Error = err.Error()
 		return s
 	}
@@ -569,13 +624,5 @@ func (m *Manager) Dispatch(w http.ResponseWriter, r *http.Request) (int, any, er
 }
 
 func decode(w http.ResponseWriter, r *http.Request, out any) error {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	d.DisallowUnknownFields()
-	if err := d.Decode(out); err != nil {
-		return httpapi.NewError(400, "代理请求 JSON 无效或超过 4 MiB")
-	}
-	if d.Decode(new(any)) != io.EOF {
-		return httpapi.NewError(400, "代理请求必须为单个 JSON 对象")
-	}
-	return nil
+	return httpapi.DecodeBodyLimit(w, r, out, 4<<20)
 }

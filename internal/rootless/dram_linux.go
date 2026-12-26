@@ -25,14 +25,14 @@ const (
 	dramState   = "/var/lib/dram-bw-manager"
 )
 
-func (d *daemon) source() string {
+func (d *mountJournal) source() string {
 	if d.sourceSocket != "" {
 		return d.sourceSocket
 	}
 	return d.businessSocket
 }
 
-func (d *daemon) verifySource() error {
+func (d *mountJournal) verifySource() error {
 	if d.sourceSocket == "" {
 		return d.manager.verifyDaemon(d.user)
 	}
@@ -123,7 +123,7 @@ func hostUnixTransport(socket string) *http.Transport {
 
 // Observe source replacement without polling or starting a health-check timer.
 // Watch before starting the collector so its first socket creation is included.
-func watchDRAMSource(ctx context.Context, d *daemon) (func(), error) {
+func watchDRAMSource(ctx context.Context, d *daemon) (*os.File, error) {
 	fd, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
 	if err != nil {
 		return nil, err
@@ -133,24 +133,18 @@ func watchDRAMSource(ctx context.Context, d *daemon) (func(), error) {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), "dram-source-events")
-	d.wg.Add(1)
-	go func() {
-		defer d.wg.Done()
+	d.wg.Go(func() {
 		buf := make([]byte, 4096)
 		for {
 			if _, err := f.Read(buf); err != nil {
 				return
 			}
-			d.mu.Lock()
-			if ctx.Err() == nil {
-				if err := d.reconcileSocket(); err != nil {
-					fmt.Fprintln(os.Stderr, "DRAM socket 恢复挂载：", err)
-				}
+			if err := d.notify(ctx, bindingEvent{source: true}); err != nil {
+				return
 			}
-			d.mu.Unlock()
 		}
-	}()
-	return func() { _ = f.Close() }, nil
+	})
+	return f, nil
 }
 
 func validateDRAMHost() error {
@@ -206,26 +200,20 @@ func runDRAMDaemon(args []string) (retErr error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	m := newManager()
-	m.ctx = ctx
-	m.dockerAPI = func(host string, args ...string) (result, error) {
-		return dockerReadAPI(m.ctx, host, hostUnixTransport(strings.TrimPrefix(host, "unix://")), args...)
-	}
-	d := &daemon{manager: m, user: account{UID: 0}, sourceSocket: dramSource, ctx: ctx, store: store, bootID: boot, stateFile: dramState + "/bindings.json"}
+	m := newServiceManager(ctx, true)
+	d := newDaemon(ctx, &mountJournal{manager: m, user: account{UID: 0}, sourceSocket: dramSource, store: store, bootID: boot, stateFile: dramState + "/bindings.json"})
 	d.savedBindings, err = jsonBytes(store)
 	if err != nil {
 		return err
 	}
-	closeWatch, err := watchDRAMSource(ctx, d)
+	watch, err := watchDRAMSource(ctx, d)
 	if err != nil {
 		return err
 	}
 	defer func() {
 		cancel()
-		closeWatch()
+		watch.Close()
 		d.wg.Wait()
-		d.mu.Lock()
-		defer d.mu.Unlock()
 		m.ctx = context.Background()
 		retErr = errors.Join(retErr, d.detachAll())
 	}()
@@ -254,9 +242,7 @@ func runDRAMDaemon(args []string) (retErr error) {
 	}
 	childDone := make(chan error, 1)
 	go func() { childDone <- child.Wait() }()
-	d.mu.Lock()
-	d.syncWatchers()
-	d.mu.Unlock()
+	d.start()
 	select {
 	case err = <-childDone:
 		cancel()

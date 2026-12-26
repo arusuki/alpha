@@ -84,41 +84,22 @@ func (c Config) Validate() error {
 	}
 	sources := map[string]bool{}
 	for _, s := range c.Subscriptions {
-		if !labelPattern.MatchString(s.Name) || strings.TrimSpace(s.Name) != s.Name || strings.TrimSpace(s.Name) == "" || sources[s.Name] {
+		if !validLabel(s.Name) || sources[s.Name] {
 			return fmt.Errorf("订阅名称无效或重复：%q", s.Name)
 		}
 		sources[s.Name] = true
-		if (s.URL == "") == (strings.TrimSpace(s.Content) == "") {
-			return fmt.Errorf("订阅 %s 必须填写 URL 或内联内容其中之一", s.Name)
-		}
-		if len(s.Content) > MaxSubscription || len(s.Prefix) > 80 || strings.ContainsAny(s.Prefix, "\x00\r\n") {
-			return fmt.Errorf("订阅 %s 内容或名称前缀超出限制", s.Name)
-		}
-		if s.URL != "" {
-			u, err := url.Parse(s.URL)
-			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-				return fmt.Errorf("订阅 %s URL 必须为不含用户信息或 fragment 的 HTTP(S) 地址", s.Name)
-			}
+		if err := s.validate(); err != nil {
+			return err
 		}
 	}
 	filters := map[string]bool{"all": true}
 	for _, f := range c.Filters {
-		if !labelPattern.MatchString(f.Name) || strings.TrimSpace(f.Name) != f.Name || strings.TrimSpace(f.Name) == "" || filters[f.Name] {
+		if !validLabel(f.Name) || filters[f.Name] {
 			return fmt.Errorf("过滤规则名称无效或重复：%q（all 为保留名称）", f.Name)
 		}
 		filters[f.Name] = true
-		for _, pattern := range []string{f.Include, f.Exclude} {
-			if len(pattern) > 2048 {
-				return fmt.Errorf("过滤规则 %s 表达式过长", f.Name)
-			}
-			if _, err := regexp.Compile(pattern); err != nil {
-				return fmt.Errorf("过滤规则 %s 正则表达式无效：%w", f.Name, err)
-			}
-		}
-		for _, source := range f.Sources {
-			if !sources[source] {
-				return fmt.Errorf("过滤规则 %s 引用了不存在的订阅 %s", f.Name, source)
-			}
+		if err := f.validate(sources); err != nil {
+			return err
 		}
 	}
 	if c.Filter != "" && !filters[c.Filter] {
@@ -126,6 +107,43 @@ func (c Config) Validate() error {
 	}
 	_, err := parseTemplate(c.Template, nil)
 	return err
+}
+
+func validLabel(name string) bool {
+	return strings.TrimSpace(name) == name && labelPattern.MatchString(name)
+}
+
+func (s Subscription) validate() error {
+	if (s.URL == "") == (strings.TrimSpace(s.Content) == "") {
+		return fmt.Errorf("订阅 %s 必须填写 URL 或内联内容其中之一", s.Name)
+	}
+	if len(s.Content) > MaxSubscription || len(s.Prefix) > 80 || strings.ContainsAny(s.Prefix, "\x00\r\n") {
+		return fmt.Errorf("订阅 %s 内容或名称前缀超出限制", s.Name)
+	}
+	if s.URL != "" {
+		u, err := url.Parse(s.URL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return fmt.Errorf("订阅 %s URL 必须为不含用户信息或 fragment 的 HTTP(S) 地址", s.Name)
+		}
+	}
+	return nil
+}
+
+func (f Filter) validate(sources map[string]bool) error {
+	for _, pattern := range []string{f.Include, f.Exclude} {
+		if len(pattern) > 2048 {
+			return fmt.Errorf("过滤规则 %s 表达式过长", f.Name)
+		}
+		if _, err := regexp.Compile(pattern); err != nil {
+			return fmt.Errorf("过滤规则 %s 正则表达式无效：%w", f.Name, err)
+		}
+	}
+	for _, source := range f.Sources {
+		if !sources[source] {
+			return fmt.Errorf("过滤规则 %s 引用了不存在的订阅 %s", f.Name, source)
+		}
+	}
+	return nil
 }
 
 type Proxy struct {

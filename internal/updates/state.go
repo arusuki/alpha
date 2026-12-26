@@ -156,12 +156,8 @@ func (m *Manager) commit(s state) error {
 	if s.Config.GitHubToken == "" {
 		s.GitHubTokenCiphertext = ""
 	} else if s.Config.GitHubToken != m.state.Config.GitHubToken || m.state.GitHubTokenCiphertext == "" {
-		encrypt := credentials.Encrypt
-		if m.state.GitHubTokenCiphertext != "" {
-			encrypt = credentials.EncryptExisting
-		}
 		var err error
-		s.GitHubTokenCiphertext, err = encrypt(m.directory, githubTokenKeyFile, m.githubTokenPurpose(), s.Config.GitHubToken)
+		s.GitHubTokenCiphertext, err = credentials.Encrypt(m.directory, githubTokenKeyFile, m.githubTokenPurpose(), s.Config.GitHubToken, m.state.GitHubTokenCiphertext != "")
 		if err != nil {
 			return fmt.Errorf("encrypt update GitHub token: %w", err)
 		}

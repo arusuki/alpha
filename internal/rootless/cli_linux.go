@@ -98,125 +98,148 @@ func parseOptions(args []string) (options, error) {
 	default:
 		return o, fmt.Errorf("未知命令：%s", o.Command)
 	}
-	positional := false
-	for i := 1; i < len(args); i++ {
-		arg := args[i]
-		if !positional && (arg == "--help" || arg == "-h") {
+	args = args[1:]
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if arg == "--help" || arg == "-h" {
 			o.Help = true
 			return o, nil
 		}
-		if !positional && arg == "--" {
-			positional = true
+		if arg == "--" {
+			o.Args = append(o.Args, args...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			o.Args = append(o.Args, arg)
 			continue
 		}
-		if !positional && strings.HasPrefix(arg, "-") {
-			key, value, hasValue := strings.Cut(arg, "=")
-			switch key {
-			case "--host-namespaces":
-				if o.Command != "daemon" || hasValue {
-					return o, fmt.Errorf("不支持参数：%s", key)
-				}
-				o.HostNamespaces = true
-			case "--socket-gid":
-				if o.Command != "daemon" {
-					return o, fmt.Errorf("不支持参数：%s", key)
-				}
-				if !hasValue {
-					i++
-					if i == len(args) {
-						return o, errors.New("--socket-gid 缺少值")
-					}
-					value = args[i]
-				}
-				gid, err := strconv.ParseUint(value, 10, 31)
-				if err != nil {
-					return o, errors.New("--socket-gid 必须是非负整数")
-				}
-				o.SocketGID = int(gid)
-			case "--allow-host-loopback", "--disable-host-loopback":
-				if (o.Command != "daemon" && o.Command != "proxy") || hasValue {
-					return o, fmt.Errorf("不支持参数：%s", key)
-				}
-				b := key == "--allow-host-loopback"
-				if o.AllowLoopback != nil && *o.AllowLoopback != b {
-					return o, errors.New("--allow-host-loopback 与 --disable-host-loopback 不能同时使用")
-				}
-				o.AllowLoopback = &b
-			case "--clear":
-				if o.Command != "proxy" || hasValue {
-					return o, fmt.Errorf("不支持参数：%s", key)
-				}
-				o.Clear = true
-			case "--http-proxy", "--https-proxy", "--no-proxy", "--host", "--socket-path":
-				proxy := key != "--host" && key != "--socket-path"
-				if (proxy && o.Command != "daemon" && o.Command != "proxy") || (!proxy && o.Command != "add" && o.Command != "remove") {
-					return o, fmt.Errorf("不支持参数：%s", key)
-				}
-				if !hasValue {
-					i++
-					if i == len(args) || strings.HasPrefix(args[i], "--") {
-						return o, fmt.Errorf("参数 %s 缺少值", key)
-					}
-					value = args[i]
-				}
-				var err error
-				switch key {
-				case "--http-proxy", "--https-proxy":
-					err = validateProxyURL(value)
-					o.Proxies[key[2:]] = value
-				case "--no-proxy":
-					err = validateNoProxy(value)
-					o.Proxies[key[2:]] = value
-				case "--host":
-					err = validateHost(value)
-					o.Host = value
-				case "--socket-path":
-					err = validateContainerPath(value)
-					o.SocketPath = value
-				}
-				if err != nil {
-					return o, err
-				}
-			default:
-				return o, fmt.Errorf("未知参数：%s", key)
-			}
-		} else {
-			o.Args = append(o.Args, arg)
+		var err error
+		args, err = o.parseFlag(arg, args)
+		if err != nil {
+			return o, err
 		}
 	}
+	err := o.checkArgs()
+	return o, err
+}
+
+func (o *options) parseFlag(arg string, rest []string) ([]string, error) {
+	key, value, inline := strings.Cut(arg, "=")
+	rejected := fmt.Errorf("不支持参数：%s", key)
+	switch key {
+	case "--host-namespaces":
+		if o.Command != "daemon" || inline {
+			return nil, rejected
+		}
+		o.HostNamespaces = true
+		return rest, nil
+	case "--allow-host-loopback", "--disable-host-loopback":
+		if (o.Command != "daemon" && o.Command != "proxy") || inline {
+			return nil, rejected
+		}
+		b := key == "--allow-host-loopback"
+		if o.AllowLoopback != nil && *o.AllowLoopback != b {
+			return nil, errors.New("--allow-host-loopback 与 --disable-host-loopback 不能同时使用")
+		}
+		o.AllowLoopback = &b
+		return rest, nil
+	case "--clear":
+		if o.Command != "proxy" || inline {
+			return nil, rejected
+		}
+		o.Clear = true
+		return rest, nil
+	case "--socket-gid":
+		if o.Command != "daemon" {
+			return nil, rejected
+		}
+	case "--http-proxy", "--https-proxy", "--no-proxy":
+		if o.Command != "daemon" && o.Command != "proxy" {
+			return nil, rejected
+		}
+	case "--host", "--socket-path":
+		if o.Command != "add" && o.Command != "remove" {
+			return nil, rejected
+		}
+	default:
+		return nil, fmt.Errorf("未知参数：%s", key)
+	}
+	if !inline {
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "--") {
+			return nil, fmt.Errorf("参数 %s 缺少值", key)
+		}
+		value, rest = rest[0], rest[1:]
+	}
+	return rest, o.setValue(key, value)
+}
+
+func (o *options) setValue(key, value string) error {
+	switch key {
+	case "--socket-gid":
+		gid, err := strconv.ParseUint(value, 10, 31)
+		if err != nil {
+			return errors.New("--socket-gid 必须是非负整数")
+		}
+		o.SocketGID = int(gid)
+	case "--http-proxy", "--https-proxy":
+		if err := validateProxyURL(value); err != nil {
+			return err
+		}
+		o.Proxies[key[2:]] = value
+	case "--no-proxy":
+		if err := validateNoProxy(value); err != nil {
+			return err
+		}
+		o.Proxies[key[2:]] = value
+	case "--host":
+		if err := validateHost(value); err != nil {
+			return err
+		}
+		o.Host = value
+	case "--socket-path":
+		if err := validateContainerPath(value); err != nil {
+			return err
+		}
+		o.SocketPath = value
+	}
+	return nil
+}
+
+func (o *options) checkArgs() error {
 	if o.Clear && len(o.Proxies) > 0 {
-		return o, errors.New("--clear 不能与 --http-proxy、--https-proxy 或 --no-proxy 同时使用。")
+		return errors.New("--clear 不能与 --http-proxy、--https-proxy 或 --no-proxy 同时使用。")
 	}
 	switch o.Command {
 	case "add", "remove":
 		if len(o.Args) != 1 {
-			return o, errors.New("add/remove 需要一个容器名或 ID")
+			return errors.New("add/remove 需要一个容器名或 ID")
 		}
 		o.Container = o.Args[0]
 	case "test":
 		if len(o.Args) == 0 {
 			o.Help = true
-			return o, nil
+			return nil
 		}
 		if len(o.Args) > 2 {
-			return o, errors.New("test 参数过多")
+			return errors.New("test 参数过多")
 		}
 		switch o.Args[0] {
 		case "help":
 			o.Help = true
 		case "up", "exec", "check", "cleanup":
 		default:
-			return o, errors.New("test 需要 up、exec、check 或 cleanup")
+			return errors.New("test 需要 up、exec、check 或 cleanup")
 		}
 		if len(o.Args) == 2 && !validContainerName(o.Args[1]) {
-			return o, errors.New("容器名格式不合法")
+			return errors.New("容器名格式不合法")
 		}
 	default:
 		if len(o.Args) > 0 {
-			return o, errors.New("命令不接受位置参数")
+			return errors.New("命令不接受位置参数")
 		}
 	}
-	return o, nil
+	return nil
 }
 
 func validateProxyURL(value string) error {

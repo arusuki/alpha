@@ -125,19 +125,25 @@ type (
 )
 
 func newManager() *manager {
-	m := &manager{run: runCommand, out: os.Stdout, errOut: os.Stderr, readUIDMap: func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/uid_map", pid)) }}
+	m := &manager{ctx: context.Background(), out: os.Stdout, errOut: os.Stderr, readUIDMap: func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/uid_map", pid)) }}
+	m.run = func(args, env []string, timeout time.Duration, check bool) (result, error) {
+		return runCommandContext(m.ctx, args, env, timeout, check)
+	}
 	m.worker = func(r workerRequest, asUser bool) error {
-		ctx := m.ctx
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		return runWorkerContext(ctx, r, asUser, m.out, m.errOut)
+		return runWorkerContext(m.ctx, r, asUser, m.out, m.errOut)
 	}
 	return m
 }
 
-func runCommand(args, env []string, timeout time.Duration, check bool) (result, error) {
-	return runCommandContext(context.Background(), args, env, timeout, check)
+func newServiceManager(ctx context.Context, dram bool) *manager {
+	m := newManager()
+	m.ctx = ctx
+	if dram {
+		m.dockerAPI = func(host string, args ...string) (result, error) {
+			return dockerReadAPI(m.ctx, host, hostUnixTransport(strings.TrimPrefix(host, "unix://")), args...)
+		}
+	}
+	return m
 }
 
 func runCommandContext(parent context.Context, args, env []string, timeout time.Duration, check bool) (result, error) {

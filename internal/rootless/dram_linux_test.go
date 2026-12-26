@@ -13,7 +13,7 @@ import (
 )
 
 func TestDRAMControlCannotManageRootlessEngine(t *testing.T) {
-	d := &daemon{manager: newManager(), sourceSocket: "/missing/dram.sock", ctx: context.Background()}
+	d := newDaemon(t.Context(), &mountJournal{manager: newManager(), sourceSocket: "/missing/dram.sock"})
 	for _, args := range [][]string{{"restart"}, {"proxy"}, {"docker", "info"}, {"test", "up"}, {"daemon"}} {
 		raw, _ := json.Marshal(controlRequest{Args: args})
 		w := httptest.NewRecorder()
@@ -84,7 +84,7 @@ func TestDRAMDockerReadAPI(t *testing.T) {
 
 func TestServiceControlRejectsWrongManager(t *testing.T) {
 	for _, source := range []string{"", dramSource} {
-		d := &daemon{sourceSocket: source}
+		d := newDaemon(t.Context(), &mountJournal{sourceSocket: source})
 		service := "dram-bw"
 		if source != "" {
 			service = "rootless-docker"

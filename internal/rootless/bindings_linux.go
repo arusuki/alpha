@@ -12,8 +12,22 @@ import (
 	"strings"
 	"syscall"
 
+	"project-alpha/internal/fsutil"
+
 	"golang.org/x/sys/unix"
 )
+
+// The service writes one journal for all bindings. Read-only operations
+// receive independent managers and a snapshot of the completed records.
+type mountJournal struct {
+	manager           *manager
+	user              account
+	sourceSocket      string
+	businessSocket    string
+	store             bindingStore
+	stateFile, bootID string
+	savedBindings     []byte
+}
 
 type binding struct {
 	Host       string        `json:"host"`
@@ -71,22 +85,7 @@ func loadBindings(file string) (bindingStore, error) {
 }
 
 func saveBindings(file string, data []byte) error {
-	f, err := os.CreateTemp(filepath.Dir(file), ".bindings-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err = os.Rename(f.Name(), file); err != nil {
+	if err := fsutil.WritePrivate(file, data); err != nil {
 		return err
 	}
 	dir, err := os.Open(filepath.Dir(file))
@@ -107,7 +106,7 @@ func runningTarget(state containerState) bool {
 }
 
 // Cache only successfully persisted bytes, so failed writes remain retryable.
-func (d *daemon) save() error {
+func (d *mountJournal) save() error {
 	data, err := jsonBytes(d.store)
 	if err != nil || bytes.Equal(data, d.savedBindings) {
 		return err
@@ -123,7 +122,7 @@ func (d *daemon) save() error {
 
 // Match a stable container ID and its current incarnation before trusting any
 // PID. A host reboot or container restart invalidates every old mount receipt.
-func (d *daemon) detach(b *binding) error {
+func (d *mountJournal) detach(b *binding) error {
 	if b.Receipt == nil {
 		return nil
 	}
@@ -146,7 +145,7 @@ func (d *daemon) detach(b *binding) error {
 	return nil
 }
 
-func (d *daemon) findContainer(host, id string) (containerInfo, bool, error) {
+func (d *mountJournal) findContainer(host, id string) (containerInfo, bool, error) {
 	// Listing distinguishes absence from Docker/transport/permission failures;
 	// an unavailable daemon must never be mistaken for a removed container.
 	r, err := d.manager.docker(d.user, host, "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}")
@@ -167,7 +166,7 @@ func (d *daemon) findContainer(host, id string) (containerInfo, bool, error) {
 	return c, true, err
 }
 
-func (d *daemon) attach(b *binding, item containerInfo) error {
+func (d *mountJournal) attach(b *binding, item containerInfo) error {
 	if !runningTarget(item.State) {
 		return errors.New("目标容器尚未运行或已暂停，等待启动事件")
 	}
@@ -214,7 +213,7 @@ func (d *daemon) attach(b *binding, item containerInfo) error {
 	return nil
 }
 
-func (d *daemon) mount(b *binding, item containerInfo, before syscall.Stat_t) (mountReceipt, error) {
+func (d *mountJournal) mount(b *binding, item containerInfo, before syscall.Stat_t) (mountReceipt, error) {
 	m, u := d.manager, d.user
 	var receipt mountReceipt
 	if err := d.verifySource(); err != nil {
@@ -260,7 +259,7 @@ func (d *daemon) mount(b *binding, item containerInfo, before syscall.Stat_t) (m
 	return receipt, nil
 }
 
-func (d *daemon) add(o options) error {
+func (d *mountJournal) add(o options) error {
 	item, err := d.manager.inspect(d.user, o.Host, "--", o.Container)
 	if err != nil {
 		return err
@@ -305,7 +304,7 @@ func (d *daemon) add(o options) error {
 	return nil
 }
 
-func (d *daemon) remove(o options) error {
+func (d *mountJournal) remove(o options) error {
 	resolved := o.Container
 	for _, b := range d.store.Bindings {
 		if b.Host == o.Host && (b.Name == o.Container || b.Container == o.Container) {
@@ -345,21 +344,22 @@ func (d *daemon) remove(o options) error {
 	return errors.New("没有匹配的受管理挂载，未修改目标容器")
 }
 
-func (d *daemon) reconcile(host, id string) error {
-	return d.reconcileBindings(func(b binding) bool {
-		return (host == "" || b.Host == host) && (id == "" || b.Container == id)
-	})
+func (d *mountJournal) reconcile(host, id string) error {
+	var affected []*binding
+	for i, b := range d.store.Bindings {
+		if (host == "" || b.Host == host) && (id == "" || b.Container == id) {
+			affected = append(affected, &d.store.Bindings[i])
+		}
+	}
+	return d.reconcileBindings(affected)
 }
 
-func (d *daemon) reconcileBindings(matches func(binding) bool) error {
+func (d *mountJournal) reconcileBindings(affected []*binding) error {
+	if len(affected) == 0 {
+		return nil
+	}
 	var errs []error
-	matched := false
-	for i := range d.store.Bindings {
-		b := &d.store.Bindings[i]
-		if !matches(*b) {
-			continue
-		}
-		matched = true
+	for _, b := range affected {
 		item, exists, err := d.findContainer(b.Host, b.Container)
 		if err == nil {
 			if exists {
@@ -374,15 +374,13 @@ func (d *daemon) reconcileBindings(matches func(binding) bool) error {
 			errs = append(errs, fmt.Errorf("%s:%s: %w", b.Name, b.SocketPath, err))
 		}
 	}
-	if matched {
-		if err := d.save(); err != nil {
-			errs = append(errs, err)
-		}
+	if err := d.save(); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
 
-func (d *daemon) detachAll() error {
+func (d *mountJournal) detachAll() error {
 	var errs []error
 	for i := range d.store.Bindings {
 		b := &d.store.Bindings[i]
@@ -399,7 +397,7 @@ func (d *daemon) detachAll() error {
 
 // Observe without changing the stored intent. A saved receipt alone is never
 // proof of a live mount: verify boot, container incarnation, socket and mount ID.
-func (d *daemon) bindingStatuses() []map[string]any {
+func (d *mountJournal) bindingStatuses() []map[string]any {
 	out := []map[string]any{}
 	for _, b := range d.store.Bindings {
 		state, detail := "unknown", ""

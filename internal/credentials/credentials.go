@@ -38,14 +38,8 @@ func readKey(directory, filename string) ([]byte, error) {
 }
 
 func createKey(directory, filename string) ([]byte, error) {
-	key, err := readKey(directory, filename)
-	if err == nil || !errors.Is(err, os.ErrNotExist) {
-		// The missing-file case is handled below; other errors must never
-		// cause a replacement key to be generated.
-		return key, err
-	}
-	key = make([]byte, 32)
-	if _, err = rand.Read(key); err != nil {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
 	temp, err := os.CreateTemp(directory, "."+filename+"-*")
@@ -85,25 +79,15 @@ func createKey(directory, filename string) ([]byte, error) {
 	return key, nil
 }
 
-// Encrypt uses a separate key file and authentication context for each credential type.
-func Encrypt(directory, filename, purpose, plaintext string) (string, error) {
-	key, err := createKey(directory, filename)
-	if err != nil {
-		return "", err
-	}
-	return encrypt(key, purpose, plaintext)
-}
-
-// EncryptExisting requires the original key file and never creates a replacement.
-func EncryptExisting(directory, filename, purpose, plaintext string) (string, error) {
+// Encrypt can create a missing key only before the first ciphertext is stored.
+func Encrypt(directory, filename, purpose, plaintext string, hasCiphertext bool) (string, error) {
 	key, err := readKey(directory, filename)
+	if !hasCiphertext && errors.Is(err, os.ErrNotExist) {
+		key, err = createKey(directory, filename)
+	}
 	if err != nil {
 		return "", err
 	}
-	return encrypt(key, purpose, plaintext)
-}
-
-func encrypt(key []byte, purpose, plaintext string) (string, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err

@@ -93,7 +93,9 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	rootlessStreams := eventServer(t, layout(u).Socket)
 	host := "unix://" + dir + "/host.sock"
 	hostStreams := eventServer(t, dir+"/host.sock")
-	source, err := socketIdentity(layout(u).Socket)
+	business := dir + "/audit.sock"
+	socketFile(t, business)
+	source, err := socketIdentity(business)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,29 +112,25 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &daemon{
-		manager: m, user: u, businessSocket: layout(u).Socket, ctx: ctx, bootID: "boot", stateFile: dir + "/bindings.json",
+	d := newDaemon(ctx, &mountJournal{
+		manager: m, user: u, businessSocket: business, bootID: "boot", stateFile: dir + "/bindings.json",
 		store: bindingStore{Version: 1, Bindings: []binding{{
 			Host: host, Container: "target", Name: "target", SocketPath: "/sock",
 			BootID: "boot", PID: 42, StartedAt: "first", Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "2"},
 		}}},
-	}
+	})
 	t.Cleanup(func() {
 		cancel()
 		d.wg.Wait()
 	})
-	d.mu.Lock()
-	d.syncWatchers()
-	d.mu.Unlock()
+	d.start()
 	rootless := receive(t, rootlessStreams)
 	target := receive(t, hostStreams)
 	if fmt.Sprint(rootless.filters["type"]) != "[daemon]" || fmt.Sprint(target.filters["event"]) != "[start unpause die destroy]" {
 		t.Fatal("subscriptions include unnecessary events", rootless.filters, target.filters)
 	}
 	eventually(t, func() bool {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.watchers[host].ready && d.watchers["unix://"+layout(u).Socket].ready
+		return d.current.Load().Bindings[0].Error != ""
 	})
 	if inspections.Load() != 1 {
 		t.Fatal("duplicate initial reconciliation", inspections.Load())
@@ -146,9 +144,10 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	target.send <- `{"Action":"start","Actor":{"ID":"unrelated"}}`
 	target.send <- `{"Action":"unpause","Actor":{"ID":"target"}}`
 	eventually(t, func() bool { return inspections.Load() == 2 })
-	d.mu.Lock()
+	if err := d.notify(ctx, bindingEvent{host: "unrelated"}); err != nil {
+		t.Fatal(err)
+	}
 	after, err := os.Stat(d.stateFile)
-	d.mu.Unlock()
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("unchanged/unrelated event rewrote state", err)
 	}
@@ -156,22 +155,29 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	close(target.drop)
 	target = receive(t, hostStreams)
 	eventually(t, func() bool { return inspections.Load() == 3 })
-	// Rootless recovery with an unchanged source does not repeat that work.
-	d.mu.Lock()
-	if err = d.reconcileSocket(); err != nil {
-		t.Error(err)
+	// An unrelated event after the source event waits until the writer has
+	// finished processing it, without touching the binding.
+	sourceEvent := func() {
+		t.Helper()
+		if err := d.notify(ctx, bindingEvent{source: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.notify(ctx, bindingEvent{host: "unrelated"}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	sourceEvent()
 	if inspections.Load() != 3 {
 		t.Error("unchanged socket caused reconciliation")
 	}
-	// A new source inode must retry affected bindings even without a target
-	// container event (e.g. an external systemctl restart).
-	d.store.Bindings[0].Receipt.Inode++
-	_ = d.reconcileSocket() // The stopped target still has an explicit error.
+	socketFile(t, business+".new")
+	if err := os.Rename(business+".new", business); err != nil {
+		t.Fatal(err)
+	}
+	sourceEvent()
 	if inspections.Load() != 4 {
 		t.Error("changed socket did not trigger recovery")
 	}
-	d.mu.Unlock()
 	r := httptest.NewRequest("POST", controlPath, strings.NewReader(fmt.Sprintf(`{"args":["remove","target","--host",%q,"--socket-path","/sock"]}`, host)))
 	w := httptest.NewRecorder()
 	d.control(w, r)
@@ -181,6 +187,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	}
 	receive(t, target.done)
 	receive(t, rootless.done)
+	cancel()
 	d.wg.Wait()
 	if len(d.watchers) != 0 {
 		t.Fatal("last binding left subscriptions running")
@@ -189,7 +196,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 
 func TestUnrelatedEventDoesNotCreateStateAndFailedSaveRetries(t *testing.T) {
 	dir := t.TempDir()
-	d := &daemon{stateFile: dir + "/missing/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
+	d := &mountJournal{stateFile: dir + "/missing/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
 	if err := d.reconcile("unix:///host.sock", "unrelated"); err != nil {
 		t.Fatal("unrelated event tried to save", err)
 	}
@@ -213,7 +220,7 @@ func TestFailedEventSubscriptionDoesNotReconcile(t *testing.T) {
 		t.Error("reconciled before successful subscription")
 		return result{}, nil
 	}
-	d := &daemon{manager: m, user: u, businessSocket: layout(u).Socket}
+	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
@@ -222,5 +229,84 @@ func TestFailedEventSubscriptionDoesNotReconcile(t *testing.T) {
 	err := d.consumeEvents(context.Background(), server.Client(), server.URL, testHost, false, watcher)
 	if err == nil || !strings.Contains(err.Error(), "503") || watcher.ready {
 		t.Fatal("failed subscription treated as connected", err)
+	}
+}
+
+func TestBusyJournalAllowsReadsAndCancelsWaitingWriters(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	m, u := testManager(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	m.run = func([]string, []string, time.Duration, bool) (result, error) {
+		if calls.Add(1) == 1 {
+			close(started)
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return result{}, errors.New("inspection failed")
+	}
+	d := newDaemon(ctx, &mountJournal{
+		manager: m, user: u, sourceSocket: t.TempDir() + "/dram.sock",
+		store: bindingStore{Version: 1, Bindings: []binding{}},
+	})
+	socketFile(t, d.sourceSocket)
+	d.start()
+	defer func() {
+		stop()
+		d.wg.Wait()
+	}()
+	add := options{Command: "add", Host: "unix:///test.sock", Container: "busy", SocketPath: "/sock"}
+	first, cancel := context.WithCancel(ctx)
+	defer cancel()
+	result := make(chan error, 1)
+	go func() {
+		_, err := d.submit(first, add)
+		result <- err
+	}()
+	receive(t, started)
+	wait, expire := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer expire()
+	if _, err := d.submit(wait, add); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("waiting mutation was not cancelled", err)
+	}
+	for _, command := range []string{"list", "bindings", "status"} {
+		read, done := context.WithTimeout(ctx, time.Second)
+		resp, err := d.submit(read, options{Command: command})
+		done()
+		if err != nil || resp.Error != "" || command != "status" && resp.Output != "[]\n" {
+			t.Fatal("journal read blocked or leaked state", command, resp, err)
+		}
+	}
+	// The caller may disappear while the accepted operation completes.
+	cancel()
+	if err := receive(t, result); !errors.Is(err, context.Canceled) {
+		t.Fatal("active caller did not cancel", err)
+	}
+	close(release)
+	follow, done := context.WithTimeout(ctx, time.Second)
+	defer done()
+	resp, err := d.submit(follow, add)
+	if err != nil || resp.Error != "inspection failed" || calls.Load() != 2 {
+		t.Fatal("abandoned request blocked the next command or queued request ran", resp, err, calls.Load())
+	}
+	stop()
+	if _, err := d.submit(t.Context(), add); !errors.Is(err, context.Canceled) {
+		t.Fatal("accepted write after shutdown", err)
+	}
+}
+
+func TestRemovedWatcherCannotRecoverReaddedBinding(t *testing.T) {
+	m, u := testManager(t)
+	m.run = func([]string, []string, time.Duration, bool) (result, error) {
+		t.Fatal("stale subscription retried a new binding")
+		return result{}, nil
+	}
+	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, store: bindingStore{Version: 1, Bindings: []binding{{Host: "test", Container: "id"}}}})
+	d.watchers = map[string]*eventWatcher{"test": {}}
+	stale := &eventWatcher{}
+	if err := d.recoverEvent(bindingEvent{host: "test", id: "id", watcher: stale}); err != nil || stale.ready || d.watchers["test"].ready {
+		t.Fatal("stale event consumed", err)
 	}
 }

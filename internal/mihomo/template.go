@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"text/template"
 
@@ -148,10 +149,7 @@ func inspectConfig(raw []byte) (map[string]any, []Group, int, error) {
 	if !ok {
 		return nil, nil, 0, fmt.Errorf("模板必须生成 proxies 列表（允许空列表）")
 	}
-	known := map[string]bool{}
-	for k := range builtins {
-		known[k] = true
-	}
+	known := maps.Clone(builtins)
 	for _, p := range proxies {
 		v, ok := p.(map[string]any)
 		if !ok {
@@ -170,44 +168,59 @@ func inspectConfig(raw []byte) (map[string]any, []Group, int, error) {
 	}
 	groups := []Group{}
 	for _, item := range rawGroups {
-		v, ok := item.(map[string]any)
-		if !ok {
-			return nil, nil, 0, fmt.Errorf("策略组格式无效")
-		}
-		n, _ := v["name"].(string)
-		typ, _ := v["type"].(string)
-		if !validName(n) || known[n] {
-			return nil, nil, 0, fmt.Errorf("策略组名称无效或重名：%q", n)
-		}
-		switch typ {
-		case "select", "url-test", "fallback", "load-balance", "relay":
-		default:
-			return nil, nil, 0, fmt.Errorf("策略组 %s 类型无效", n)
-		}
-		if v["use"] != nil || v["include-all"] == true || v["include-all-proxies"] == true || v["include-all-providers"] == true {
-			return nil, nil, 0, fmt.Errorf("策略组 %s 请用 names 生成明确的候选列表", n)
-		}
-		members, ok := v["proxies"].([]any)
-		if !ok || len(members) == 0 {
-			return nil, nil, 0, fmt.Errorf("策略组 %s 没有候选节点；请检查过滤规则", n)
-		}
-		g := Group{Name: n, Type: typ, Proxies: []string{}}
-		for _, m := range members {
-			s, ok := m.(string)
-			if !ok {
-				return nil, nil, 0, fmt.Errorf("策略组 %s 候选名称必须是字符串", n)
-			}
-			g.Proxies = append(g.Proxies, s)
+		g, err := parseGroup(item, known)
+		if err != nil {
+			return nil, nil, 0, err
 		}
 		groups = append(groups, g)
-		known[n] = true
+		known[g.Name] = true
 	}
+	if err := checkGroupLinks(groups, known); err != nil {
+		return nil, nil, 0, err
+	}
+	return config, groups, len(proxies), nil
+}
+
+func parseGroup(item any, known map[string]bool) (Group, error) {
+	v, ok := item.(map[string]any)
+	if !ok {
+		return Group{}, fmt.Errorf("策略组格式无效")
+	}
+	n, _ := v["name"].(string)
+	typ, _ := v["type"].(string)
+	if !validName(n) || known[n] {
+		return Group{}, fmt.Errorf("策略组名称无效或重名：%q", n)
+	}
+	switch typ {
+	case "select", "url-test", "fallback", "load-balance", "relay":
+	default:
+		return Group{}, fmt.Errorf("策略组 %s 类型无效", n)
+	}
+	if v["use"] != nil || v["include-all"] == true || v["include-all-proxies"] == true || v["include-all-providers"] == true {
+		return Group{}, fmt.Errorf("策略组 %s 请用 names 生成明确的候选列表", n)
+	}
+	members, ok := v["proxies"].([]any)
+	if !ok || len(members) == 0 {
+		return Group{}, fmt.Errorf("策略组 %s 没有候选节点；请检查过滤规则", n)
+	}
+	g := Group{Name: n, Type: typ, Proxies: []string{}}
+	for _, m := range members {
+		s, ok := m.(string)
+		if !ok {
+			return Group{}, fmt.Errorf("策略组 %s 候选名称必须是字符串", n)
+		}
+		g.Proxies = append(g.Proxies, s)
+	}
+	return g, nil
+}
+
+func checkGroupLinks(groups []Group, known map[string]bool) error {
 	byName := map[string]Group{}
 	for _, g := range groups {
 		byName[g.Name] = g
 		for _, n := range g.Proxies {
 			if !known[n] {
-				return nil, nil, 0, fmt.Errorf("策略组 %s 引用了不存在的节点 %s", g.Name, n)
+				return fmt.Errorf("策略组 %s 引用了不存在的节点 %s", g.Name, n)
 			}
 		}
 	}
@@ -233,8 +246,8 @@ func inspectConfig(raw []byte) (map[string]any, []Group, int, error) {
 	}
 	for _, g := range groups {
 		if err := visit(g.Name); err != nil {
-			return nil, nil, 0, err
+			return err
 		}
 	}
-	return config, groups, len(proxies), nil
+	return nil
 }

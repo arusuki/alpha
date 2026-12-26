@@ -218,7 +218,7 @@ func TestTestContainerOwnershipAndCleanup(t *testing.T) {
 					return result{}, nil
 				}
 			}
-			d := &daemon{manager: m, stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{
+			d := &mountJournal{manager: m, stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{
 				{Host: testHost, Container: "cid", Name: "rootless-cli-test", SocketPath: "/sock"},
 				{Host: testHost, Container: "other", Name: "other", SocketPath: "/sock"},
 				{Host: "unix:///other.sock", Container: "cid", Name: "remote", SocketPath: "/sock"},
@@ -253,11 +253,11 @@ func TestTestContainerOwnershipAndCleanup(t *testing.T) {
 }
 
 func TestRunCommandExitStatusAndTimeout(t *testing.T) {
-	r, err := runCommand([]string{"sh", "-c", "printf output; printf diagnostic >&2; exit 7"}, nil, time.Second, false)
+	r, err := runCommandContext(t.Context(), []string{"sh", "-c", "printf output; printf diagnostic >&2; exit 7"}, nil, time.Second, false)
 	if err != nil || r.Code != 7 || r.Out != "output" || r.Err != "diagnostic" {
 		t.Fatal(r, err)
 	}
-	_, err = runCommand([]string{"sh", "-c", "exec sleep 20"}, nil, 50*time.Millisecond, true)
+	_, err = runCommandContext(t.Context(), []string{"sh", "-c", "exec sleep 20"}, nil, 50*time.Millisecond, true)
 	if err == nil || !strings.Contains(err.Error(), "超时") {
 		t.Fatal(err)
 	}
@@ -334,7 +334,7 @@ func TestAddChecksDaemonContainerAndConcurrentRestarts(t *testing.T) {
 				b, _ := json.Marshal(obj)
 				return result{Out: string(b)}, nil
 			}
-			d := &daemon{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot", stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
+			d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot", stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
 			err := d.add(options{Container: "-container", Host: testHost, SocketPath: "/run/custom.sock"})
 			waiting := kind == "paused" || kind == "stopped" || kind == "restarting"
 			if (err != nil) != (kind != "ok" && !waiting) {

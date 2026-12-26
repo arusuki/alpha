@@ -17,7 +17,13 @@ type eventWatcher struct {
 	ready  bool // The target endpoint has completed its first reconciliation.
 }
 
-// Called with d.mu held. Only endpoints with saved bindings need a stream;
+type bindingEvent struct {
+	host, id string
+	source   bool
+	watcher  *eventWatcher
+}
+
+// Only endpoints with saved bindings need a stream;
 // the rootless stream detects socket replacement through connection EOF.
 func (d *daemon) syncWatchers() {
 	wanted := map[string]bool{}
@@ -45,11 +51,7 @@ func (d *daemon) syncWatchers() {
 		ctx, cancel := context.WithCancel(d.ctx)
 		watcher := &eventWatcher{cancel: cancel}
 		d.watchers[host] = watcher
-		d.wg.Add(1)
-		go func() {
-			defer d.wg.Done()
-			d.watchEvents(ctx, host, watcher)
-		}()
+		d.wg.Go(func() { d.watchEvents(ctx, host, watcher) })
 	}
 }
 
@@ -106,19 +108,9 @@ func (d *daemon) consumeEvents(ctx context.Context, client *http.Client, endpoin
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
 		return fmt.Errorf("%s: %s", response.Status, strings.TrimSpace(string(message)))
 	}
-	d.mu.Lock()
-	if ctx.Err() == nil {
-		if rootless {
-			err = d.reconcileSocket()
-		} else {
-			err = d.reconcile(host, "")
-		}
-		watcher.ready = true
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "事件连接后恢复挂载：", err)
-		}
+	if err = d.notify(ctx, bindingEvent{host: host, source: rootless, watcher: watcher}); err != nil {
+		return err
 	}
-	d.mu.Unlock()
 	decoder := json.NewDecoder(response.Body)
 	for {
 		var event struct {
@@ -133,27 +125,48 @@ func (d *daemon) consumeEvents(ctx context.Context, client *http.Client, endpoin
 		}
 		switch event.Action {
 		case "start", "unpause", "die", "destroy":
-			d.mu.Lock()
-			if ctx.Err() == nil {
-				if err = d.reconcile(host, event.Actor.ID); err != nil {
-					fmt.Fprintln(os.Stderr, "容器事件恢复挂载：", err)
-				}
+			if err = d.notify(ctx, bindingEvent{host: host, id: event.Actor.ID, watcher: watcher}); err != nil {
+				return err
 			}
-			d.mu.Unlock()
 		}
 	}
 }
 
-func (d *daemon) reconcileSocket() error {
+func (d *daemon) notify(ctx context.Context, event bindingEvent) error {
+	select {
+	case d.events <- event:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (d *daemon) recoverEvent(e bindingEvent) error {
+	if e.watcher != nil && e.watcher != d.watchers[e.host] {
+		return nil // The last binding was removed before the event was processed.
+	}
+	if !e.source {
+		err := d.reconcile(e.host, e.id)
+		if e.watcher != nil {
+			e.watcher.ready = true
+		}
+		return err
+	}
 	source, err := socketIdentity(d.source())
 	if err != nil {
 		return err
 	}
-	return d.reconcileBindings(func(b binding) bool {
-		// The target subscription owns initial recovery. After that, only a
-		// changed/missing receipt needs work on rootless reconnection. This
-		// also avoids repeating a successful client-triggered restart.
+	// Target subscriptions own initial recovery. Only retry changed or
+	// missing receipts when the source reconnects.
+	var affected []*binding
+	for i, b := range d.store.Bindings {
 		watcher := d.watchers[b.Host]
-		return watcher != nil && watcher.ready && (b.Receipt == nil || b.Receipt.Device != uint64(source.Dev) || b.Receipt.Inode != source.Ino)
-	})
+		if watcher == nil || !watcher.ready {
+			continue
+		}
+		if b.Receipt == nil || b.Receipt.Device != uint64(source.Dev) || b.Receipt.Inode != source.Ino {
+			affected = append(affected, &d.store.Bindings[i])
+		}
+	}
+	return d.reconcileBindings(affected)
 }

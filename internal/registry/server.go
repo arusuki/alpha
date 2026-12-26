@@ -353,11 +353,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM registry_sessions WHERE registered=0 AND registration<>'')").Scan(&pending); err != nil {
 				return err
 			}
-			encrypt := credentials.Encrypt
-			if pending {
-				encrypt = credentials.EncryptExisting
-			}
-			encrypted, err := encrypt(s.DB.Directory, "registry-registration.key", "registry.registration/"+v.Hash, string(body))
+			encrypted, err := credentials.Encrypt(s.DB.Directory, "registry-registration.key", "registry.registration/"+v.Hash, string(body), pending)
 			if err != nil {
 				return registrationStorageError()
 			}

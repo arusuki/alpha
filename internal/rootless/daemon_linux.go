@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,18 +37,65 @@ type controlResponse struct {
 	Error  string `json:"error,omitempty"`
 }
 type daemon struct {
-	sourceSocket      string // Nonempty for the independent DRAM manager.
-	businessSocket    string // Audited Docker API socket injected into containers.
-	audit             *creationAudit
-	manager           *manager
-	user              account
-	mu                sync.Mutex
-	store             bindingStore
-	stateFile, bootID string
-	ctx               context.Context
-	watchers          map[string]*eventWatcher
-	savedBindings     []byte
-	wg                sync.WaitGroup
+	*mountJournal
+	ctx      context.Context
+	audit    *creationAudit
+	watchers map[string]*eventWatcher
+	wg       sync.WaitGroup
+	requests chan controlJob
+	events   chan bindingEvent
+	current  atomic.Pointer[bindingStore]
+}
+
+type controlJob struct {
+	ctx     context.Context
+	options options
+	reply   chan controlResponse
+}
+
+func newDaemon(ctx context.Context, journal *mountJournal) *daemon {
+	d := &daemon{ctx: ctx, mountJournal: journal, requests: make(chan controlJob), events: make(chan bindingEvent)}
+	d.publish()
+	return d
+}
+
+// Receipts are replaced as a whole, so a shallow copy freezes every binding.
+func (d *daemon) publish() {
+	old := d.current.Load()
+	if old != nil && slices.Equal(old.Bindings, d.store.Bindings) {
+		return
+	}
+	d.current.Store(&bindingStore{Version: d.store.Version, Bindings: slices.Clone(d.store.Bindings)})
+}
+
+// Only this goroutine changes mounts and event subscriptions. A slow client
+// or a pending Docker call never holds up reads of the published journal.
+func (d *daemon) start() {
+	d.wg.Go(func() {
+		d.syncWatchers()
+		for d.ctx.Err() == nil {
+			select {
+			case <-d.ctx.Done():
+				return
+			case job := <-d.requests:
+				if job.ctx.Err() != nil || d.ctx.Err() != nil {
+					continue
+				}
+				result := d.execute(job.options)
+				d.syncWatchers()
+				d.publish()
+				job.reply <- result
+			case event := <-d.events:
+				if d.ctx.Err() != nil {
+					return
+				}
+				if err := d.recoverEvent(event); err != nil {
+					fmt.Fprintln(os.Stderr, "事件恢复挂载：", err)
+				}
+				d.publish()
+			}
+		}
+	})
 }
 
 func lockDaemon(directory, name string) (*os.File, error) {
@@ -93,11 +141,7 @@ func runDaemon(o options) (retErr error) {
 	if err = installSupervisor(); err != nil {
 		return err
 	}
-	m := newManager()
-	m.ctx = ctx
-	m.run = func(args, env []string, timeout time.Duration, check bool) (result, error) {
-		return runCommandContext(ctx, args, env, timeout, check)
-	}
+	m := newServiceManager(ctx, false)
 	if err = m.initialize(o); err != nil {
 		return err
 	}
@@ -115,7 +159,8 @@ func runDaemon(o options) (retErr error) {
 		return err
 	}
 	audit := &creationAudit{store: origins, bootID: boot, procRoot: "/proc"}
-	d := &daemon{manager: m, user: u, store: store, bootID: boot, stateFile: stateDirectory + "/bindings.json", ctx: ctx, businessSocket: auditSocket, audit: audit}
+	d := newDaemon(ctx, &mountJournal{manager: m, user: u, store: store, bootID: boot, stateFile: stateDirectory + "/bindings.json", businessSocket: auditSocket})
+	d.audit = audit
 	d.savedBindings, err = jsonBytes(store)
 	if err != nil {
 		lease.Close()
@@ -126,9 +171,7 @@ func runDaemon(o options) (retErr error) {
 	defer func() {
 		cancel()
 		d.wg.Wait()
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		m.ctx, m.run = context.Background(), runCommand
+		m.ctx = context.Background()
 		if e := d.detachAll(); e != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("清理挂载：%w", e))
 		}
@@ -185,9 +228,7 @@ func (d *daemon) serveRootless(o options, cancel context.CancelFunc) (retErr err
 	errCh := make(chan error, 2)
 	go func() { errCh <- server.Serve(listener) }()
 	go func() { errCh <- businessServer.Serve(business) }()
-	d.mu.Lock()
-	d.syncWatchers()
-	d.mu.Unlock()
+	d.start()
 	fmt.Fprintf(os.Stdout, "rootless 管理服务已就绪：%s\nDockerd：%s\n", o.ControlSocket, layout(u).Socket)
 	select {
 	case <-ctx.Done():
@@ -227,46 +268,90 @@ func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
 	var request controlRequest
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
+	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF {
 		http.Error(w, "请求格式无效", http.StatusBadRequest)
 		return
 	}
+	o, err := d.command(request)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	response, err := d.submit(r.Context(), o)
+	if err != nil {
+		http.Error(w, "管理服务正在停止或请求已取消", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+func (d *daemon) command(request controlRequest) (options, error) {
 	service := "rootless-docker"
 	if d.sourceSocket != "" {
 		service = "dram-bw"
 	}
 	if request.Service != "" && request.Service != service {
-		http.Error(w, "管理 socket 对应的服务不匹配，请检查节点服务配置", http.StatusBadRequest)
-		return
+		return options{}, errors.New("管理 socket 对应的服务不匹配，请检查节点服务配置")
 	}
 	o, err := parseOptions(request.Args)
-	if err == nil && d.sourceSocket != "" && !slices.Contains([]string{"add", "remove", "list", "bindings", "status"}, o.Command) {
-		err = errors.New("DRAM 管理接口只支持挂载、撤销、查询与状态")
-	}
-	if err == nil && o.Help {
-		err = errors.New("请在客户端查看 --help")
-	}
-	if err == nil {
-		switch o.Command {
-		case "add", "remove", "list", "bindings", "status", "proxy", "restart":
-		case "test":
-			if len(o.Args) == 0 || o.Args[0] == "exec" {
-				err = errors.New("交互命令必须在客户端执行")
-			}
-		default:
-			err = errors.New("该命令不允许通过管理 API 执行")
-		}
-	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+		return o, err
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.ctx.Err() != nil {
-		http.Error(w, "管理服务正在停止", http.StatusServiceUnavailable)
-		return
+	if d.sourceSocket != "" && !slices.Contains([]string{"add", "remove", "list", "bindings", "status"}, o.Command) {
+		return o, errors.New("DRAM 管理接口只支持挂载、撤销、查询与状态")
 	}
+	if o.Help {
+		return o, errors.New("请在客户端查看 --help")
+	}
+	switch o.Command {
+	case "add", "remove", "list", "bindings", "status", "proxy", "restart":
+	case "test":
+		if len(o.Args) == 0 || o.Args[0] == "exec" {
+			return o, errors.New("交互命令必须在客户端执行")
+		}
+	default:
+		return o, errors.New("该命令不允许通过管理 API 执行")
+	}
+	return o, nil
+}
+
+func (d *daemon) submit(ctx context.Context, o options) (controlResponse, error) {
+	if err := d.ctx.Err(); err != nil {
+		return controlResponse{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return controlResponse{}, err
+	}
+	switch o.Command {
+	case "list", "bindings", "status":
+		reader := mountJournal{
+			manager: newServiceManager(ctx, d.sourceSocket != ""),
+			user:    d.user, bootID: d.bootID, store: *d.current.Load(),
+			businessSocket: d.businessSocket, sourceSocket: d.sourceSocket,
+		}
+		return reader.execute(o), nil
+	}
+	job := controlJob{ctx: ctx, options: o, reply: make(chan controlResponse, 1)}
+	select {
+	case d.requests <- job:
+	case <-ctx.Done():
+		return controlResponse{}, ctx.Err()
+	case <-d.ctx.Done():
+		return controlResponse{}, d.ctx.Err()
+	}
+	select {
+	case result := <-job.reply:
+		return result, nil
+	case <-ctx.Done():
+		return controlResponse{}, ctx.Err()
+	case <-d.ctx.Done():
+		return controlResponse{}, d.ctx.Err()
+	}
+}
+
+func (d *mountJournal) execute(o options) controlResponse {
+	var err error
 	var output bytes.Buffer
 	originalOut, originalErr := d.manager.out, d.manager.errOut
 	d.manager.out, d.manager.errOut = &output, &output
@@ -274,10 +359,8 @@ func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
 	switch o.Command {
 	case "add":
 		err = d.add(o)
-		d.syncWatchers()
 	case "remove":
 		err = d.remove(o)
-		d.syncWatchers()
 	case "list":
 		err = json.NewEncoder(&output).Encode(d.store.Bindings)
 	case "bindings":
@@ -309,14 +392,12 @@ func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
 		}
 	case "test":
 		err = d.testContainer(o.Args)
-		d.syncWatchers()
 	}
 	response := controlResponse{Output: output.String()}
 	if err != nil {
 		response.Error = err.Error()
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
+	return response
 }
 
 func (d *daemon) logs(w http.ResponseWriter, r *http.Request) {

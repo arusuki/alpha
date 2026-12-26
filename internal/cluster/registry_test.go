@@ -181,7 +181,7 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 	if err = h.DB.SQL.QueryRow("SELECT token_hash,registration FROM registry_sessions").Scan(&sessionHash, &saved); err != nil || saved != "" {
 		t.Fatalf("completed registration kept secret: %q %v", saved, err)
 	}
-	pending, err := credentials.EncryptExisting(h.DB.Directory, "registry-registration.key", "registry.registration/"+sessionHash, httpapi.JSONText(body))
+	pending, err := credentials.Encrypt(h.DB.Directory, "registry-registration.key", "registry.registration/"+sessionHash, httpapi.JSONText(body), true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -320,8 +320,8 @@ func TestInstalledConfigValidators(t *testing.T) {
 	if os.Getenv("ROOTLESS_INTEGRATION") != "1" {
 		t.Skip("set ROOTLESS_INTEGRATION=1 to validate with installed dockerd/systemd")
 	}
-	m, u := testManager(t)
-	m.run = runCommand
+	_, u := testManager(t)
+	m := newManager()
 	allow := true
 	mustPrepare(t, m, u, options{Proxies: map[string]string{"http-proxy": "http://user:p%40ss@proxy.example:7890", "https-proxy": "http://proxy.example:7890", "no-proxy": "localhost,127.0.0.1,.internal"}, AllowLoopback: &allow})
 	p := layout(u)

@@ -105,7 +105,7 @@ func (h *Handler) saveSettings(fields map[string]json.RawMessage, actor string) 
 			}
 		}
 		if req.APIToken != "" {
-			ciphertext, err = credentials.Encrypt(h.db.Directory, tokenKeyFile, tokenAAD, req.APIToken)
+			ciphertext, err = credentials.Encrypt(h.db.Directory, tokenKeyFile, tokenAAD, req.APIToken, ciphertext != "")
 			if err != nil {
 				return s, err
 			}

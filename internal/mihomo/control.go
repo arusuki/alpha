@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -76,6 +77,29 @@ func sourceVersion(s Settings, t Target) string {
 }
 func configured(s Settings) bool { return s.BaseRevision > 0 || !s.Inherited && s.Revision > 0 }
 
+type subscriptionResult struct {
+	proxies []Proxy
+	err     error
+}
+
+func (c *Control) render(ctx context.Context, s Settings, target Target, cache map[string]subscriptionResult) (Bundle, error) {
+	key := fmt.Sprintf("%s:%d", target.ID, s.Revision)
+	if s.Inherited {
+		key = fmt.Sprintf("control:%d", s.BaseRevision)
+	}
+	f, ok := cache[key]
+	if !ok {
+		fetchCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		f.proxies, f.err = Fetch(fetchCtx, s.Config, c.FetchClient)
+		cancel()
+		cache[key] = f
+	}
+	if f.err != nil {
+		return Bundle{}, f.err
+	}
+	return Render(s.Config, f.proxies, target)
+}
+
 func (c *Control) reconcile(ctx context.Context) {
 	targets, err := c.Targets()
 	if err != nil {
@@ -86,91 +110,64 @@ func (c *Control) reconcile(ctx context.Context) {
 	force := c.force
 	c.force = map[string]bool{}
 	c.mu.Unlock()
-	type fetched struct {
-		proxies []Proxy
-		err     error
-	}
-	cache := map[string]fetched{}
+	cache := map[string]subscriptionResult{}
 	for _, target := range targets {
 		if ctx.Err() != nil {
 			return
 		}
-		s, err := c.Store.Settings(target.ID)
-		if err != nil {
-			log.Printf("mihomo settings: %v", err)
-			continue
-		}
-		if !configured(s) {
-			continue
-		}
-		v, err := c.Store.Sync(target.ID)
-		if err != nil {
-			log.Printf("mihomo delivery state: %v", err)
-			continue
-		}
-		version := sourceVersion(s, target)
-		due := s.Config.RefreshMinutes > 0 && platform.Now()-v.RefreshedAt >= float64(s.Config.RefreshMinutes*60)
-		refresh := force["all"] || force[target.ID] || v.SourceVersion != version || due
-		if !refresh && v.Delivered {
-			continue
-		}
-		v.AttemptedAt = platform.Now()
-		if refresh {
-			key := fmt.Sprintf("%s:%d", target.ID, s.Revision)
-			if s.Inherited || target.ID == "control" {
-				key = fmt.Sprintf("control:%d", s.BaseRevision)
-			}
-			f, ok := cache[key]
-			if !ok {
-				fetchCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-				f.proxies, f.err = Fetch(fetchCtx, s.Config, c.FetchClient)
-				cancel()
-				cache[key] = f
-			}
-			var bundle Bundle
-			err = f.err
-			if err == nil {
-				bundle, err = Render(s.Config, f.proxies, target)
-			}
-			if err != nil {
-				v.Error = err.Error()
-				if e := c.Store.saveSync(target.ID, v); e != nil {
-					log.Printf("mihomo persist error: %v", e)
-				}
-				continue
-			}
-			v.SourceVersion = version
-			v.RefreshedAt = platform.Now()
-			v.Error = ""
-			v.Delivered = v.Delivered && v.Bundle.Digest == bundle.Digest && !force["all"] && !force[target.ID]
-			v.Bundle = bundle
-			if err = c.Store.saveSync(target.ID, v); err != nil {
-				log.Printf("mihomo persist bundle: %v", err)
-				continue
-			}
-		}
-		latest, err := c.Store.Settings(target.ID)
-		if err != nil || sourceVersion(latest, target) != version {
-			continue
-		}
-		if !v.Delivered {
-			callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			if target.ID == "control" {
-				err = c.Local.Apply(callCtx, v.Bundle)
-			} else {
-				err = c.Remote(callCtx, target, "PUT", Path+"/apply", v.Bundle, new(json.RawMessage))
-			}
-			cancel()
-			v.Delivered = err == nil
-			v.Error = ""
-			if err != nil {
-				v.Error = err.Error()
-			}
-			if err = c.Store.saveSync(target.ID, v); err != nil {
-				log.Printf("mihomo persist delivery: %v", err)
-			}
+		if err := c.reconcileTarget(ctx, target, force["all"] || force[target.ID], cache); err != nil {
+			log.Printf("mihomo sync %s: %v", target.ID, err)
 		}
 	}
+}
+
+func (c *Control) reconcileTarget(ctx context.Context, target Target, force bool, cache map[string]subscriptionResult) error {
+	s, err := c.Store.Settings(target.ID)
+	if err != nil || !configured(s) {
+		return err
+	}
+	v, err := c.Store.Sync(target.ID)
+	if err != nil {
+		return err
+	}
+	version := sourceVersion(s, target)
+	due := s.Config.RefreshMinutes > 0 && platform.Now()-v.RefreshedAt >= float64(s.Config.RefreshMinutes*60)
+	v.AttemptedAt = platform.Now()
+	if force || v.SourceVersion != version || due {
+		bundle, err := c.render(ctx, s, target, cache)
+		if err != nil {
+			v.Error = err.Error()
+			return c.Store.saveSync(target.ID, v)
+		}
+		v.SourceVersion = version
+		v.RefreshedAt = platform.Now()
+		v.Error = ""
+		v.Delivered = v.Delivered && v.Bundle.Digest == bundle.Digest && !force
+		v.Bundle = bundle
+		if err = c.Store.saveSync(target.ID, v); err != nil {
+			return err
+		}
+	}
+	if v.Delivered {
+		return nil
+	}
+	latest, err := c.Store.Settings(target.ID)
+	if err != nil || sourceVersion(latest, target) != version {
+		return err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if target.ID == "control" {
+		err = c.Local.Apply(callCtx, v.Bundle)
+	} else {
+		err = c.Remote(callCtx, target, "PUT", Path+"/apply", v.Bundle, new(json.RawMessage))
+	}
+	v.Delivered = err == nil
+	v.Error = ""
+	if err != nil {
+		v.Error = err.Error()
+	}
+	return c.Store.saveSync(target.ID, v)
 }
 
 type NodeStatus struct {
@@ -250,51 +247,21 @@ func (c *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if len(parts) != 2 {
 		return 0, nil, httpapi.NewError(404, "代理接口不存在")
 	}
-	var target Target
-	for _, t := range targets {
-		if t.ID == parts[0] {
-			target = t
-			break
-		}
-	}
-	if target.ID == "" {
+	i := slices.IndexFunc(targets, func(t Target) bool { return t.ID != "" && t.ID == parts[0] })
+	if i < 0 {
 		return 0, nil, httpapi.NewError(404, "节点不存在")
 	}
+	target := targets[i]
 	switch parts[1] {
 	case "settings":
-		if r.Method == "PUT" {
-			var input SaveSettings
-			if err = decode(w, r, &input); err != nil {
-				return 0, nil, err
-			}
-			if err = c.Store.Save(target.ID, input, user.Username); err != nil {
-				return 0, nil, err
-			}
-			c.Wake(target.ID, false)
-		} else if r.Method != "GET" {
-			break
+		if r.Method == "GET" || r.Method == "PUT" {
+			return c.settings(w, r, target.ID, user.Username)
 		}
-		v, err := c.Store.Settings(target.ID)
-		return 200, v, err
 	case "preview":
 		if r.Method != "POST" {
 			break
 		}
-		var config Config
-		if err = decode(w, r, &config); err != nil {
-			return 0, nil, err
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
-		defer cancel()
-		proxies, err := Fetch(ctx, config, c.FetchClient)
-		if err != nil {
-			return 0, nil, httpapi.NewError(400, err.Error())
-		}
-		b, err := Render(config, proxies, target)
-		if err != nil {
-			return 0, nil, httpapi.NewError(400, err.Error())
-		}
-		return 200, b, nil
+		return c.preview(w, r, target)
 	case "refresh":
 		if r.Method != "POST" {
 			break
@@ -311,19 +278,52 @@ func (c *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 			return c.Local.Dispatch(w, clone)
 		}
 		var body json.RawMessage
-		if err = decode(w, r, &body); err != nil {
+		if err := decode(w, r, &body); err != nil {
 			return 0, nil, err
 		}
 		var result json.RawMessage
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		if err = c.Remote(ctx, target, r.Method, clone.URL.Path, body, &result); err != nil {
+		if err := c.Remote(ctx, target, r.Method, clone.URL.Path, body, &result); err != nil {
 			return 0, nil, err
 		}
-		if err = platform.Audit(c.Store.DB.SQL, user.Username, "mihomo."+parts[1], target.ID); err != nil {
+		if err := platform.Audit(c.Store.DB.SQL, user.Username, "mihomo."+parts[1], target.ID); err != nil {
 			return 0, nil, err
 		}
 		return 200, result, nil
 	}
 	return 0, nil, httpapi.NewError(405, "代理接口不支持此方法")
+}
+
+func (c *Control) preview(w http.ResponseWriter, r *http.Request, target Target) (int, any, error) {
+	var config Config
+	if err := decode(w, r, &config); err != nil {
+		return 0, nil, err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	proxies, err := Fetch(ctx, config, c.FetchClient)
+	if err != nil {
+		return 0, nil, httpapi.NewError(400, err.Error())
+	}
+	b, err := Render(config, proxies, target)
+	if err != nil {
+		return 0, nil, httpapi.NewError(400, err.Error())
+	}
+	return 200, b, nil
+}
+
+func (c *Control) settings(w http.ResponseWriter, r *http.Request, target, actor string) (int, any, error) {
+	if r.Method == "PUT" {
+		var input SaveSettings
+		if err := decode(w, r, &input); err != nil {
+			return 0, nil, err
+		}
+		if err := c.Store.Save(target, input, actor); err != nil {
+			return 0, nil, err
+		}
+		c.Wake(target, false)
+	}
+	v, err := c.Store.Settings(target)
+	return 200, v, err
 }

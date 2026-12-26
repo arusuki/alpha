@@ -458,3 +458,14 @@ func socketListener(t *testing.T, path string) *net.UnixListener {
 	}
 	return l
 }
+
+func TestMountReceiptIDsAreExactAndRejectOwnNamespace(t *testing.T) {
+	data := "123 10 0:2 / / rw - ext4 /dev/test rw\n42 10 0:3 / /var rw - ext4 /dev/test rw"
+	if !hasMountID(data, "42") || !hasMountID(data, "123") || hasMountID(data, "12") || hasMountID(data, "10") {
+		t.Fatal("mount identity matched only a prefix or a parent")
+	}
+	if n, err := openMountNamespace(os.Getpid()); err == nil {
+		n.close()
+		t.Fatal("allowed a mount in the manager's own namespace")
+	}
+}

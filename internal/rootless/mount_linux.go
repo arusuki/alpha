@@ -106,9 +106,6 @@ func checkMountInfo(id, text string) error {
 	return errors.New("目标路径不在容器的挂载命名空间内。")
 }
 
-// Called only in a disposable worker. LockOSThread and CLONE_FS are essential:
-// Go has multiple runtime threads, and setns refuses a shared filesystem context.
-// Never unlock this thread after entering the container's mount namespace.
 type mountReceipt struct {
 	Namespace uint64 `json:"namespace"`
 	Device    uint64 `json:"device"`
@@ -116,53 +113,93 @@ type mountReceipt struct {
 	MountID   string `json:"mount_id"`
 }
 
+type mountNamespace struct {
+	proc, fd, root int
+	inode          uint64
+	mountinfo      string
+}
+
+func (n *mountNamespace) close() {
+	for _, fd := range []int{n.root, n.fd, n.proc} {
+		if fd >= 0 {
+			unix.Close(fd)
+		}
+	}
+}
+
+// Pin both descriptors through the same process directory before setns.
+func openMountNamespace(pid int) (_ *mountNamespace, err error) {
+	proc, err := unix.Open("/proc", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	n := &mountNamespace{proc: proc, fd: -1, root: -1, mountinfo: fmt.Sprintf("%d/mountinfo", pid)}
+	defer func() {
+		if err != nil {
+			n.close()
+		}
+	}()
+	process, err := unix.Openat(proc, strconv.Itoa(pid), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(process)
+	n.fd, err = unix.Openat(process, "ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	var target, self unix.Stat_t
+	if err = unix.Fstat(n.fd, &target); err != nil {
+		return nil, err
+	}
+	if err = unix.Stat("/proc/self/ns/mnt", &self); err != nil {
+		return nil, err
+	}
+	if target.Ino == self.Ino {
+		return nil, errors.New("目标与管理工具处于同一挂载命名空间，拒绝操作。")
+	}
+	n.inode = target.Ino
+	n.root, err = unix.Openat(process, "root", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+// Only the disposable worker may enter. Never unlock the thread afterwards.
+func (n *mountNamespace) enter() error {
+	runtime.LockOSThread()
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		return fmt.Errorf("unshare filesystem context: %w", err)
+	}
+	if err := unix.Setns(n.fd, unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("setns: %w", err)
+	}
+	return unix.Fchdir(n.proc)
+}
+
 func attachSocket(pid int, source, destination string, owner uint32, receipt *mountReceipt) error {
 	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
 		return errors.New("热挂载目前支持 x86_64/aarch64 Linux。")
 	}
-	runtime.LockOSThread()
-	proc, err := unix.Open("/proc", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	n, err := openMountNamespace(pid)
 	if err != nil {
 		return err
 	}
-	defer unix.Close(proc)
-	process, err := unix.Openat(proc, strconv.Itoa(pid), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(process)
-	ns, err := unix.Openat(process, "ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(ns)
-	root, err := unix.Openat(process, "root", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(root)
+	defer n.close()
 	src, err := unix.Open(source, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(src)
-	var sourceStat, nsStat, selfStat unix.Stat_t
+	var sourceStat unix.Stat_t
 	if err = unix.Fstat(src, &sourceStat); err != nil {
 		return err
 	}
 	if sourceStat.Mode&unix.S_IFMT != unix.S_IFSOCK || sourceStat.Uid != owner {
 		return errors.New("源必须是指定服务用户拥有的 Unix socket。")
 	}
-	if err = unix.Fstat(ns, &nsStat); err != nil {
-		return err
-	}
-	if err = unix.Stat("/proc/self/ns/mnt", &selfStat); err != nil {
-		return err
-	}
-	if nsStat.Ino == selfStat.Ino {
-		return errors.New("目标与管理工具处于同一挂载命名空间，拒绝操作。")
-	}
-	receipt.Namespace, receipt.Device, receipt.Inode = nsStat.Ino, uint64(sourceStat.Dev), sourceStat.Ino
+	receipt.Namespace, receipt.Device, receipt.Inode = n.inode, uint64(sourceStat.Dev), sourceStat.Ino
 	tree, err := unix.OpenTree(src, "", unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_EMPTY_PATH)
 	if err != nil {
 		return fmt.Errorf("open_tree socket: %w", err)
@@ -174,17 +211,15 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 	if err = unix.Mount("", fmt.Sprintf("/proc/self/fd/%d", tree), "", unix.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("make socket mount private: %w", err)
 	}
-	if err = unix.Unshare(unix.CLONE_FS); err != nil {
-		return fmt.Errorf("unshare filesystem context: %w", err)
-	}
-	if err = unix.Setns(ns, unix.CLONE_NEWNS); err != nil {
-		return fmt.Errorf("setns: %w", err)
-	}
-	if err = unix.Fchdir(proc); err != nil {
+	if err = n.enter(); err != nil {
 		return err
 	}
-	mountinfo := fmt.Sprintf("%d/mountinfo", pid)
-	if err = ensureParent(root, destination, func(fd int) error { return rejectSharedMount(fd, mountinfo) }); err != nil {
+	return n.bind(tree, destination, receipt)
+}
+
+func (n *mountNamespace) bind(tree int, destination string, receipt *mountReceipt) error {
+	root, mountinfo := n.root, n.mountinfo
+	if err := ensureParent(root, destination, func(fd int) error { return rejectSharedMount(fd, mountinfo) }); err != nil {
 		return err
 	}
 	parent, err := confinedOpen(root, path.Dir(destination), unix.O_PATH|unix.O_DIRECTORY, 0)
@@ -208,11 +243,7 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if target >= 0 {
-			unix.Close(target)
-		}
-	}()
+	defer unix.Close(target)
 	var info unix.Stat_t
 	if err = unix.Fstat(target, &info); err != nil {
 		return err
@@ -220,7 +251,7 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 	if info.Mode&unix.S_IFMT != unix.S_IFSOCK && !(info.Mode&unix.S_IFMT == unix.S_IFREG && info.Size == 0) {
 		return fmt.Errorf("目标不是 socket 或空文件，拒绝覆盖：%s", destination)
 	}
-	if info.Dev == sourceStat.Dev && info.Ino == sourceStat.Ino {
+	if uint64(info.Dev) == receipt.Device && info.Ino == receipt.Inode {
 		receipt.MountID, err = fdMountID(target)
 		return err
 	}
@@ -239,7 +270,7 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 	if err = unix.Fstat(verify, &mounted); err != nil {
 		return err
 	}
-	if mounted.Dev != sourceStat.Dev || mounted.Ino != sourceStat.Ino {
+	if uint64(mounted.Dev) != receipt.Device || mounted.Ino != receipt.Inode {
 		return errors.New("容器路径在挂载时发生变化，请重新执行 add。")
 	}
 	receipt.MountID, err = fdMountID(verify)
@@ -251,66 +282,28 @@ func attachSocket(pid int, source, destination string, owner uint32, receipt *mo
 // intact. An absent mount is already detached, including after a crash before
 // saving the cleared receipt. The result reports whether the mount remains.
 func checkSocketMount(pid int, destination string, receipt mountReceipt, remove bool) (bool, error) {
-	runtime.LockOSThread()
-	proc, err := unix.Open("/proc", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	n, err := openMountNamespace(pid)
 	if err != nil {
 		return false, err
 	}
-	defer unix.Close(proc)
-	process, err := unix.Openat(proc, strconv.Itoa(pid), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return false, err
-	}
-	defer unix.Close(process)
-	ns, err := unix.Openat(process, "ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return false, err
-	}
-	defer unix.Close(ns)
-	var nsStat, self unix.Stat_t
-	if err = unix.Fstat(ns, &nsStat); err != nil {
-		return false, err
-	}
-	if err = unix.Stat("/proc/self/ns/mnt", &self); err != nil {
-		return false, err
-	}
-	if nsStat.Ino == self.Ino || nsStat.Ino != receipt.Namespace {
+	defer n.close()
+	if n.inode != receipt.Namespace {
 		return false, errors.New("目标挂载命名空间已变化，拒绝卸载")
 	}
-	root, err := unix.Openat(process, "root", unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err = n.enter(); err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(n.mountinfo)
 	if err != nil {
 		return false, err
 	}
-	defer unix.Close(root)
-	if err = unix.Unshare(unix.CLONE_FS); err != nil {
-		return false, err
+	mountinfo := string(data)
+	// A missing receipt ID means an earlier detach succeeded. Never touch
+	// whatever now occupies that path.
+	if receipt.MountID != "" && !hasMountID(mountinfo, receipt.MountID) {
+		return false, nil
 	}
-	if err = unix.Setns(ns, unix.CLONE_NEWNS); err != nil {
-		return false, err
-	}
-	if err = unix.Fchdir(proc); err != nil {
-		return false, err
-	}
-	mountinfo, err := os.ReadFile(fmt.Sprintf("%d/mountinfo", pid))
-	if err != nil {
-		return false, err
-	}
-	if receipt.MountID != "" {
-		found := false
-		for _, line := range strings.Split(string(mountinfo), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) > 0 && fields[0] == receipt.MountID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			// Do not touch whatever is now visible at the destination. If the
-			// recorded mount still exists elsewhere, the checks below reject it.
-			return false, nil
-		}
-	}
-	target, err := confinedOpen(root, destination, unix.O_PATH, 0)
+	target, err := confinedOpen(n.root, destination, unix.O_PATH, 0)
 	if errors.Is(err, unix.ENOENT) && remove {
 		return false, nil
 	}
@@ -335,7 +328,7 @@ func checkSocketMount(pid int, destination string, receipt mountReceipt, remove 
 		} // journaled intent was never applied
 		return false, errors.New("目标不是记录的 socket，拒绝卸载")
 	}
-	parent, err := confinedOpen(root, path.Dir(destination), unix.O_PATH|unix.O_DIRECTORY, 0)
+	parent, err := confinedOpen(n.root, path.Dir(destination), unix.O_PATH|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return false, err
 	}
@@ -347,11 +340,20 @@ func checkSocketMount(pid int, destination string, receipt mountReceipt, remove 
 	if id == parentID {
 		return false, errors.New("目标不是独立挂载点，拒绝卸载")
 	}
-	if err = checkMountInfo(id, string(mountinfo)); err != nil {
+	if err = checkMountInfo(id, mountinfo); err != nil {
 		return false, err
 	}
 	if !remove {
 		return true, nil
 	}
 	return false, unix.Unmount(fmt.Sprintf("self/fd/%d", target), unix.MNT_DETACH)
+}
+
+func hasMountID(mountinfo, id string) bool {
+	for line := range strings.Lines(mountinfo) {
+		if field, _, ok := strings.Cut(line, " "); ok && field == id {
+			return true
+		}
+	}
+	return false
 }

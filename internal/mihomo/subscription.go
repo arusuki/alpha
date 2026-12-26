@@ -178,39 +178,7 @@ func parseURI(raw string) (map[string]any, error) {
 		return nil, fmt.Errorf("URI 无效")
 	}
 	if u.Scheme == "vmess" {
-		b, err := decodeBase64(strings.TrimPrefix(raw, "vmess://"))
-		if err != nil {
-			return nil, err
-		}
-		var v struct {
-			PS, Add, ID, Net, Host, Path, TLS, SNI, Scy string
-			Port, Aid                                   json.RawMessage
-		}
-		if json.Unmarshal(b, &v) != nil {
-			return nil, fmt.Errorf("VMess JSON 无效")
-		}
-		port, _ := strconv.Atoi(strings.Trim(string(v.Port), `"`))
-		aid, _ := strconv.Atoi(strings.Trim(string(v.Aid), `"`))
-		if port < 1 || port > 65535 || v.Add == "" || v.ID == "" {
-			return nil, fmt.Errorf("VMess 地址或凭据缺失")
-		}
-		if v.Scy == "" {
-			v.Scy = "auto"
-		}
-		if v.PS == "" {
-			v.PS = v.Add
-		}
-		p := map[string]any{"name": v.PS, "type": "vmess", "server": v.Add, "port": port, "uuid": v.ID, "alterId": aid, "cipher": v.Scy, "tls": v.TLS == "tls", "udp": true}
-		if v.SNI != "" {
-			p["servername"] = v.SNI
-		}
-		if v.Net == "ws" {
-			p["network"] = "ws"
-			p["ws-opts"] = map[string]any{"path": v.Path, "headers": map[string]any{"Host": v.Host}}
-		} else if v.Net != "" && v.Net != "tcp" {
-			return nil, fmt.Errorf("VMess 此传输请使用 YAML 订阅")
-		}
-		return p, nil
+		return parseVMess(raw)
 	}
 	if u.Scheme == "ss" && u.User == nil {
 		body := strings.TrimPrefix(raw, "ss://")
@@ -233,6 +201,38 @@ func parseURI(raw string) (map[string]any, error) {
 		name = u.Hostname()
 	}
 	p := map[string]any{"name": name, "server": u.Hostname(), "port": port, "udp": true}
+	q, err := proxyQuery(u)
+	if err != nil {
+		return nil, err
+	}
+	switch u.Scheme {
+	case "ss":
+		err = parseSS(u, p)
+	case "trojan", "vless":
+		err = parseStreamProxy(u, q, p)
+	case "hysteria2", "hy2":
+		p["type"], p["password"] = "hysteria2", u.User.Username()
+		if pass, ok := u.User.Password(); ok {
+			p["password"] = u.User.Username() + ":" + pass
+		}
+		for _, k := range []string{"obfs", "obfs-password"} {
+			if q.Get(k) != "" {
+				p[k] = q.Get(k)
+			}
+		}
+	default:
+		return nil, fmt.Errorf("URI 协议 %s 尚不支持，请使用 YAML 订阅", u.Scheme)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = parseTLS(u.Scheme, q, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func proxyQuery(u *url.URL) (url.Values, error) {
 	q, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
 		return nil, fmt.Errorf("URI 查询参数无效")
@@ -255,82 +255,112 @@ func parseURI(raw string) (map[string]any, error) {
 			return nil, fmt.Errorf("URI 参数 %s 尚不支持，请使用 YAML 订阅", k)
 		}
 	}
-	switch u.Scheme {
-	case "ss":
-		method, password, ok := strings.Cut(u.User.String(), ":")
-		if ok {
-			method, _ = url.PathUnescape(method)
-			password, _ = url.PathUnescape(password)
-		} else {
-			b, e := decodeBase64(u.User.Username())
-			if e != nil {
-				return nil, e
-			}
-			method, password, ok = strings.Cut(string(b), ":")
-		}
-		if !ok || method == "" || password == "" {
-			return nil, fmt.Errorf("SS 凭据无效")
-		}
-		p["type"], p["cipher"], p["password"] = "ss", method, password
-	case "trojan", "vless":
-		if _, hasPassword := u.User.Password(); hasPassword {
-			return nil, fmt.Errorf("此 URI 凭据格式不支持，请使用 YAML 订阅")
-		}
-		security := q.Get("security")
-		if security != "" && security != "none" && security != "tls" && !(u.Scheme == "vless" && security == "reality") {
-			return nil, fmt.Errorf("URI security 不支持，请使用 YAML 订阅")
-		}
-		if security == "none" && u.Scheme == "trojan" {
-			return nil, fmt.Errorf("Trojan URI 必须使用 TLS")
-		}
-		if encryption := q.Get("encryption"); encryption != "" && encryption != "none" {
-			return nil, fmt.Errorf("此 VLESS encryption 请使用 YAML 订阅")
-		}
-		p["type"] = u.Scheme
-		if u.Scheme == "vless" {
-			p["uuid"] = u.User.Username()
-			if q.Get("flow") != "" {
-				p["flow"] = q.Get("flow")
-			}
-		} else {
-			p["password"] = u.User.Username()
-		}
-		p["tls"] = u.Scheme == "trojan" || q.Get("security") == "tls" || q.Get("security") == "reality"
-		if q.Get("security") == "reality" {
-			p["reality-opts"] = map[string]any{"public-key": q.Get("pbk"), "short-id": q.Get("sid")}
-		}
-		if fp := q.Get("fp"); fp != "" {
-			p["client-fingerprint"] = fp
-		}
-		if typ := q.Get("type"); typ == "ws" {
-			p["network"] = "ws"
-			p["ws-opts"] = map[string]any{"path": q.Get("path"), "headers": map[string]any{"Host": q.Get("host")}}
-		} else if typ == "grpc" {
-			p["network"] = "grpc"
-			p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
-		} else if typ != "" && typ != "tcp" {
-			return nil, fmt.Errorf("此传输请使用 YAML 订阅")
-		}
-	case "hysteria2", "hy2":
-		p["type"], p["password"] = "hysteria2", u.User.Username()
-		if pass, ok := u.User.Password(); ok {
-			p["password"] = u.User.Username() + ":" + pass
-		}
-		for _, k := range []string{"obfs", "obfs-password"} {
-			if q.Get(k) != "" {
-				p[k] = q.Get(k)
-			}
-		}
-	default:
-		return nil, fmt.Errorf("URI 协议 %s 尚不支持，请使用 YAML 订阅", u.Scheme)
+	return q, nil
+}
+
+func parseVMess(raw string) (map[string]any, error) {
+	b, err := decodeBase64(strings.TrimPrefix(raw, "vmess://"))
+	if err != nil {
+		return nil, err
 	}
+	var v struct {
+		PS, Add, ID, Net, Host, Path, TLS, SNI, Scy string
+		Port, Aid                                   json.RawMessage
+	}
+	if json.Unmarshal(b, &v) != nil {
+		return nil, fmt.Errorf("VMess JSON 无效")
+	}
+	port, _ := strconv.Atoi(strings.Trim(string(v.Port), `"`))
+	aid, _ := strconv.Atoi(strings.Trim(string(v.Aid), `"`))
+	if port < 1 || port > 65535 || v.Add == "" || v.ID == "" {
+		return nil, fmt.Errorf("VMess 地址或凭据缺失")
+	}
+	if v.Scy == "" {
+		v.Scy = "auto"
+	}
+	if v.PS == "" {
+		v.PS = v.Add
+	}
+	p := map[string]any{"name": v.PS, "type": "vmess", "server": v.Add, "port": port, "uuid": v.ID, "alterId": aid, "cipher": v.Scy, "tls": v.TLS == "tls", "udp": true}
+	if v.SNI != "" {
+		p["servername"] = v.SNI
+	}
+	if v.Net == "ws" {
+		p["network"] = "ws"
+		p["ws-opts"] = map[string]any{"path": v.Path, "headers": map[string]any{"Host": v.Host}}
+	} else if v.Net != "" && v.Net != "tcp" {
+		return nil, fmt.Errorf("VMess 此传输请使用 YAML 订阅")
+	}
+	return p, nil
+}
+
+func parseSS(u *url.URL, p map[string]any) error {
+	method := u.User.Username()
+	password, ok := u.User.Password()
+	if !ok {
+		b, e := decodeBase64(u.User.Username())
+		if e != nil {
+			return e
+		}
+		method, password, ok = strings.Cut(string(b), ":")
+	}
+	if !ok || method == "" || password == "" {
+		return fmt.Errorf("SS 凭据无效")
+	}
+	p["type"], p["cipher"], p["password"] = "ss", method, password
+	return nil
+}
+
+func parseStreamProxy(u *url.URL, q url.Values, p map[string]any) error {
+	if _, hasPassword := u.User.Password(); hasPassword {
+		return fmt.Errorf("此 URI 凭据格式不支持，请使用 YAML 订阅")
+	}
+	security := q.Get("security")
+	if security != "" && security != "none" && security != "tls" && !(u.Scheme == "vless" && security == "reality") {
+		return fmt.Errorf("URI security 不支持，请使用 YAML 订阅")
+	}
+	if security == "none" && u.Scheme == "trojan" {
+		return fmt.Errorf("Trojan URI 必须使用 TLS")
+	}
+	if encryption := q.Get("encryption"); encryption != "" && encryption != "none" {
+		return fmt.Errorf("此 VLESS encryption 请使用 YAML 订阅")
+	}
+	p["type"] = u.Scheme
+	if u.Scheme == "vless" {
+		p["uuid"] = u.User.Username()
+		if q.Get("flow") != "" {
+			p["flow"] = q.Get("flow")
+		}
+	} else {
+		p["password"] = u.User.Username()
+	}
+	p["tls"] = u.Scheme == "trojan" || q.Get("security") == "tls" || q.Get("security") == "reality"
+	if q.Get("security") == "reality" {
+		p["reality-opts"] = map[string]any{"public-key": q.Get("pbk"), "short-id": q.Get("sid")}
+	}
+	if fp := q.Get("fp"); fp != "" {
+		p["client-fingerprint"] = fp
+	}
+	if typ := q.Get("type"); typ == "ws" {
+		p["network"] = "ws"
+		p["ws-opts"] = map[string]any{"path": q.Get("path"), "headers": map[string]any{"Host": q.Get("host")}}
+	} else if typ == "grpc" {
+		p["network"] = "grpc"
+		p["grpc-opts"] = map[string]any{"grpc-service-name": q.Get("serviceName")}
+	} else if typ != "" && typ != "tcp" {
+		return fmt.Errorf("此传输请使用 YAML 订阅")
+	}
+	return nil
+}
+
+func parseTLS(scheme string, q url.Values, p map[string]any) error {
 	sni := q.Get("sni")
 	if sni == "" {
 		sni = q.Get("peer")
 	}
 	if sni != "" {
 		key := "sni"
-		if u.Scheme == "vless" {
+		if scheme == "vless" {
 			key = "servername"
 		}
 		p[key] = sni
@@ -342,12 +372,12 @@ func parseURI(raw string) (map[string]any, error) {
 		if value := q.Get(key); value != "" {
 			insecure, err := strconv.ParseBool(value)
 			if err != nil {
-				return nil, fmt.Errorf("URI %s 必须是布尔值", key)
+				return fmt.Errorf("URI %s 必须是布尔值", key)
 			}
 			if insecure {
 				p["skip-cert-verify"] = true
 			}
 		}
 	}
-	return p, nil
+	return nil
 }
