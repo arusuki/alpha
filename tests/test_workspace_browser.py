@@ -94,7 +94,7 @@ def check_storage_picker(page):
             route.continue_()
 
     def placeholder(text):
-        expect(picker.locator('option')).to_have_text(text)
+        expect(picker.locator('option')).to_have_text([text])
         expect(picker).to_be_disabled()
         expect(picker).to_have_value('')
 
@@ -466,7 +466,8 @@ try:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.locator('#controlMenu').click()
         page.locator('#logoutButton').click()
-        expect(picker.locator('option')).to_have_text('未连接')
+        expect(page.locator('#authUsername')).to_be_visible()
+        expect(picker.locator('option')).to_have_text(['未连接'])
         expect(picker).to_be_disabled()
         assert picker.get_attribute('title') is None
         expect(page.locator('#onlineStorage [data-slot=fullName]')).to_be_empty()
