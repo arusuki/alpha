@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
@@ -55,6 +56,9 @@ printf '%s\n' '` + testKey + `'
 	ssh := `#!/bin/sh
 printf '%s\n' "$*" >> "$ALPHA_SSH_ARGS_LOG"
 if [ "$ALPHA_SSH_FAIL" = 'yes' ]; then exit 1; fi
+if [ -n "$ALPHA_WAIT_SSH" ]; then
+    while [ ! -f "$ALPHA_WAIT_SSH" ]; do sleep 0.02; done
+fi
 printf '%s\n' '{"version":` + strconv.Itoa(keyFormat) + `,"listen_host":"100.64.0.2","status_port":8765,"control_url":"http://10.0.0.1:8765","keys":{}}'
 `
 	for name, body := range map[string]string{"ssh-keygen": keygen, "ssh": ssh} {
@@ -229,7 +233,7 @@ func TestSSHIdentitySwitchChecksDisabledNodesAndKeepsOldSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = h.sshCommand(context.Background(), node, commandRequest{Operation: "inspect"}); err != nil {
+	if _, err = h.sshCommand(context.Background(), node, CommandRequest{Operation: "inspect"}); err != nil {
 		t.Fatal(err)
 	}
 	args, err := os.ReadFile(filepath.Join(directory, "args.log"))
@@ -245,7 +249,7 @@ func TestSSHIdentitySwitchChecksDisabledNodesAndKeepsOldSettings(t *testing.T) {
 	}
 }
 
-func TestSSHIdentitySupportsTransactionalKeyManagement(t *testing.T) {
+func TestSSHIdentitySupportsKeySyncAndRemoval(t *testing.T) {
 	h, _, m := fixture(t)
 	mockIdentityCommands(t)
 	identity, err := h.generateIdentity(context.Background(), "control", "operator")
@@ -255,11 +259,11 @@ func TestSSHIdentitySupportsTransactionalKeyManagement(t *testing.T) {
 	if err = h.saveSSHSettings(context.Background(), sshSettings{Revision: 1, IdentityFile: identity.IdentityFile}, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	// Both operations hold the sole database connection while invoking SSH.
+	h.RemoteCommand = h.sshCommand
 	if err = h.SyncKeys(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err = h.editMemberKey(context.Background(), m.ID, ""); err != nil {
+	if err = h.Apply(context.Background(), m.ID, true); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -354,7 +358,7 @@ func TestSSHIdentityDeletion(t *testing.T) {
 func TestSSHRequiresManagedIdentityBeforeConnecting(t *testing.T) {
 	h, _ := sshSettingsFixture(t)
 	directory := mockIdentityCommands(t)
-	_, err := h.sshCommand(context.Background(), ShareNode{ID: "node", Name: "Node", SSHHost: "100.64.0.2", SSHPort: 22, StatusPort: 8765, ControlURL: "http://10.0.0.1:8765"}, commandRequest{Operation: "inspect"})
+	_, err := h.sshCommand(context.Background(), ShareNode{ID: "node", Name: "Node", SSHHost: "100.64.0.2", SSHPort: 22, StatusPort: 8765, ControlURL: "http://10.0.0.1:8765"}, CommandRequest{Operation: "inspect"})
 	if err == nil {
 		t.Fatal("connection without a selected identity succeeded")
 	}
@@ -369,7 +373,7 @@ func TestSSHConfigDiscoveryPreservesNormalDriftChecks(t *testing.T) {
 	client.Login(true, "operator", "A-test-password-123")
 	identity := client.Expect(201, "POST", "/api/bastion/ssh/generate", map[string]any{"name": "control"}, nil)["identity_file"].(string)
 	s := ShareNode{SSHHost: "100.64.0.2", SSHPort: 22}
-	req := commandRequest{Operation: "inspect", DiscoverConfig: true}
+	req := CommandRequest{Operation: "inspect", DiscoverConfig: true}
 	for _, stored := range []bool{false, true} {
 		if stored {
 			s.StatusPort = 9765
@@ -379,7 +383,7 @@ func TestSSHConfigDiscoveryPreservesNormalDriftChecks(t *testing.T) {
 		if err != nil || reply.StatusPort != 8765 || reply.ControlURL != "http://10.0.0.1:8765" {
 			t.Fatalf("discovery failed: %+v %v", reply, err)
 		}
-		if _, err := h.sshCommandWithIdentity(context.Background(), s, commandRequest{Operation: "inspect"}, identity); err == nil {
+		if _, err := h.sshCommandWithIdentity(context.Background(), s, CommandRequest{Operation: "inspect"}, identity); err == nil {
 			t.Fatal("normal inspection accepted missing or changed configuration")
 		}
 	}
@@ -387,5 +391,56 @@ func TestSSHConfigDiscoveryPreservesNormalDriftChecks(t *testing.T) {
 	req.Operation = "ensure"
 	if _, err := h.sshCommandWithIdentity(context.Background(), s, req, identity); err == nil {
 		t.Fatal("key mutation accepted discovery mode")
+	}
+}
+
+func TestSSHSettingsRejectShareChangeDuringVerification(t *testing.T) {
+	h, _ := sshSettingsFixture(t)
+	dir := mockIdentityCommands(t)
+	path := filepath.Join(h.identityDirectory(), "candidate", "id_ed25519")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("inert-placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.DB.SQL.Exec("INSERT INTO bastion_tailscale VALUES('node','Node',1,'100.64.0.2',22,8765,'http://10.0.0.1:8765')"); err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(dir, "release")
+	t.Setenv("ALPHA_WAIT_SSH", release)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.saveSSHSettings(ctx, sshSettings{Revision: 1, IdentityFile: path}, "admin") }()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "args.log")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatal("verification did not reach SSH", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if !h.mu.TryLock() {
+		t.Fatal("SSH held the pool lock")
+	}
+	err := h.removeShare("node", "admin")
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "分享节点已变化") {
+		t.Fatal("stale verification accepted", err)
+	}
+	cfg, err := h.sshSettings()
+	if err != nil || cfg.Revision != 1 || cfg.IdentityFile != "" {
+		t.Fatal(cfg, err)
 	}
 }

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -28,15 +29,7 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	if d.starts != 0 || unassigned["filesystems"] == nil || unassigned["session"] != nil {
 		t.Fatal("unassigned member opened node workspace")
 	}
-	p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": d.ids[0], "owner": "alice"}, nil)
-	for _, invalid := range []object{
-		{"container_id": d.ids[0]},
-		{"container_id": d.ids[0], "owner": nil},
-		{"container_id": d.ids[0], "owner": "", "snapshot_id": "old"},
-		{"container_id": d.ids[0], "Owner": "bob"},
-	} {
-		p.Expect(400, "PUT", httpapi.OwnersPath, invalid, nil)
-	}
+	setDiskOwner(t, p, d.ids[0], "alice")
 	response := call("", 200).(object)
 	if response["usage"] == nil || response["filesystems"] != nil {
 		t.Fatal("expected one capacity source", response)
@@ -61,7 +54,7 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	for _, invalid := range []string{"&refresh=invalid", "&refresh=true&expand=true", "&refresh=true&after=old", "&source=-1", "&source=0&source=1", "&path=../etc", "&usage_only=true&refresh_usage=true", "&owner=bob", "&action=sync"} {
 		call(mine+invalid, 400)
 	}
-	p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": d.ids[0], "owner": "bob"}, nil)
+	setDiskOwner(t, p, d.ids[0], "bob")
 	call(mine+"&after=previous", 403)
 	call(mine, 403)
 }
@@ -72,7 +65,7 @@ func TestMemberDiskRevokedDuringRead(t *testing.T) {
 			p, d := workspacePlatform(t)
 			user := platform.User{Role: "viewer", Username: "member:alice"}
 			id := d.ids[0]
-			p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": id, "owner": "alice"}, nil)
+			setDiskOwner(t, p, id, "alice")
 			query := ""
 			if action == "list" {
 				if _, _, err := p.api.manageWorkspace(t.Context(), "admin", workspaceRequest{Action: "open"}); err != nil {
@@ -82,7 +75,7 @@ func TestMemberDiskRevokedDuringRead(t *testing.T) {
 			}
 			p.api.workspaceNode.run = func(ctx context.Context, args []string, timeout int) (string, error) {
 				if args[2] == "run" || args[2] == "exec" {
-					p.Expect(200, "PUT", httpapi.OwnersPath, object{"container_id": id, "owner": "bob"}, nil)
+					setDiskOwner(t, p, id, "bob")
 				}
 				return d.run(ctx, args, timeout)
 			}
@@ -103,5 +96,13 @@ func TestRetiredStorageRoutes(t *testing.T) {
 	state := p.Expect(200, "GET", "/api/state", nil, nil)
 	if state["filesystems"] == nil || len(state) != 1 {
 		t.Fatal(state)
+	}
+}
+
+func setDiskOwner(t *testing.T, p *testPlatform, id, owner string) {
+	t.Helper()
+	db := p.api.db
+	if err := db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, id, owner) }); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -147,7 +147,7 @@ func TestExternalUpdaterServiceHandoff(t *testing.T) {
 			wantUpdater, wantSchema := original, fixtureSchema
 			if mode == "success" {
 				wantUpdater, wantSchema = target, platform.DatabaseVersion
-				if result.State != "completed" || image() != f.next {
+				if !result.Valid() || result.State != "verifying" || image() != f.next {
 					t.Fatal(result)
 				}
 			} else if result.State != "failed" {

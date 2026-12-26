@@ -26,6 +26,7 @@ type ServicePlan struct {
 	ServicesOnly                                           bool
 }
 type ServiceResult struct {
+	Tag      string                `json:"tag,omitempty"`
 	State    string                `json:"state"`
 	Error    string                `json:"error,omitempty"`
 	Finished time.Time             `json:"finished_at"`
@@ -253,7 +254,7 @@ func serviceInstall(ctx context.Context, path string, out io.Writer, target bool
 		err = runConfigured(ctx, o, writer)
 	}
 	err = errors.Join(err, ctx.Err())
-	result := p.Result(err)
+	result := p.installationResult(err)
 	if err != nil {
 		fmt.Fprintln(writer, result.Error)
 	}

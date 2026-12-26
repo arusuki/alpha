@@ -2,6 +2,27 @@
 from collections import defaultdict
 
 
+def mixed_methods(sites, functions, calls, emit):
+    direct, bound = defaultdict(list), defaultdict(list)
+    for caller, edges in calls.items():
+        for e in edges:
+            target = e['to']
+            recv = functions.get(target, {}).get('Receiver')
+            if e['kind'] == 'call' and recv and functions[caller]['Receiver'] != recv:
+                direct[target].append(e)
+    for site in sites:
+        if site['field'] and site['status'] == 'resolved' and not site['spawn']:
+            target, = site['targets']
+            if target in direct:
+                bound[site['slot'], target].append(site)
+    for (slot, target), uses in bound.items():
+        locs = [e['loc'] for e in direct[target]] + [s['loc'] for s in uses]
+        bindings = [loc for s in uses for loc in s['bindings'][target]]
+        emit('CALLBACK_MIXED', slot+' / '+target, len(locs), locs+bindings,
+             f'字段回调 {len(uses)} 处，接收者类型外直调 {len(direct[target])} 处。',
+             node=target, slot=slot)
+
+
 def analyze(records, functions, rules, edge, emit):
     result, registrations = [], set()
     review = defaultdict(list)
@@ -30,9 +51,10 @@ def analyze(records, functions, rules, edge, emit):
                     gaps.add('empty-target-set')
             elif len(targets) > 1:
                 status = 'ambiguous'
-            site = dict(caller=caller, loc=loc, slot=slot, status=status, gaps=sorted(gaps),
+            site = dict(caller=caller, loc=loc, slot=slot, field=call.get('Field', False),
+                        status=status, gaps=sorted(gaps),
                         targets=sorted(targets), bindings=dict(targets),
-                        spawn=call['Spawn'], locks=call['Locks'] or [])
+                        spawn=call['Spawn'], locks=call['Locks'] or [], guarded=call.get('Guarded', False))
             result.append(site)
             if status != 'resolved':
                 review[slot, status].append(site)

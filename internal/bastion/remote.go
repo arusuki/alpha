@@ -17,7 +17,7 @@ import (
 	"project-alpha/internal/sshkeys"
 )
 
-type commandRequest struct {
+type CommandRequest struct {
 	// DiscoverConfig reads installation settings during admission; it is never sent over SSH.
 	DiscoverConfig bool     `json:"-"`
 	Version        int      `json:"version"`
@@ -26,7 +26,7 @@ type commandRequest struct {
 	Key            string   `json:"key,omitempty"`
 	Entry          string   `json:"entry,omitempty"`
 }
-type commandReply struct {
+type CommandReply struct {
 	Version    int               `json:"version"`
 	ListenHost string            `json:"listen_host"`
 	StatusPort int               `json:"status_port"`
@@ -54,7 +54,7 @@ func serveCommand(s keyStore, original string, in io.Reader, out io.Writer) erro
 	if len(raw) > maxKeyFile {
 		return fmt.Errorf("请求过大")
 	}
-	var req commandRequest
+	var req CommandRequest
 	if err = strictJSON(raw, &req); err != nil {
 		return err
 	}
@@ -98,7 +98,7 @@ func serveCommand(s keyStore, original string, in io.Reader, out io.Writer) erro
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(out).Encode(commandReply{Version: keyFormat, ListenHost: c.ListenHost, StatusPort: c.StatusPort, ControlURL: c.ControlURL, Keys: v.Keys})
+	return json.NewEncoder(out).Encode(CommandReply{Version: keyFormat, ListenHost: c.ListenHost, StatusPort: c.StatusPort, ControlURL: c.ControlURL, Keys: v.Keys})
 }
 
 // Disable configured commands and forwards. Trust new host keys on first use
@@ -121,18 +121,16 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (h *Handler) sshCommand(ctx context.Context, s ShareNode, req commandRequest) (commandReply, error) {
-	// Key revocation and synchronization also run inside database transactions.
-	// Read the current immutable configuration without taking another connection.
+func (h *Handler) sshCommand(ctx context.Context, s ShareNode, req CommandRequest) (CommandReply, error) {
 	if h.sshConfigErr != nil {
-		return commandReply{}, h.sshConfigErr
+		return CommandReply{}, h.sshConfigErr
 	}
 	cfg := h.sshConfig.Load()
 	return h.sshCommandWithIdentity(ctx, s, req, cfg.IdentityFile)
 }
 
-func (h *Handler) sshCommandWithIdentity(ctx context.Context, s ShareNode, req commandRequest, identity string) (commandReply, error) {
-	var reply commandReply
+func (h *Handler) sshCommandWithIdentity(ctx context.Context, s ShareNode, req CommandRequest, identity string) (CommandReply, error) {
+	var reply CommandReply
 	var validationErr error
 	if req.DiscoverConfig {
 		if req.Operation != "inspect" {
@@ -180,7 +178,7 @@ func (h *Handler) sshCommandWithIdentity(ctx context.Context, s ShareNode, req c
 	return reply, checkReply(s, reply)
 }
 
-func checkReply(s ShareNode, r commandReply) error {
+func checkReply(s ShareNode, r CommandReply) error {
 	if err := s.validate(); err != nil {
 		return err
 	}

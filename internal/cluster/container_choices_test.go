@@ -65,7 +65,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	// Missing, duplicate, or unknown node choices must not consume the invitation.
 	for _, choices := range [][]members.ContainerChoice{nil, {{NodeID: a.ID, Mode: "create"}, {NodeID: a.ID, Mode: "create"}}, {{NodeID: a.ID, Mode: "create"}, {NodeID: strings.Repeat("3", 32), Mode: "create"}}} {
 		req.Containers = choices
-		if _, err = store.RegisterWith(req, f.control.Members.Reserve); err == nil {
+		if _, err = store.RegisterWith(req, f.control.reserveRegistration); err == nil {
 			t.Fatal("accepted invalid choices")
 		}
 	}

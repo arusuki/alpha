@@ -57,7 +57,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 			choice.ContainerID = strings.Repeat("d", 64)
 		}
 		req.Containers = []members.ContainerChoice{choice}
-		if _, err = store.RegisterWith(req, f.control.Members.Reserve); err == nil {
+		if _, err = store.RegisterWith(req, f.control.reserveRegistration); err == nil {
 			t.Fatal("registered unauthorized node", mode)
 		}
 	}
@@ -112,10 +112,11 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	if _, err = f.db.SQL.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,?,'pending',?)", m.ID, b.ID, platform.Now()); err != nil {
 		t.Fatal(err)
 	}
-	gate := f.control.memberGate(m.ID)
-	gate.Lock()
+	if _, err := f.control.beginMember(t.Context(), m.ID); err != nil {
+		t.Fatal(err)
+	}
 	err = f.control.applyMemberNode(context.Background(), m.ID, b.ID, "alice", resourceTestKey, false)
-	gate.Unlock()
+	f.control.endMember(m.ID)
 	if err == nil || allocations.Load() != 1 {
 		t.Fatal("revoked queued allocation reached worker", err)
 	}

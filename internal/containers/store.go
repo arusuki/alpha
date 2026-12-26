@@ -162,10 +162,8 @@ func (h *Handler) saveTx(tx *sql.Tx, r Record, actor string) error {
 	if _, err := tx.Exec("UPDATE member_container_slots SET container_id=? WHERE member_id=? AND deleted=0 AND mode='create'", r.ID, strings.TrimPrefix(r.Name, "alpha-")); err != nil {
 		return err
 	}
-	if h.Owner != nil {
-		if err = h.Owner(tx, r.ID, r.Owner); err != nil {
-			return err
-		}
+	if err = h.db.SetContainerOwner(tx, r.ID, r.Owner); err != nil {
+		return err
 	}
 	return platform.Audit(tx, actor, "container."+r.Origin, r.Name+" ("+r.ID+")")
 }

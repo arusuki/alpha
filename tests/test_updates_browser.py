@@ -5,6 +5,7 @@ from browser_support import BrowserHandler, launch_options, start_server
 from playwright.sync_api import sync_playwright, expect
 
 node = 'e' * 32
+worker = 'f' * 32
 writes = []
 shared_token = ''
 offline = False
@@ -15,7 +16,7 @@ configs = {target: dict(revision=1, config=dict(command='/opt/alpha/bin/alpha-up
     http_proxy='', repo='arusuki/alpha', prerelease=False, automatic=False,
     has_webhook_secret=False, has_github_token=False), health=dict(mode=role, version='v0.3.2', healthy=True,
     update_state='idle'), webhook_path='/api/webhooks/github')
-    for target, role in [('control', 'control'), (node, 'registry')]}
+    for target, role in [('control', 'control'), (node, 'registry'), (worker, 'worker')]}
 
 class Handler(BrowserHandler):
     def do_GET(self):
@@ -26,7 +27,8 @@ class Handler(BrowserHandler):
         if self.path == '/api/updates/github-token':
             return self.respond(token_settings())
         if self.path == '/api/updates/targets':
-            return self.respond(dict(nodes=[dict(id=node, name='公网入口', kind='registry', url='https://registry.example')]))
+            return self.respond(dict(nodes=[dict(id=node, name='公网入口', kind='registry', url='https://registry.example'),
+                                            dict(id=worker, name='计算节点', kind='worker')]))
         if self.path.startswith('/api/updates/'):
             if offline:
                 return self.respond(dict(error='节点暂时离线'), 503)
@@ -92,6 +94,16 @@ try:
         assert writes[-1][0] == 'shared-token' and shared_token == 'shared-test-token'
         save_token()
         assert writes[-1][1]['token'] == '' and shared_token == 'shared-test-token'
+        configs[worker]['health'].update(healthy=False, workspace_ready=False, update_state='verifying')
+        page.locator('#updateTarget').select_option(worker)
+        expect(page.locator('#updateHealth')).to_contain_text('等待运维容器就绪')
+        configs[worker]['health'].update(update_state='failed', error='节点运维容器启动检查失败')
+        page.locator('#updateReload').click()
+        expect(page.locator('#updateFailure')).to_have_text('节点运维容器启动检查失败')
+        configs[worker]['health'].update(healthy=True, workspace_ready=True, update_state='completed', error='')
+        page.locator('#updateReload').click()
+        expect(page.locator('#updateHealth')).to_contain_text('在线 · 上次更新完成')
+        expect(page.locator('#updateFailure')).to_be_empty()
         page.locator('#updateTarget').select_option(node)
         expect(page.locator('#updateWebhook')).to_be_visible()
         expect(page.locator('#updateWebhookURL')).to_have_value('https://registry.example/api/webhooks/github')

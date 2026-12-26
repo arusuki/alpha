@@ -94,6 +94,21 @@ class ProgressTest(unittest.TestCase):
         self.assertTrue(self.check(0, '--changed', '--staged')['passed'])
         self.assertFalse(self.check(1, '--changed')['passed'])
 
+    def test_transaction_publication_rejected_in_staged_tree(self):
+        body = '''import "database/sql"
+var wake chan int
+func run(fn func(*sql.Tx)){fn(nil)}
+func save(){run(func(*sql.Tx){%s})}
+'''
+        self.baseline(body % '')
+        self.write(body % 'wake<-1')
+        self.git('add', 'internal')
+        self.write(body % '')
+        self.assertTrue(self.check(0, '--changed')['passed'])
+        report = self.check(1, '--staged', '--changed')
+        self.assertEqual(report['changes'], [dict(key='TX_PUBLISH storage.save', before=0, after=1)])
+        self.assertEqual(report['findings'][0]['touched'], 'internal/storage/scan.go:5')
+
     def test_modified_read_write_must_improve_even_if_measurement_is_flat(self):
         ddl = self.source.with_suffix('.sql')
         ddl.write_text('CREATE TABLE tasks(id INTEGER);')

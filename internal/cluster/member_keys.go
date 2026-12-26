@@ -15,34 +15,35 @@ func (h *Control) changeMemberKeys(w http.ResponseWriter, r *http.Request, id st
 	var req struct {
 		SSHKey string `json:"ssh_public_key"`
 	}
-	if err := httpapi.DecodeBody(w, r, &req); err != nil {
+	ctx, err := h.beginMemberRequest(w, r, id, &req)
+	if err != nil {
 		return 0, nil, err
 	}
-	return h.submit(r.Context(), memberAction{id: id, keys: &req.SSHKey})
+	defer h.wakeProvision()
+	defer h.endMember(id)
+	if err := h.submit(ctx, memberJob{action: changeKeys, id: id, keys: req.SSHKey}); err != nil {
+		return 0, nil, err
+	}
+	return 202, map[string]bool{"ok": true}, nil
 }
 
-func updateMemberKeys(h *Control, id, keys string) (int, any, error) {
-	err := h.Bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
+func updateMemberKeys(h *Control, id, keys string) error {
+	return h.Bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
 		// Include administrator-assigned containers on workers without a provisioning slot.
 		if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state)
  SELECT ?,id,'pending' FROM cluster_nodes WHERE kind='worker'
  ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='' WHERE state IN ('pending','failed','ready')`, id); err != nil {
 			return err
 		}
-		if err := queueMemberWork(tx, id); err != nil {
+		if _, err := queueMemberWork(tx, id); err != nil {
 			return err
 		}
 		return platform.Audit(tx, id, "member.keys.change", id)
 	})
-	if err != nil {
-		return 0, nil, err
-	}
-	h.wakeProvision()
-	return 202, map[string]bool{"ok": true}, nil
 }
 
-// The existing provisioning queue owns retries and restart recovery; no extra
-// timer is needed. Failed syncs are visible and can be retried by saving again.
+// Persist definitive worker failures for manual retry. Return only unfinished
+// deliveries so the member stays queued when a worker is busy or SQLite fails.
 func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string) error {
 	rows, err := platform.Rows(h.DB.SQL, "SELECT node_id FROM member_key_sync WHERE member_id=? AND state<>'ready'", id)
 	if err != nil {
@@ -50,6 +51,9 @@ func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string)
 	}
 	var problems []error
 	for _, row := range rows {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		nodeID := row["node_id"].(string)
 		node, e := h.node(nodeID)
 		if e == nil {
@@ -65,12 +69,21 @@ func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string)
 				e = httpapi.NewError(502, "节点未确认公钥已同步")
 			}
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if workerBusy(e) {
+			problems = append(problems, e)
+			continue
+		}
 		state, message := "ready", ""
 		if e != nil {
 			state, message = "failed", e.Error()
 		}
 		_, persistErr := h.DB.SQL.Exec("UPDATE member_key_sync SET state=?,error=? WHERE member_id=? AND node_id=? AND state IN ('pending','failed')", state, message, id, nodeID)
-		problems = append(problems, e, persistErr)
+		if persistErr != nil {
+			problems = append(problems, e, persistErr)
+		}
 	}
 	return errors.Join(problems...)
 }

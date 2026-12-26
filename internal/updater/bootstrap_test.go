@@ -253,7 +253,7 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 			}
 			if mode == "success" {
 				assertVersion(t, db, platform.DatabaseVersion)
-				if result.State != "completed" {
+				if !result.Valid() || result.State != "verifying" {
 					t.Fatal(result.Error)
 				}
 				assertNoStaging(t, bin)

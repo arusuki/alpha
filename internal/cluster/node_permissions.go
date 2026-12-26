@@ -29,14 +29,10 @@ func (h *Control) memberNodePermissions(w http.ResponseWriter, r *http.Request, 
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
 	var p members.NodePermissions
-	if err := httpapi.DecodeBody(w, r, &p); err != nil {
+	if _, err := h.beginMemberRequest(w, r, id, &p); err != nil {
 		return 0, nil, err
 	}
-	gate := h.memberGate(id)
-	if !gate.TryLock() {
-		return 0, nil, httpapi.NewError(409, "资源分配正在执行，请稍后修改权限")
-	}
-	defer gate.Unlock()
+	defer h.endMember(id)
 	err := h.DB.Transaction(func(tx *sql.Tx) error {
 		if err := p.ValidateNodes(tx); err != nil {
 			return err

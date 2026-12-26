@@ -8,6 +8,7 @@ import endpoints
 import imports
 import network
 import quality
+import recovery
 import relations
 import routes
 import states as lifecycle
@@ -26,6 +27,55 @@ def paths_to(start, calls, effects):
                 queue.append((e['to'], chain+[e]))
 
 
+def state_entries(functions, background, states, calls, blocking, emit):
+    sites = defaultdict(list)
+    for field, events in states.items():
+        for event in events:
+            writer = event['writer']
+            sites[writer].append({'kind': 'state', 'loc': event['loc'], 'from': writer, 'to': field})
+
+    def shortest(roots, graph):
+        found = {}
+        for root in roots:
+            for path in paths_to(root, graph, sites):
+                key = path[-1]['from'], path[-1]['to']
+                if key not in found or len(path) < len(found[key]):
+                    found[key] = path
+        return found
+
+    http = [name for name, fn in functions.items() if fn['HTTP']]
+    workers = [name for name in functions if name in background and name not in http]
+    direct = shortest(http, calls)
+    tasks = shortest(workers, calls)
+    # A worker completing the very job that HTTP is waiting for is not
+    # an independent trigger. Keep all direct witnesses, then check queues.
+    by_relay = {}
+    for key, path in shortest(http, blocking).items():
+        if key in direct or key not in tasks:
+            continue
+        relays = frozenset((e['handler'], e['to']) for e in path if e['kind'] == 'wait')
+        if relays not in by_relay:
+            independent = {n: [e for e in edges if (e['loc'], e['to']) not in relays]
+                           for n, edges in calls.items()}
+            by_relay[relays] = shortest(workers, independent)
+        other = by_relay[relays].get(key)
+        if other:
+            direct[key], tasks[key] = path, other
+    for (writer, field), path in direct.items():
+        if other := tasks.get((writer, field)):
+            detail = 'HTTP 处理函数和后台协程均可达此写入点'
+            locs = [e['loc'] for chain in (path, other) for e in chain]
+            # A job type can carry several commands. Don't attribute every
+            # branch of its handler to the first HTTP submitter we visited.
+            for i, e in enumerate(path):
+                if e['kind'] == 'wait':
+                    path = path[i:]
+                    detail += '。HTTP 经任务提交入口等待结果，未区分任务参数'
+                    break
+            locs.extend(e['handler'] for e in path if e['kind'] == 'wait')
+            emit('ENTRY', writer+' / '+field, 2, locs, detail, paths=[path, other])
+
+
 def analyze(records, files, rules, tests=(), fixtures=()):
     edges, findings, functions = [], [], {}
     receivers = defaultdict(list)
@@ -36,7 +86,7 @@ def analyze(records, files, rules, tests=(), fixtures=()):
         edges.append(e)
         if kind in ('call', 'callback'):
             calls[src].append(e)
-        if kind == 'http':
+        if kind in ('http', 'ssh'):
             remote[src].append(e)
         if kind == 'write' or (kind == 'http' and dst.split(' ')[0] in ('POST', 'PUT', 'PATCH', 'DELETE')):
             writes[src].append(e)
@@ -74,6 +124,7 @@ def analyze(records, files, rules, tests=(), fixtures=()):
                     lock_sites[name, lock['Text'], f"{file}:{lock['Line']}"].append(e)
     network.analyze(functions, edge, lock_sites)
     sites = callbacks.analyze(records, functions, rules, edge, emit)
+    callbacks.mixed_methods(sites, functions, calls, emit)
     for e in edges:
         if e['kind'] == 'candidate' and not e.get('asynchronous'):
             calls[e['from']].append(e)
@@ -87,27 +138,17 @@ def analyze(records, files, rules, tests=(), fixtures=()):
     tables, states = database.analyze(records, files, functions, rules, edge, emit)
     relations.data_access(edges, emit)
     machines = lifecycle.analyze(states, functions, rules, edge, emit, tables)
-    # A state field writer must have a single entry class.
+    recovery.analyze(functions, edges, states, emit)
     background = {e['to'] for e in edges if e['kind'] == 'spawn'}
-    state_sites = defaultdict(list)
-    for field, events in states.items():
-        for event in events:
-            state_sites[event['writer']].append(dict(
-                kind='state', loc=event['loc'], **{'from': event['writer'], 'to': field}))
-    entries = defaultdict(dict)
-    for entry, fn in functions.items():
-        if not fn['HTTP'] and entry not in background:
-            continue
-        role = 'http' if fn['HTTP'] else 'background'
-        for path in paths_to(entry, calls, state_sites):
-            key = path[-1]['from'], path[-1]['to']
-            if role not in entries[key] or len(path) < len(entries[key][role]):
-                entries[key][role] = path
-    for (writer, field), by_role in entries.items():
-        if len(by_role) == 2:
-            paths = [by_role['http'], by_role['background']]
-            emit('ENTRY', writer+' / '+field, 2, [e['loc'] for path in paths for e in path],
-                 'HTTP 处理函数和后台协程均可达此写入点', paths=paths)
+    blocking = {name: list(targets) for name, targets in calls.items()}
+    for name, fn in functions.items():
+        for wait in fn.get('Waits', []):
+            e = edge(name, wait['Target'], 'wait', f"{fn['file']}:{wait['Line']}")
+            e['handler'] = wait['Handler']
+            blocking.setdefault(name, []).append(e)
+            for lock in wait['Locks'] or []:
+                lock_sites[name, lock['Text'], f"{fn['file']}:{lock['Line']}"].append(e)
+    state_entries(functions, background, states, calls, blocking, emit)
     relations.test_only(tests, functions, packages, emit)
     budgets, reports = quality.analyze(records, files, rules, edge, emit)
     requests = [e for e in edges if e['kind']=='http']
@@ -135,8 +176,8 @@ def analyze(records, files, rules, tests=(), fixtures=()):
     for (name, lock, loc), locked in lock_sites.items():
         witnesses = []
         for e in locked:
-            chain = next(paths_to(e['to'], calls, remote), [])
-            if e['kind'] == 'http' or chain:
+            chain = next(paths_to(e['to'], blocking, remote), [])
+            if e['kind'] in ('http', 'ssh') or chain:
                 witnesses.append([e] + chain)
         if witnesses:
             edge(name, lock, 'lock', loc)
@@ -161,7 +202,7 @@ def analyze(records, files, rules, tests=(), fixtures=()):
         else:
             continue
         chains = {}
-        for chain in paths_to(name, calls, writes):
+        for chain in paths_to(name, blocking, writes):
             chains.setdefault(chain[-1]['to'], chain)
         if chains:
             emit(rule, name, len(chains), [loc]+[p['loc'] for path in chains.values() for p in path],

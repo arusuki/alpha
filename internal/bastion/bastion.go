@@ -37,16 +37,16 @@ type Network interface {
 }
 
 type accessPool struct {
-	RemoteCommand func(context.Context, ShareNode, commandRequest) (commandReply, error)
+	RemoteCommand func(context.Context, ShareNode, CommandRequest) (CommandReply, error)
 	DB            *platform.Database
 	Tailscale     Network
 	accessJobs    accessQueue
+	removing      sync.Map // share ID -> keys being removed by its sole queue consumer
 }
 
 type Handler struct {
 	accessPool
 	mu           sync.Mutex
-	KeyEditor    func(context.Context, string, string) error
 	sshConfig    atomic.Pointer[sshSettings]
 	sshConfigErr error
 }
@@ -59,7 +59,6 @@ func NewHandler(db *platform.Database) *Handler {
 		h.sshConfig.Store(&cfg)
 	}
 	h.RemoteCommand = h.sshCommand
-	h.KeyEditor = h.editMemberKey
 	return h
 }
 
@@ -67,16 +66,19 @@ func IsRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/bastion/") || tailscale.IsRoute(path)
 }
 
-func Reserve(tx *sql.Tx, m members.Member) error {
-	if _, err := tx.Exec("INSERT INTO member_access(member_id,updated_at) VALUES(?,?)", m.ID, platform.Now()); err != nil {
+func (h *accessPool) Reserve(tx *sql.Tx, m members.Member) error {
+	if err := queueKeySync(tx, m.ID); err != nil {
 		return err
 	}
-	return allocate(tx, m.ID)
+	return h.allocate(tx, m.ID)
 }
 
-func allocate(tx *sql.Tx, id string) error {
+func (h *accessPool) allocate(tx *sql.Tx, id string) error {
 	_, err := tx.Exec(`UPDATE member_access SET tailscale_id=COALESCE(tailscale_id,(SELECT b.id FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id WHERE b.enabled=1 GROUP BY b.id ORDER BY count(a.member_id),b.id LIMIT 1)) WHERE member_id=?`, id)
-	return err
+	if err != nil {
+		return err
+	}
+	return h.checkKeyRemoval(tx, id)
 }
 
 type Access struct {
@@ -100,38 +102,26 @@ func (h *accessPool) Access(id string) (Access, error) {
 	return a, err
 }
 
-func (h *Handler) Apply(ctx context.Context, id, key string, remove bool) error {
+func (h *Handler) Apply(ctx context.Context, id string, remove bool) error {
+	action := revokeAccess
 	if !remove {
-		if err := h.DB.Transaction(func(tx *sql.Tx) error { return allocate(tx, id) }); err != nil {
+		action = publishAccess
+		if err := h.DB.Transaction(func(tx *sql.Tx) error { return h.allocate(tx, id) }); err != nil {
 			return err
 		}
 	}
-	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, key: key, remove: remove})
+	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, action: action})
 }
 
-func (h *Handler) applyAccess(ctx context.Context, a Access, key string, remove bool) error {
+func (h *Handler) applyAccess(ctx context.Context, a Access, remove bool) error {
 	id := a.MemberID
 	var err error
 	var problems []string
 	if err = applyInvite(ctx, h.DB, h.Tailscale, a, remove); err != nil {
 		problems = append(problems, err.Error())
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	if a.KeyState != "deleted" && (remove || a.KeyState != "ready") {
-		value := key
-		if remove {
-			value = ""
-		}
-		err = h.KeyEditor(ctx, id, value)
-		if err == nil {
-			state := "ready"
-			if remove {
-				state = "deleted"
-			}
-			err = h.DB.Transaction(func(tx *sql.Tx) error { return recordKey(tx, id, state) })
-		}
-		if err != nil {
+		if err = h.syncNodeKeys(ctx, a.TailscaleID, id, remove); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
@@ -146,7 +136,7 @@ func (h *Handler) applyAccess(ctx context.Context, a Access, key string, remove 
 }
 
 func (h *Handler) Refresh(ctx context.Context, id, resolve string, absent bool, actor string) error {
-	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, resolve: resolve, absent: absent, actor: actor, refresh: true})
+	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, resolve: resolve, absent: absent, actor: actor, action: reviewInvite})
 }
 
 func refreshInvite(ctx context.Context, db *platform.Database, network Network, a Access, resolve string, absent bool, actor string) error {

@@ -116,7 +116,7 @@ func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (l
 		if _, err := tx.Exec("UPDATE link_local SET desired=?,config=?,error='正在应用' WHERE id=1", c.Revision, raw); err != nil {
 			return err
 		}
-		// Only one apply can run under the handler lock. An older pending row
+		// Only one apply can run under linkMu. An older pending row
 		// records an interruption between external effects and the final acknowledgement.
 		if _, err := tx.Exec("UPDATE link_operations SET result='interrupted' WHERE result='pending'"); err != nil {
 			return err
@@ -216,11 +216,17 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 		if h.linkApplying.Load() == req.Config.Revision {
 			return 0, nil, httpapi.NewError(503, "worker 正在应用该配置版本，等待执行结果确认")
 		}
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		if r.Context().Err() != nil {
+		h.linkMu.Lock()
+		defer h.linkMu.Unlock()
+		targets, loadErr := linkTargets(h.db.SQL, req.Config)
+		if loadErr != nil {
+			return 0, nil, loadErr
+		}
+		op := &operation{containers: targets}
+		if h.ops.wait(r.Context(), op) != nil {
 			return 0, nil, httpapi.NewError(503, "配置请求已中断，等待重新确认执行结果")
 		}
+		defer h.ops.done(op)
 		if !req.Force {
 			var desired, applied int64
 			var saved, failure string
@@ -245,10 +251,35 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 	return 200, result, nil
 }
 
-func (h *Handler) linkStored() (link.Config, error) {
+// linkMu serializes revisions. A withdrawal also touches previously claimed
+// endpoints, including claims left by an interrupted revision.
+func linkTargets(db *sql.DB, c link.Config) ([]string, error) {
+	rows, err := db.Query("SELECT container FROM link_claims")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for _, e := range c.Local() {
+		ids = append(ids, e.Container)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func linkStored(db *sql.DB) (link.Config, error) {
 	var c link.Config
 	var raw string
-	err := h.db.SQL.QueryRow("SELECT config FROM link_local WHERE id=1").Scan(&raw)
+	err := db.QueryRow("SELECT config FROM link_local WHERE id=1 AND (desired<>applied OR EXISTS(SELECT 1 FROM link_claims))").Scan(&raw)
+	if err == sql.ErrNoRows {
+		return c, nil
+	}
 	if err == nil && raw != "" {
 		err = json.Unmarshal([]byte(raw), &c)
 	}
@@ -256,9 +287,9 @@ func (h *Handler) linkStored() (link.Config, error) {
 }
 
 func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	c, err := h.linkStored()
+	h.linkMu.Lock()
+	defer h.linkMu.Unlock()
+	c, err := linkStored(h.db.SQL)
 	if err != nil || c.Revision == 0 {
 		return
 	}
@@ -274,6 +305,16 @@ func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) 
 			return
 		}
 	}
+	targets, err := linkTargets(h.db.SQL, c)
+	if err != nil {
+		log.Printf("读取互联端点: %v", err)
+		return
+	}
+	op := &operation{containers: targets}
+	if h.ops.wait(ctx, op) != nil {
+		return
+	}
+	defer h.ops.done(op)
 	if changed != "" || action == "activate" {
 		var applied int64
 		var failure string
@@ -302,13 +343,13 @@ func (h *Handler) WatchLinks(ctx context.Context) {
 		// Register cancellation under the same lock as the last endpoint's
 		// withdrawal, including withdrawal racing subscription startup.
 		watchCtx, stop := context.WithCancel(ctx)
-		h.mu.Lock()
-		var pending bool
-		err := h.db.SQL.QueryRow("SELECT desired<>applied OR EXISTS(SELECT 1 FROM link_claims) FROM link_local").Scan(&pending)
+		h.linkMu.Lock()
+		c, err := linkStored(h.db.SQL)
+		pending := c.Revision != 0
 		if pending {
 			h.stopLinkEvents = stop
 		}
-		h.mu.Unlock()
+		h.linkMu.Unlock()
 		if err != nil {
 			stop()
 			return
@@ -361,9 +402,9 @@ func (h *Handler) WatchLinks(ctx context.Context) {
 			_ = cmd.Wait()
 		}
 		stop()
-		h.mu.Lock()
+		h.linkMu.Lock()
 		h.stopLinkEvents = nil
-		h.mu.Unlock()
+		h.linkMu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

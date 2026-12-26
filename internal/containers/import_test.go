@@ -3,7 +3,6 @@ package containers
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"fmt"
 	"io"
 	"strings"
@@ -108,7 +107,9 @@ func TestImportRejectsChangesDuringScan(t *testing.T) {
 
 func TestImportRegistrationRollback(t *testing.T) {
 	h, _, cfg := fixture(t)
-	h.Owner = func(tx *sql.Tx, id, owner string) error { return fmt.Errorf("ownership failure") }
+	if _, err := h.db.SQL.Exec("CREATE TRIGGER reject_owner BEFORE INSERT ON owners BEGIN SELECT RAISE(ABORT,'ownership failure'); END"); err != nil {
+		t.Fatal(err)
+	}
 	err := h.Import(context.Background(), ImportOptions{Endpoint: "unix:///tmp/other.sock"}, io.Discard)
 	rows, _ := h.records()
 	current, _ := h.config()

@@ -466,7 +466,7 @@ func TestContainerCredentialsSurviveServiceMountFailure(t *testing.T) {
 			path, body, wantStatus := "/api/containers/"+s.docker.c.ID+"/initialize", "{}", 200
 			query := "UPDATE managed_containers SET initialized=0,gate='/run/test-ready'"
 			if action == "create" {
-				query = "DELETE FROM managed_containers"
+				query = "DELETE FROM managed_containers; DELETE FROM owners"
 				s.docker.absent = true
 				path, body, wantStatus = "/api/containers", `{"name":"training","owner":"alice"}`, 201
 			}

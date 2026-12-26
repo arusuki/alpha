@@ -31,15 +31,15 @@ func TestShareAdmissionRequiresSSHProtocolAndOwnedDevice(t *testing.T) {
 	h.Tailscale = deviceNetwork{f, []tailscale.Device{{NodeID: "new-share", Hostname: "Share", Authorized: true, Addresses: []string{"100.64.0.3"}}}}
 	calls := 0
 	fail := true
-	h.RemoteCommand = func(ctx context.Context, s ShareNode, req commandRequest) (commandReply, error) {
+	h.RemoteCommand = func(ctx context.Context, s ShareNode, req CommandRequest) (CommandReply, error) {
 		calls++
 		if s.SSHHost != "100.64.0.3" || s.SSHPort != 2222 || req.Operation != "inspect" || !req.DiscoverConfig {
 			t.Errorf("bad admission: %+v %+v", s, req)
 		}
 		if fail {
-			return commandReply{}, httpapi.NewError(502, "SSH 认证失败")
+			return CommandReply{}, httpapi.NewError(502, "SSH 认证失败")
 		}
-		return commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: 9765, ControlURL: "http://10.0.0.1:8765", Keys: map[string]string{}}, nil
+		return CommandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: 9765, ControlURL: "http://10.0.0.1:8765", Keys: map[string]string{}}, nil
 	}
 	dispatch := func(body string) error {
 		r := httptest.NewRequest("PUT", "/api/bastion/tailscale/new-share", strings.NewReader(body))
@@ -90,12 +90,12 @@ func TestShareAddressChangeChecksReferencesAfterSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Tailscale = deviceNetwork{f, []tailscale.Device{{NodeID: "node-a", Hostname: "Node A", Authorized: true, Addresses: []string{"100.64.0.3"}}}}
-	h.RemoteCommand = func(_ context.Context, s ShareNode, _ commandRequest) (commandReply, error) {
+	h.RemoteCommand = func(_ context.Context, s ShareNode, _ CommandRequest) (CommandReply, error) {
 		// Registration can assign the share while SSH admission is in progress.
 		if _, err := h.DB.SQL.Exec("UPDATE member_access SET tailscale_id=? WHERE member_id=?", s.ID, member.ID); err != nil {
 			t.Fatal(err)
 		}
-		return commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: 9765, ControlURL: s.ControlURL, Keys: map[string]string{}}, nil
+		return CommandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: 9765, ControlURL: s.ControlURL, Keys: map[string]string{}}, nil
 	}
 	r := httptest.NewRequest("PUT", "/api/bastion/tailscale/node-a", strings.NewReader(`{"enabled":true,"ssh_host":"100.64.0.3"}`))
 	r.Header.Set("Content-Type", "application/json")
@@ -115,7 +115,7 @@ func TestShareDiscoveryValidatesConfigAndProtectsReferencedPort(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			h, f, member := fixture(t)
 			h.Tailscale = deviceNetwork{f, []tailscale.Device{{NodeID: "node-a", Hostname: "Node A", Authorized: true, Addresses: []string{"100.64.0.2"}}}}
-			reply := commandReply{Version: keyFormat, ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: "http://10.0.0.9:8765", Keys: map[string]string{}}
+			reply := CommandReply{Version: keyFormat, ListenHost: "100.64.0.2", StatusPort: 9765, ControlURL: "http://10.0.0.9:8765", Keys: map[string]string{}}
 			switch kind {
 			case "port-zero":
 				reply.StatusPort = 0
@@ -149,7 +149,7 @@ func TestShareDiscoveryValidatesConfigAndProtectsReferencedPort(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.RemoteCommand = func(_ context.Context, _ ShareNode, req commandRequest) (commandReply, error) {
+			h.RemoteCommand = func(_ context.Context, _ ShareNode, req CommandRequest) (CommandReply, error) {
 				if req.Operation != "inspect" || !req.DiscoverConfig {
 					t.Fatalf("not discovering config: %+v", req)
 				}
@@ -190,7 +190,7 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 		t.Fatal(err)
 	}
 	register := func(name string) members.Member {
-		m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: name, SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, Reserve)
+		m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: name, SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, h.Reserve)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -205,7 +205,7 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 	var mu sync.Mutex
 	pools := map[string]keySnapshot{}
 	ensures := map[string]int{}
-	h.RemoteCommand = func(ctx context.Context, s ShareNode, req commandRequest) (commandReply, error) {
+	h.RemoteCommand = func(ctx context.Context, s ShareNode, req CommandRequest) (CommandReply, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		v, ok := pools[s.ID]
@@ -237,7 +237,7 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 		for id, key := range v.Keys {
 			copy[id] = key
 		}
-		return commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: s.ControlURL, Keys: copy}, nil
+		return CommandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: s.ControlURL, Keys: copy}, nil
 	}
 	if err = h.SyncKeys(context.Background()); err != nil {
 		t.Fatal(err)
@@ -264,18 +264,16 @@ func TestMemberKeysAndRevocationAreScopedToAssignedShare(t *testing.T) {
 		}
 	}
 	h.DB.SQL.Exec("UPDATE members SET status='deleting' WHERE id=?", alice.ID)
-	if err = h.editMemberKey(context.Background(), alice.ID, ""); err != nil {
+	if err = h.Apply(context.Background(), alice.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if len(pools["node-a"].Keys) != 1 {
 		t.Fatal("revoked shared key early")
 	}
-	h.DB.SQL.Exec("UPDATE member_access SET key_state='deleted' WHERE member_id=?", alice.ID)
 	h.DB.SQL.Exec("UPDATE members SET status='deleting' WHERE id=?", bob.ID)
-	if err = h.editMemberKey(context.Background(), bob.ID, ""); err != nil {
+	if err = h.Apply(context.Background(), bob.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	h.DB.SQL.Exec("UPDATE member_access SET key_state='deleted' WHERE member_id=?", bob.ID)
 	if len(pools["node-a"].Keys) != 0 || len(pools["node-b"].Keys) != 1 {
 		t.Fatal("revocation crossed share nodes")
 	}
@@ -325,7 +323,7 @@ func TestSSHClientUsesWorkerIdentityAndRejectsBadReply(t *testing.T) {
 	if !strings.Contains(args, "-l alpha-worker") || !strings.Contains(args, "StrictHostKeyChecking=accept-new") || !strings.Contains(args, "ClearAllForwardings=yes") || strings.Contains(args, "-l root") {
 		t.Fatal(args)
 	}
-	good := commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: "http://10.0.0.1:8765", Keys: map[string]string{}}
+	good := CommandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: "http://10.0.0.1:8765", Keys: map[string]string{}}
 	if err := checkReply(s, good); err != nil {
 		t.Fatal(err)
 	}
@@ -348,8 +346,8 @@ func TestSSHClientUsesWorkerIdentityAndRejectsBadReply(t *testing.T) {
 		}
 	}
 	h, _, _ := fixture(t)
-	h.RemoteCommand = func(context.Context, ShareNode, commandRequest) (commandReply, error) {
-		return commandReply{}, errors.New("offline")
+	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) {
+		return CommandReply{}, errors.New("offline")
 	}
 	keys, problem, err := h.keyPool(context.Background())
 	if err != nil || len(keys) != 0 || !strings.Contains(problem, "offline") {
@@ -379,7 +377,7 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h.RemoteCommand = func(ctx context.Context, s ShareNode, _ commandRequest) (commandReply, error) {
+			h.RemoteCommand = func(ctx context.Context, s ShareNode, _ CommandRequest) (CommandReply, error) {
 				if !h.mu.TryLock() {
 					t.Fatal("held pool lock during SSH verification")
 				}
@@ -396,7 +394,7 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 					}
 					before.Enabled = false
 				}
-				return commandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: s.ControlURL, Keys: map[string]string{}}, nil
+				return CommandReply{Version: keyFormat, ListenHost: s.SSHHost, StatusPort: s.StatusPort, ControlURL: s.ControlURL, Keys: map[string]string{}}, nil
 			}
 			r := httptest.NewRequest("PUT", "/api/bastion/tailscale/node-a", strings.NewReader(`{"enabled":true}`))
 			r.Header.Set("Content-Type", "application/json")

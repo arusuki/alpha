@@ -29,6 +29,7 @@ import (
 
 type Control struct {
 	closeOnce     sync.Once
+	linkMutations sync.Map        // link.Ref being deleted, released or reassigned
 	linkRetries   map[string]bool // protected by linkMu
 	linkWake      chan struct{}
 	linkMu        sync.Mutex
@@ -77,7 +78,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, Members: members.NewHandler(db), transport: transport, client: &http.Client{
+	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, transport: transport, client: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -122,6 +123,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 func (h *Control) Close() { h.closeOnce.Do(h.shutdown) }
 
 func (h *Control) shutdown() {
+	h.stopProvision()
 	if h.linkCancel != nil {
 		h.linkCancel()
 		<-h.linkDone
@@ -140,10 +142,6 @@ func (h *Control) shutdown() {
 		<-h.releaseDone
 	}
 	h.Updates.Close()
-	if h.provisionCancel != nil {
-		h.provisionCancel()
-		<-h.provisionDone
-	}
 	h.transport.CloseIdleConnections()
 	h.lockfile.Close()
 }
@@ -332,19 +330,33 @@ func proxyOperation(h *Control, w http.ResponseWriter, r *http.Request, user pla
 	if !operational(path) {
 		return httpapi.NewError(404, "此接口不属于节点操作 API")
 	}
-	if r.Method == "POST" && len(parts) == 5 && parts[2] == "containers" && (parts[4] == "delete" || parts[4] == "release") {
-		h.linkMu.Lock()
-		defer h.linkMu.Unlock()
-		if err := h.checkLinkEndpoint(n.ID, parts[3]); err != nil {
-			return err
-		}
-	}
-	gate, err := h.validateOwner(w, r, path, n.ID)
+	owner, container, err := proxyOwner(w, r, path)
 	if err != nil {
 		return err
 	}
-	if gate != nil {
-		defer gate.Unlock()
+	if r.Method == "POST" && len(parts) == 5 && parts[2] == "containers" && (parts[4] == "delete" || parts[4] == "release") {
+		container = parts[3]
+	}
+	if container != "" {
+		ref := link.Ref{Node: n.ID, Container: container}
+		if _, busy := h.linkMutations.LoadOrStore(ref, true); busy {
+			return httpapi.NewError(409, "容器正在修改，请稍后重试")
+		}
+		defer h.linkMutations.Delete(ref)
+		h.linkMu.Lock()
+		err = h.checkLinkEndpoint(n.ID, container)
+		h.linkMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	if owner != "" {
+		member, ctx, err := h.validateOwner(r.Context(), owner, n.ID)
+		if err != nil {
+			return err
+		}
+		defer h.endMember(member)
+		r = r.WithContext(ctx)
 	}
 	h.proxy(w, r, n, path, user)
 	return nil
@@ -464,50 +476,55 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 }
 
 // Owners are stable central member usernames, not platform login accounts.
-func (h *Control) validateOwner(w http.ResponseWriter, r *http.Request, path, nodeID string) (*sync.Mutex, error) {
+func proxyOwner(w http.ResponseWriter, r *http.Request, path string) (owner, container string, err error) {
 	if !(path == httpapi.ContainersPath && r.Method == "POST") && !(path == httpapi.OwnersPath && r.Method == "PUT") {
-		return nil, nil
+		return "", "", nil
 	}
 	value, err := httpapi.RequestBody(w, r)
 	if err != nil {
-		return nil, err
-	}
-	if path == httpapi.OwnersPath {
-		if err := h.checkLinkEndpoint(nodeID, httpapi.FieldString(value, "container_id")); err != nil {
-			return nil, err
-		}
+		return "", "", err
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {
-		return nil, err
+		return "", "", err
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
-	owner := httpapi.FieldString(value, "owner")
+	owner = httpapi.FieldString(value, "owner")
+	if path == httpapi.OwnersPath {
+		return owner, httpapi.FieldString(value, "container_id"), nil
+	}
 	if owner == "" {
-		if path == httpapi.ContainersPath {
-			return nil, httpapi.NewError(400, "请选择总控已登记的所属用户")
-		}
-		return nil, nil
+		return "", "", httpapi.NewError(400, "请选择总控已登记的所属用户")
 	}
-	var memberID string
-	err = h.DB.SQL.QueryRow("SELECT id FROM members WHERE username=? AND status='active'", owner).Scan(&memberID)
-	if err != nil && err != sql.ErrNoRows {
-		return nil, err
-	}
-	if err == sql.ErrNoRows {
-		return nil, httpapi.NewError(400, "所属用户必须是总控已登记的使用者标识")
-	}
-	gate := h.memberGate(memberID)
-	if !gate.TryLock() {
-		return nil, httpapi.NewError(409, "使用者资源或权限正在修改，请稍后重试")
-	}
+	return owner, "", nil
+}
 
-	if err := h.requireMemberNode(memberID, nodeID); err != nil {
-		gate.Unlock()
-		return nil, err
+func (h *Control) validateOwner(ctx context.Context, owner, nodeID string) (string, context.Context, error) {
+	var id string
+	err := h.DB.SQL.QueryRow("SELECT id FROM members WHERE username=? AND status='active'", owner).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil, httpapi.NewError(400, "所属用户必须是总控已登记的使用者标识")
 	}
-	return gate, nil
+	if err != nil {
+		return "", nil, err
+	}
+	ctx, err = h.beginMember(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	status, err := memberStatus(h.DB, id)
+	if err == nil && status != "active" {
+		err = httpapi.NewError(409, "使用者正在删除")
+	}
+	if err == nil {
+		err = h.requireMemberNode(id, nodeID)
+	}
+	if err != nil {
+		h.endMember(id)
+		return "", nil, err
+	}
+	return id, ctx, nil
 }
 
 func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path string, user platform.User) {

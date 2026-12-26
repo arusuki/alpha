@@ -12,10 +12,11 @@ async function loadToken(){
  catch(e){if(seq===tokenEpoch)$('updateTokenError').textContent=e.message;}
 }
 function renderHealth(h){
- const states={idle:'等待更新',downloading:'正在后台下载并校验，服务正常运行',restarting:'正在停止服务并启动更新器',completed:'上次更新完成',failed:'上次更新失败'};
- $('updateHealth').textContent=`${h.mode} · ${h.version} · ${h.healthy?'在线':'不可用'} · ${states[h.update_state]||h.update_state}`;
+ const states={idle:'等待更新',downloading:'正在后台下载并校验',restarting:'正在停止服务并启动更新器',verifying:'等待运维容器就绪',completed:'上次更新完成',failed:'上次更新失败'};
+ const health=h.workspace_ready===false?'在线，运维容器未就绪':h.healthy?'在线':'不可用';
+ $('updateHealth').textContent=`${h.mode} · ${h.version} · ${health} · ${states[h.update_state]||h.update_state}`;
  $('updateRelease').textContent=h.release?`最近通知：${h.release.tag} · ${h.release.repo} · ${new Date(h.release.published_at).toLocaleString()}`:'尚未收到 release 通知';
- $('updateFailure').textContent=h.update_state==='failed'?(h.error||h.result?.error||'更新失败，请检查日志'):'';
+ $('updateFailure').textContent=h.update_state==='failed'?(h.error||h.result?.error||'更新失败，请检查日志'):(h.workspace_error||'');
  $('updateDeliveryError').textContent=h.delivery_error?`版本通知失败：${h.delivery_error}`:'';
  $('updateConnectionError').textContent='';
  const recovery=h.update_state==='failed'?h.recovery:null;
@@ -25,7 +26,7 @@ function renderHealth(h){
  $('updateLogPath').textContent=recovery?`完整日志：${recovery.log_path}`:'';
  $('updatePendingPath').hidden=!recovery?.required;
  $('updatePendingPath').textContent=recovery?.required?`需要先完成人工恢复，请检查：${recovery.pending_path}`:'';
- if(h.update_state!==lastState&&['failed','completed'].includes(h.update_state))$('updateStatus').textContent='';
+ if(h.update_state!==lastState&&['failed','completed','verifying'].includes(h.update_state))$('updateStatus').textContent='';
  if(h.update_state!==lastState&&h.update_state==='completed')$('updateError').textContent='';
  lastState=h.update_state;
  if(h.pending_deliveries)$('updateRelease').textContent+=` · ${h.pending_deliveries} 条通知等待下游确认`;

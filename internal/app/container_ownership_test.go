@@ -1,15 +1,13 @@
 package app
 
 import (
-	"context"
 	"database/sql"
-	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
-	"project-alpha/internal/storage"
 )
 
 func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
@@ -53,19 +51,13 @@ func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
 		if _, err := tx.Exec("UPDATE member_container_slots SET deleted=1 WHERE member_id=?", id); err != nil {
 			return err
 		}
-		return newContainerHandler(db).UnassignOwner(tx, "bob")
+		return containers.UnassignOwner(tx, "bob")
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.SQL.Exec("UPDATE owners SET owner='carol' WHERE container_id=?", a); err != nil {
 		t.Fatal(err)
 	}
-}
-
-type unavailableServiceMounts struct{ platform.Module }
-
-func (unavailableServiceMounts) ReconcileServices(context.Context) error {
-	return errors.New("rootless unavailable")
 }
 
 func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
@@ -75,7 +67,10 @@ func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
 	}
 	defer db.SQL.Close()
 	id := strings.Repeat("a", 64)
-	m := Modules{Storage: storage.NewHandler(db), Containers: unavailableServiceMounts{}}
+	if _, err := db.SQL.Exec(`INSERT INTO node_service_settings(name,config) VALUES('rootless-docker','{"unknown":true}')`); err != nil {
+		t.Fatal(err)
+	}
+	m := Modules{Containers: containers.NewHandler(db)}
 	r := httptest.NewRequest("PUT", "/api/owners", strings.NewReader(`{"container_id":"`+id+`","owner":"alice"}`))
 	r.Header.Set("Content-Type", "application/json")
 	status, value, err := m.Dispatch(httptest.NewRecorder(), r, platform.User{Username: "admin", Role: "admin"})
@@ -83,7 +78,7 @@ func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
 		t.Fatal("saved ownership reported as failed", status, err)
 	}
 	result := value.(map[string]any)
-	if result["ok"] != true || result["owners"] != nil || !strings.Contains(result["warning"].(string), "rootless unavailable") {
+	if result["ok"] != true || result["owners"] != nil || !strings.Contains(result["warning"].(string), "服务配置损坏") {
 		t.Fatal("missing ownership or mount warning", result)
 	}
 	var owner string

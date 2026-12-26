@@ -18,45 +18,30 @@ type ImportOptions struct {
 // Import scans Docker and registers matching containers without changing them.
 // Each record, ownership overlay, settings and audit entry commit together.
 func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	original, err := h.config()
-	if err != nil {
+	op := &operation{node: true}
+	if err := h.ops.wait(ctx, op); err != nil {
 		return err
 	}
-	cfg := original
-	if opts.Endpoint != "" {
-		cfg.Endpoint = opts.Endpoint
-	}
-	if opts.BaseDir != "" {
-		cfg.BaseDir = opts.BaseDir
-	}
-	if err = cfg.validate(); err != nil {
+	defer h.ops.done(op)
+	original, err := h.config()
+	if err != nil {
 		return err
 	}
 	records, err := h.records()
 	if err != nil {
 		return err
 	}
-	if len(records) > 0 && cfg.Endpoint != original.Endpoint {
-		return fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管")
+	cfg, err := opts.config(original, len(records))
+	if err != nil {
+		return err
 	}
 	daemon, err := h.daemon(ctx, cfg.Endpoint)
 	if err != nil {
 		return err
 	}
-	refs := opts.Containers
-	if len(refs) == 0 {
-		ids, err := h.run(ctx, cfg.Endpoint, []string{"ps", "-a", "--no-trunc", "--quiet"}, "")
-		if err != nil {
-			return err
-		}
-		refs = strings.Fields(ids)
-		for _, id := range refs {
-			if !fullID.MatchString(id) {
-				return fmt.Errorf("Docker 容器列表未返回完整 ID")
-			}
-		}
+	refs, err := h.importRefs(ctx, cfg.Endpoint, opts.Containers)
+	if err != nil {
+		return err
 	}
 	managed := map[string]Record{}
 	for _, r := range records {
@@ -138,4 +123,33 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 		return fmt.Errorf("%d 个容器未通过导入检查；已成功导入的记录保留", failed)
 	}
 	return nil
+}
+
+func (h dockerClient) importRefs(ctx context.Context, endpoint string, refs []string) ([]string, error) {
+	if len(refs) == 0 {
+		ids, err := h.run(ctx, endpoint, []string{"ps", "-a", "--no-trunc", "--quiet"}, "")
+		if err != nil {
+			return nil, err
+		}
+		refs = strings.Fields(ids)
+		for _, id := range refs {
+			if !fullID.MatchString(id) {
+				return nil, fmt.Errorf("Docker 容器列表未返回完整 ID")
+			}
+		}
+	}
+	return refs, nil
+}
+
+func (opts ImportOptions) config(cfg Config, count int) (Config, error) {
+	if opts.Endpoint != "" {
+		if count > 0 && opts.Endpoint != cfg.Endpoint {
+			return cfg, fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管")
+		}
+		cfg.Endpoint = opts.Endpoint
+	}
+	if opts.BaseDir != "" {
+		cfg.BaseDir = opts.BaseDir
+	}
+	return cfg, cfg.validate()
 }

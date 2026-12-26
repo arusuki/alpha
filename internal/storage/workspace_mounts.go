@@ -10,13 +10,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"project-alpha/internal/platform"
 )
 
 const (
-	opsName     = "project-alpha-ops"
 	opsLabel    = "project-alpha.storage-workspace"
 	planLabel   = opsLabel + ".mounts"
-	opsEndpoint = "unix:///var/run/docker.sock"
 	opsHelper   = "/opt/alpha-workspace"
 	indexSocket = "/run/alpha-index.sock"
 )
@@ -59,7 +59,7 @@ type inspectedTarget struct {
 const targetFormat = `{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},"started":{{json .State.StartedAt}},"logPath":{{json .LogPath}},"driver":{{json .GraphDriver.Data}},"mounts":{{json .Mounts}},"internal":{{if index .Config.Labels "project-alpha.storage-workspace"}}true{{else}}false{{end}}}`
 
 func (node *nodeWorkspace) docker(ctx context.Context, args ...string) (string, error) {
-	return node.run(ctx, append([]string{"--host", opsEndpoint}, args...), 15)
+	return node.run(ctx, append([]string{"--host", platform.WorkspaceEndpoint}, args...), 15)
 }
 
 func (node *nodeWorkspace) inspect(ctx context.Context, ids []string) ([]workspaceTarget, error) {
@@ -163,7 +163,7 @@ func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
 		ids = ids[count:]
 	}
 	slices.SortFunc(plan.targets, func(a, b workspaceTarget) int { return strings.Compare(a.Name, b.Name) })
-	plan.image = workspaceImage()
+	plan.image = platform.WorkspaceImage()
 	hash := sha256.New()
 	fmt.Fprintln(hash, plan.image)
 	plan.prepareMounts(Filesystems())
@@ -180,13 +180,6 @@ func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
 	return plan, nil
 }
 
-func workspaceImage() string {
-	if image := os.Getenv("PROJECT_ALPHA_WORKSPACE_IMAGE"); image != "" {
-		return image
-	}
-	return "python:3.12-slim-bookworm"
-}
-
 func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 	executable, err := os.Executable()
 	if err != nil || !validMountSource(executable) || strings.HasSuffix(executable, " (deleted)") {
@@ -198,7 +191,7 @@ func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 		"--pids-limit", "32", "--memory", "128m", "--cpus", "0.25", "--log-driver", "none",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
 		"--env", "GOMAXPROCS=1", "--env", "GOMEMLIMIT=80MiB", "--mount", "type=bind,src=" + executable + ",dst=" + opsHelper + ",readonly",
-		"--detach", "--name", opsName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,
+		"--detach", "--name", platform.WorkspaceName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,
 		"--mount", "type=bind,src=" + socket + ",dst=" + indexSocket + ",readonly",
 	}
 	for _, mount := range plan.mounts {

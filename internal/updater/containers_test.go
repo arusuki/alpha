@@ -38,7 +38,10 @@ func (f *dockerFixture) recordedCalls() [][]string {
 	return slices.Clone(f.calls)
 }
 
-func noDeployedServices(_ context.Context, _ string, args []string, _ []byte) ([]byte, error) {
+func noDeployedServices(_ context.Context, endpoint string, args []string, _ []byte) ([]byte, error) {
+	if endpoint == platform.WorkspaceEndpoint && slices.Equal(args, []string{"image", "inspect", "--format", "{{.Id}}", platform.WorkspaceImage()}) {
+		return []byte("sha256:" + strings.Repeat("d", 64)), nil
+	}
 	if len(args) > 1 && slices.Equal(args[:2], []string{"container", "ls"}) {
 		return nil, nil
 	}
@@ -73,6 +76,9 @@ func (f *dockerFixture) run(ctx context.Context, endpoint string, args []string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, slices.Clone(args))
+	if endpoint == platform.WorkspaceEndpoint {
+		return noDeployedServices(ctx, endpoint, args, input)
+	}
 	if endpoint != f.endpoint {
 		f.t.Fatal(endpoint)
 	}
@@ -276,6 +282,9 @@ func TestServicesOnlyPreservesBinariesAndDatabase(t *testing.T) {
 	g := releaseServer(t, script("alpha-updater", "v0.6.0"), false)
 	if err := run(context.Background(), options{role: "worker", directory: db.Directory, binDir: dir, servicesOnly: true, docker: noDeployedServices}, g, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+	if receipt, err := serviceReceipt(db.Directory); err != nil || receipt.Tag != "v0.6.0" || receipt.State != "completed" {
+		t.Fatal("services-only did not record installation", receipt, err)
 	}
 	assertVersion(t, db, fixtureSchema)
 	for _, file := range binaries("worker") {

@@ -66,7 +66,7 @@ type memberRequest struct {
 	SSHKey        string `json:"ssh_public_key"`
 }
 
-func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u platform.User, cfg Config, id string) (int, any, error) {
+func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u platform.User, id string) (int, any, error) {
 	if u.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
@@ -85,6 +85,9 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	}
 	if r.Method != "PUT" {
 		if err := req.changeAccess(r.Context(), h, id, u.Username, r.Method == "DELETE"); err != nil {
+			if err == errBusy {
+				return 0, nil, httpapi.NewError(http.StatusLocked, err.Error())
+			}
 			return containerConflict(err)
 		}
 		return 200, map[string]bool{"ok": true}, nil
@@ -97,6 +100,15 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	}
 	var err error
 	req.SSHKey, err = sshkeys.NormalizeList(req.SSHKey)
+	if err != nil {
+		return containerConflict(err)
+	}
+	op := &operation{node: true}
+	if !h.ops.try(op) {
+		return 0, nil, httpapi.NewError(http.StatusLocked, errBusy.Error())
+	}
+	defer h.ops.done(op)
+	cfg, err := h.config()
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -133,6 +145,12 @@ func memberDeleted(db *sql.DB, id, name string) (bool, error) {
 }
 
 func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor string, remove bool) error {
+	op := &operation{member: id}
+	target, err := h.reserveOwner(op, req.Username)
+	if err != nil {
+		return err
+	}
+	defer h.ops.done(op)
 	deleted, err := memberDeleted(h.db.SQL, id, req.Username)
 	if err != nil {
 		return err
@@ -158,8 +176,17 @@ func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor
 			return err
 		}
 	}
-	if err = h.syncOwnerKeys(ctx, req.Username, id, keys); err != nil {
-		return err
+	if target.ID != "" {
+		c, err := h.verify(ctx, target)
+		if err != nil {
+			return err
+		}
+		if !c.State.Running {
+			return fmt.Errorf("容器 %s 已停止，请启动后重试公钥同步或删除", target.Name)
+		}
+		if err := h.installMemberKey(ctx, target, id, keys); err != nil {
+			return err
+		}
 	}
 	if !remove {
 		return nil
@@ -176,11 +203,7 @@ func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor
 		if count != 1 {
 			return fmt.Errorf("使用者资源已变更，请重试")
 		}
-		if h.UnassignOwner != nil {
-			if err = h.UnassignOwner(tx, req.Username); err != nil {
-				return err
-			}
-		} else if _, err = tx.Exec("UPDATE managed_containers SET owner='' WHERE owner=?", req.Username); err != nil {
+		if err := UnassignOwner(tx, req.Username); err != nil {
 			return err
 		}
 		return platform.Audit(tx, actor, "member.containers.unassign", req.Username+" / "+id)
@@ -333,31 +356,6 @@ func checkMemberContainer(c inspection, p memberPlan, id string) error {
 	}
 	if len(expected) != 0 {
 		return bad
-	}
-	return nil
-}
-
-// Clear member-marked keys before releasing ownership. If Docker is unavailable
-// or a container is stopped, keep the ownership and report a retryable failure.
-func (h *Handler) syncOwnerKeys(ctx context.Context, username, id, keys string) error {
-	records, err := h.records()
-	if err != nil {
-		return err
-	}
-	for _, record := range records {
-		if record.Owner != username {
-			continue
-		}
-		c, err := h.verify(ctx, record)
-		if err != nil {
-			return err
-		}
-		if !c.State.Running {
-			return fmt.Errorf("容器 %s 已停止，请启动后重试公钥同步或删除", record.Name)
-		}
-		if err = h.installMemberKey(ctx, record, id, keys); err != nil {
-			return err
-		}
 	}
 	return nil
 }

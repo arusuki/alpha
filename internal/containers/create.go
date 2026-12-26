@@ -224,10 +224,8 @@ func (req CreateRequest) dockerArgs(cfg Config, gate string) []string {
 }
 
 func (h *Handler) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
-	if h.CheckOwner != nil {
-		if err := h.db.Transaction(func(tx *sql.Tx) error { return h.CheckOwner(tx, "", req.Owner) }); err != nil {
-			return 0, err
-		}
+	if err := h.db.Transaction(func(tx *sql.Tx) error { return h.db.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
+		return 0, err
 	}
 	records, err := h.records()
 	if err != nil {
@@ -247,12 +245,9 @@ func (h *Handler) availablePort(ctx context.Context, cfg Config, daemon string, 
 		if e != nil {
 			return 0, e
 		}
-		owner := inspectionOwner(c)
-		if h.ReadOwner != nil {
-			owner, e = h.ReadOwner(c.ID, owner)
-			if e != nil {
-				return 0, e
-			}
+		owner, e := h.db.ContainerOwner(c.ID, inspectionOwner(c))
+		if e != nil {
+			return 0, e
 		}
 		if owner == req.Owner {
 			return 0, fmt.Errorf("该使用者在此 node 已有容器 %s，请选择领养", strings.TrimPrefix(c.Name, "/"))

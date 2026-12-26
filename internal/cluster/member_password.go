@@ -18,16 +18,6 @@ type memberPasswordNodeResult struct {
 	containers.PasswordResetResult
 }
 
-func passwordChange(w http.ResponseWriter, r *http.Request, req any, gate *sync.Mutex) error {
-	if err := httpapi.DecodeBody(w, r, req); err != nil {
-		return err
-	}
-	if !gate.TryLock() {
-		return httpapi.NewError(409, "使用者资源操作正在执行，请稍后重试")
-	}
-	return nil
-}
-
 func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "不支持该方法")
@@ -35,11 +25,11 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 	var req struct {
 		Password string `json:"password"`
 	}
-	gate := h.memberGate(id)
-	if err := passwordChange(w, r, &req, gate); err != nil {
+	ctx, err := h.beginMemberRequest(w, r, id, &req)
+	if err != nil {
 		return 0, nil, err
 	}
-	defer gate.Unlock()
+	defer h.endMember(id)
 	nodes, err := h.nodes("worker")
 	if err != nil {
 		return 0, nil, err
@@ -54,7 +44,7 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 	if err := h.DB.SQL.QueryRow("SELECT username FROM members WHERE id=?", id).Scan(&username); err != nil {
 		return 0, nil, err
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 55*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 55*time.Second)
 	defer cancel()
 	results := make([]memberPasswordNodeResult, len(nodes))
 	slots := make(chan struct{}, 8)

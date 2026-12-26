@@ -32,6 +32,128 @@ class RelationsTest(unittest.TestCase):
         self.edges = report['edges']
         return {f['rule']: f for f in report['findings']}
 
+    def test_publication_before_commit(self):
+        files = {'internal/pay/tx.go': '''package pay
+import db "database/sql"
+type Cache struct { items map[int]int; wake chan int; version int }
+func atomic(run func(*db.Tx) error) error {return run(nil)}
+func register(run func(*db.Tx) error) {}
+func (v *Cache) apply() error {
+    scratch := map[int]int{}
+    register(func(*db.Tx) error {close(v.wake); return nil})
+    err := atomic(func(t *db.Tx) error {
+        scratch[7]++
+        { v := Cache{}; delete(v.items,1) }
+        defer func(){scratch[0]++}()
+        EFFECT
+        _, e := t.Exec("UPDATE receipts SET value=3")
+        return e
+    })
+    if err!=nil{return err}
+    v.items = scratch
+    v.wake <- 1
+    return nil
+}''', 'internal/pay/schema.sql': 'CREATE TABLE receipts(value INTEGER);'}
+        name = 'internal/pay/tx.go'
+        template = files[name]
+        files[name] = template.replace('EFFECT', 'delete(v.items,2); v.items[1]=3; v.version=4; select{case v.wake<-2:default:}')
+        hit = self.scan(files)['TX_PUBLISH']
+        self.assertEqual((hit['subject'], hit['score']), ('pay.Cache.apply', 4))
+        self.assertIn('v.items', hit['detail'])
+        self.assertIn('v.wake', hit['detail'])
+        files[name] = template.replace('EFFECT', '')
+        self.assertNotIn('TX_PUBLISH', self.scan(files))
+
+    def test_named_transaction_follows_actual_argument(self):
+        files = {
+            'internal/pay/store.go': '''package pay
+import "database/sql"
+type Cache struct { rev int }
+func (c *Cache) write(*sql.Tx) error {c.rev++; return nil}
+func (c *Cache) read(*sql.Tx) error {return nil}
+''',
+            'internal/pay/batch.go': '''package pay
+import "database/sql"
+func atomic(fn func(*sql.Tx)error) error {return fn(nil)}
+func save(c *Cache) error {return atomic(c.write)}
+func load(c *Cache) error {return atomic(c.read)}''',
+        }
+        self.scan(files)
+        hits = [f for f in self.findings if f['rule']=='TX_PUBLISH']
+        self.assertEqual([f['subject'] for f in hits], ['pay.save'])
+        self.assertEqual(hits[0]['locations'], ['internal/pay/batch.go:4', 'internal/pay/store.go:4'])
+
+    def test_acknowledgement_requires_related_work_and_unchecked_error(self):
+        source = '''package billing
+import errs "errors"
+func work() error { db.Query("SELECT phase FROM receipts"); return nil }
+func cleanup() error { db.Exec("DELETE FROM receipts"); return nil }
+func other() error { db.Query("SELECT phase FROM archive"); return nil }
+func finish() error { db.Exec("UPDATE receipts SET phase='done' WHERE phase='active'"); return nil }
+func reconcile(cancelled bool) error { BODY }
+'''
+        def scan(body):
+            return self.scan({
+                'internal/billing/events.go': source.replace('BODY', body),
+                'internal/billing/schema.sql': 'CREATE TABLE receipts(phase TEXT); CREATE TABLE archive(phase TEXT);',
+            })
+        for body in [
+            'e:=work(); if cancelled{return e}; return errs.Join(e,finish())',
+            'return errs.Join(work(),finish())',
+            'e:=work(); done:=finish(); return errs.Join(e,done)',
+            'e:=work(); finish(); return e',
+        ]:
+            with self.subTest(body=body):
+                hit = scan(body)['STATE_ACK_ERROR']
+                self.assertEqual(hit['subject'], 'billing.work / receipts.phase')
+                self.assertIn('billing.finish', hit['detail'])
+        inline = '''e:=cleanup()
+            _,done:=db.Exec("UPDATE receipts SET phase='done' WHERE phase='active'")
+            return errs.Join(e,done)'''
+        self.assertEqual(scan(inline)['STATE_ACK_ERROR']['subject'], 'billing.cleanup / receipts.phase')
+        for body in [
+            'e:=work(); if e!=nil{return e}; return finish()',
+            'e:=work(); if e==nil{return finish()}; return e',
+            'e:=other(); return errs.Join(e,finish())',
+            'if cancelled{return work()}; return finish()',
+            'e:=work(); return errs.Join(e,other())',
+        ]:
+            with self.subTest(body=body):
+                self.assertNotIn('STATE_ACK_ERROR', scan(body))
+
+    def test_trigger_copy_requires_reciprocal_column_pair(self):
+        ddl = '''
+CREATE TABLE original(id INTEGER PRIMARY KEY, title TEXT, memo TEXT);
+CREATE TABLE mirror(id INTEGER PRIMARY KEY, label TEXT);
+CREATE TRIGGER forward AFTER UPDATE ON original WHEN NEW.title <> 'begin' BEGIN
+  INSERT INTO mirror(id,label) VALUES(NEW.id,NEW.title)
+  ON CONFLICT(id) DO UPDATE SET label=excluded.label;
+END;
+CREATE TRIGGER backward AFTER UPDATE ON mirror BEGIN
+  UPDATE original SET "title" = NEW."label" WHERE id=NEW.id;
+END;'''
+        files = {'internal/catalog/catalog.go':'package catalog', 'internal/catalog/schema.sql':ddl}
+        self.assertEqual(self.scan(files)['DB_MIRROR']['subject'], 'mirror.label ↔ original.title')
+        for alt in ['memo = NEW.label', 'title = upper(NEW.label)', "title = 'NEW.label'"]:
+            files['internal/catalog/schema.sql'] = ddl.replace('"title" = NEW."label"', alt)
+            self.assertNotIn('DB_MIRROR', self.scan(files))
+
+    def test_field_method_and_external_direct_call(self):
+        template = '''package catalog
+type Store struct{}
+func (s Store) persist(){}
+func (s Store) internal(){s.persist()}
+type Hooks struct{ save func() }
+func setup(s Store) Hooks {return Hooks{save:s.persist}}
+func invoke(h Hooks){h.save()}
+func use(s Store){DIRECT}
+'''
+        def scan(code):
+            return self.scan({'internal/catalog/store.go':template.replace('DIRECT', code)})
+        self.assertEqual(scan('s.persist()')['CALLBACK_MIXED']['subject'], 'catalog.Hooks.save / catalog.Store.persist')
+        self.assertNotIn('CALLBACK_MIXED', scan('s.internal()'))
+        self.assertNotIn('CALLBACK_MIXED', scan('h:=setup(s); h.save=s.internal; s.persist()'))
+
     def test_new_table_external_read_and_query_interface(self):
         files = {
             'internal/billing/schema.sql': 'CREATE TABLE invoices (id INTEGER, amount INTEGER);',

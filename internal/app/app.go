@@ -252,7 +252,7 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 	defer proxy.Close()
 	storageHandler := storage.NewHandler(db)
 	defer storageHandler.Close()
-	storageHandler.Start(ctx)
+	storageHandler.Start(ctx, updateManager.WorkspaceStatus)
 	var watcher *process.Watcher
 	if source, err := process.Dial(cfg.tetragonSocket); err != nil {
 		log.Printf("未启用容器进程监控：%v", err)
@@ -267,7 +267,7 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 		value.GPU = gpuMonitor.Summary()
 		return value, err
 	}}
-	containerHandler := newContainerHandler(db)
+	containerHandler := containers.NewHandler(db)
 	linkCtx, stopLinks := context.WithCancel(ctx)
 	linksDone := make(chan struct{})
 	go func() {

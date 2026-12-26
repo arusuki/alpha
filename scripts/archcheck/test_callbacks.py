@@ -117,6 +117,32 @@ func save(){}
         self.assertIn(('demo.Impl.Invoke', 'demo.App.Handle#a.run.arg0', 'callback'), self.edges)
         self.assertFalse(self.findings)
 
+    def test_optional_callback_guards_are_per_invocation(self):
+        sites = self.scan("""package demo
+func first() bool {return true}
+func second() bool {return false}
+func unknown() func() bool
+func setup(){
+    pair(nil); pair(first)
+    guard(nil); guard(first); guard(second)
+    missing(nil); missing(first); missing(unknown())
+    overwritten(first)
+    escaped(first)
+    other(first, nil); other(first, second)
+}
+func pair(f func() bool) {if f != nil {f()}; f()}
+func guard(f func() bool) bool {return nil != f && !f()}
+func missing(f func() bool) {if f != nil {f()}}
+func overwritten(f func() bool) {if f != nil {f=nil; f()}}
+func escaped(f func() bool) {p:=&f; if f != nil {*p=nil; f()}}
+func other(f, g func() bool) {if f != nil {g()}}
+""")
+        self.assertEqual([s['status'] for s in sites],
+                         ['resolved', 'unknown', 'ambiguous', 'unknown', 'unknown', 'unknown', 'unknown'])
+        self.assertEqual(sites[0]['targets'], ['demo.first'])
+        self.assertEqual(sites[2]['targets'], ['demo.first', 'demo.second'])
+        self.assertTrue(sites[3]['gaps'])
+
     def test_nil_and_indexed_dispatch_are_unresolved(self):
         sites = self.scan("""package demo
 func ready(){}

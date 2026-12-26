@@ -159,7 +159,7 @@ func (c ServiceConfig) save(db *platform.Database, name, actor string) error {
 
 // Resolve labels to exactly one immutable ID, then recheck it with inspect.
 // A missing service is a deployment error; the web API never creates a substitute.
-func (h *Handler) resolveService(ctx context.Context, endpoint, name string) (inspection, error) {
+func (h dockerClient) resolveService(ctx context.Context, endpoint, name string) (inspection, error) {
 	raw, err := h.run(ctx, endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + name, "--format", "{{.ID}}"}, "")
 	if err != nil {
 		return inspection{}, err
@@ -270,7 +270,7 @@ func (h *Handler) applyDRAMConfig(ctx context.Context, endpoint string, service 
 	return err
 }
 
-func (h *Handler) verifyDRAMStarted(ctx context.Context, endpoint, id string) error {
+func (h dockerClient) verifyDRAMStarted(ctx context.Context, endpoint, id string) error {
 	// Catch immediate startup failures before reporting success.
 	timer := time.NewTimer(300 * time.Millisecond)
 	defer timer.Stop()

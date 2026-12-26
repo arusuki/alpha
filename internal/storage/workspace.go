@@ -51,7 +51,7 @@ const sessionFormat = `{{.Id}} {{.State.Status}} {{index .Config.Labels "project
 
 // Never adopt or remove another worker's container.
 func (node *nodeWorkspace) existing(ctx context.Context, owner string) (*workspaceSession, error) {
-	out, err := node.docker(ctx, "container", "inspect", "--format", sessionFormat, opsName)
+	out, err := node.docker(ctx, "container", "inspect", "--format", sessionFormat, platform.WorkspaceName)
 	if err != nil {
 		if strings.Contains(err.Error(), "No such container") || strings.Contains(err.Error(), "No such object") {
 			return nil, nil

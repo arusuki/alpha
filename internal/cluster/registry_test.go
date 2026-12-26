@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"project-alpha/internal/bastion"
 	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
@@ -106,7 +107,12 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 		}
 	}()
 	f.control.Bastion.Tailscale = registryNetwork{release}
-	f.control.Bastion.KeyEditor = func(context.Context, string, string) error { return nil }
+	f.control.Bastion.RemoteCommand = func(_ context.Context, _ bastion.ShareNode, req bastion.CommandRequest) (bastion.CommandReply, error) {
+		if req.Operation != "ensure" || len(req.Keys) != 1 {
+			t.Errorf("unexpected key operation %s", req.Operation)
+		}
+		return bastion.CommandReply{}, nil
+	}
 	if _, err := f.db.SQL.Exec(`INSERT INTO bastion_tailscale VALUES('device','network',1,'100.64.0.2',22,8765,'http://10.0.0.1:8765')`); err != nil {
 		t.Fatal(err)
 	}

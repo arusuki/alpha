@@ -400,7 +400,7 @@ func (u *updateRun) plan(ctx context.Context, g github, out io.Writer) (bool, er
 		fmt.Fprintf(out, "更新：%s\n", filepath.Join(u.binDir, f.destination))
 	}
 	if u.role == "worker" {
-		fmt.Fprintln(out, "更新已部署的节点服务容器：Tetragon、DRAM、Rootless Docker；保留部署参数和启停状态。")
+		fmt.Fprintf(out, "准备节点运维镜像 %s，更新已部署的 Tetragon、DRAM、Rootless Docker，保留部署参数和启停状态。\n", platform.WorkspaceImage())
 	}
 	return !u.check, nil
 }
@@ -561,8 +561,15 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 	}
 	containers := u.containers
 	if o.servicesOnly && len(containers.Updates) == 0 {
-		fmt.Fprintln(out, "服务容器已同步，无需停服或重建容器。")
-		return servicesCompleted(o.directory, r.Tag)
+		fmt.Fprintln(out, "服务容器无需重建，等待运行中的 worker 验收运维容器。若已停服，请按原配置启动 worker。")
+		if err := writeServiceSync(o.directory, r.Tag, "completed"); err != nil {
+			return err
+		}
+		if o.prepare != nil {
+			// No handoff follows a live, services-only update.
+			return WriteJSON(filepath.Join(o.directory, "update-result.json"), ServiceResult{State: "verifying", Tag: r.Tag})
+		}
+		return nil
 	}
 	if o.prepare != nil {
 		return u.savePreparation(out)
@@ -626,9 +633,11 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 		return err
 	}
 	if o.role == "worker" {
-		if err = servicesCompleted(o.directory, r.Tag); err != nil {
+		if err = writeServiceSync(o.directory, r.Tag, "completed"); err != nil {
 			return fmt.Errorf("服务容器已更新，但保存同步结果失败：%w", err)
 		}
+		fmt.Fprintf(out, "已安装 %s，请按原配置启动 worker，等待节点运维容器通过启动检查。\n", r.Tag)
+		return nil
 	}
 	fmt.Fprintf(out, "已更新至 %s；请按原配置启动 %s 服务。\n", r.Tag, o.role)
 	return nil

@@ -179,7 +179,11 @@ func TestInterconnectCanceledQueuedApplyDoesNotStart(t *testing.T) {
 		helpers.Add(1)
 		return link.Status{Protocol: link.Protocol, Applied: req.Config.Revision}, nil
 	}
-	h.mu.Lock()
+	op := &operation{node: true}
+	if !h.ops.try(op) {
+		t.Fatal("node busy")
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	r := httptest.NewRequest("POST", link.WorkerPath, bytes.NewBufferString(httpapi.JSONText(link.Request{Operation: "apply", Config: c}))).WithContext(ctx)
 	r.Header.Set("Content-Type", "application/json")
@@ -189,11 +193,16 @@ func TestInterconnectCanceledQueuedApplyDoesNotStart(t *testing.T) {
 		result <- err
 	}()
 	cancel()
-	h.mu.Unlock()
-	var apiErr *httpapi.Error
-	if err := <-result; !errors.As(err, &apiErr) || apiErr.Status != 503 || helpers.Load() != 0 {
-		t.Fatal("canceled queued apply started external effects", err, helpers.Load())
+	select {
+	case err := <-result:
+		var apiErr *httpapi.Error
+		if !errors.As(err, &apiErr) || apiErr.Status != 503 || helpers.Load() != 0 {
+			t.Fatal(err, helpers.Load())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled request waited for another operation")
 	}
+	h.ops.done(op)
 	if _, err := h.linkApply(context.Background(), c, "admin"); err != nil {
 		t.Fatal("a later retry could not apply the intention", err)
 	}
@@ -226,5 +235,39 @@ func TestInterconnectInterruptedApplyIsNotInFlightAfterRestart(t *testing.T) {
 	}
 	if applied != c.Revision || applies != 1 || interrupted != 1 || recovered.linkApplying.Load() != 0 {
 		t.Fatal("interrupted durable intent remained stuck as in-flight", applied, applies, interrupted, recovered.linkApplying.Load())
+	}
+}
+
+func TestInterconnectWithdrawalProtectsOldClaimsOnly(t *testing.T) {
+	h, f, _ := fixture(t)
+	adopt(t, h)
+	bob, _ := addSecondContainer(t, h, f)
+	c := emptyLinkConfig()
+	if _, err := h.db.SQL.Exec("INSERT INTO service_identity VALUES(1,'worker',?)", c.Node); err != nil {
+		t.Fatal(err)
+	}
+	// No endpoints in the new policy. The helper must still detach the old one.
+	if _, err := h.db.SQL.Exec("INSERT INTO link_claims(container) VALUES(?)", f.c.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body := whileBlocked(t, func(block func()) (int, string) {
+		h.linkHelper = func(_ context.Context, req link.Request) (link.Status, error) {
+			if req.Operation == "guard" {
+				block()
+			}
+			return link.Status{Protocol: link.Protocol, Applied: req.Config.Revision}, nil
+		}
+		return call(h, "POST", link.WorkerPath, httpapi.JSONText(link.Request{Operation: "apply", Config: c}), admin)
+	}, func() {
+		expectBusy(t, h, "POST", httpapi.ContainersPath+"/"+f.c.ID+"/stop", "{}")
+		if code, text := call(h, "POST", httpapi.ContainersPath+"/"+bob.c.ID+"/stop", "{}", admin); code != 200 || bob.c.State.Running {
+			t.Error(code, text)
+		}
+	})
+	if status != 200 {
+		t.Fatal(status, body)
+	}
+	if code, text := call(h, "POST", httpapi.ContainersPath+"/"+f.c.ID+"/release", `{"confirm":"alice"}`, admin); code != 200 {
+		t.Fatal(code, text)
 	}
 }

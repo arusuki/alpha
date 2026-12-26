@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -158,8 +159,6 @@ func (h *Handler) publicSSHSettings(ctx context.Context) (any, error) {
 }
 
 func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor string) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	old, err := h.sshSettings()
 	if err != nil {
 		return err
@@ -174,19 +173,45 @@ func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor st
 	if _, err = h.inspectManagedIdentity(ctx, cfg.IdentityFile); err != nil {
 		return err
 	}
+	before, err := os.Lstat(cfg.IdentityFile)
+	if err != nil {
+		return err
+	}
+	var nodes []ShareNode
 	if cfg.IdentityFile != old.IdentityFile {
 		ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		defer cancel()
-		nodes, err := h.shares()
+		nodes, err = h.shares()
 		if err != nil {
 			return err
 		}
 		// Disabled nodes may still have members, so check every configured node.
 		for _, node := range nodes {
-			if _, err = h.sshCommandWithIdentity(ctx, node, commandRequest{Operation: "inspect"}, cfg.IdentityFile); err != nil {
+			if _, err = h.sshCommandWithIdentity(ctx, node, CommandRequest{Operation: "inspect"}, cfg.IdentityFile); err != nil {
 				return httpapi.NewError(409, fmt.Sprintf("SSH 配置未保存：分享节点 %s 校验失败。请先在所有 share node 授权候选公钥并核对主机信任：%v", node.Name, err))
 			}
 		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cfg.IdentityFile != old.IdentityFile {
+		current, err := h.shares()
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(nodes, current) {
+			return httpapi.NewError(409, "校验期间分享节点已变化，请重新载入")
+		}
+	}
+	if err := h.checkManagedIdentity(cfg.IdentityFile); err != nil {
+		return err
+	}
+	current, err := os.Lstat(cfg.IdentityFile)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, current) || before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime()) {
+		return httpapi.NewError(409, "校验期间 SSH 身份已变化，请重新载入")
 	}
 	err = h.DB.Transaction(func(tx *sql.Tx) error {
 		result, err := tx.Exec("UPDATE bastion_ssh_settings SET identity_file=?,revision=revision+1 WHERE id=1 AND revision=?", cfg.IdentityFile, cfg.Revision)

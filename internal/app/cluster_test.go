@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -55,8 +56,7 @@ func TestUnassignPreservesOtherOwnerOverrides(t *testing.T) {
 	if _, err = db.SQL.Exec("INSERT INTO owners VALUES('reassigned','bob') ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner"); err != nil {
 		t.Fatal(err)
 	}
-	h := newContainerHandler(db)
-	if err = db.Transaction(func(tx *sql.Tx) error { return h.UnassignOwner(tx, "alice") }); err != nil {
+	if err = db.Transaction(func(tx *sql.Tx) error { return containers.UnassignOwner(tx, "alice") }); err != nil {
 		t.Fatal(err)
 	}
 	var owner string

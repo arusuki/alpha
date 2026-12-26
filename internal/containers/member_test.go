@@ -1,9 +1,7 @@
 package containers
 
 import (
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +22,9 @@ func TestMemberUnassignmentRollsBackOnOwnershipFailure(t *testing.T) {
 	if status, body := memberCall(h, "PUT", id); status != 200 {
 		t.Fatalf("create %d %s", status, body)
 	}
-	h.UnassignOwner = func(*sql.Tx, string) error { return errors.New("ownership unavailable") }
+	if _, err := h.db.SQL.Exec("CREATE TRIGGER reject_clear BEFORE UPDATE ON owners WHEN NEW.owner='' BEGIN SELECT RAISE(ABORT,'ownership unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
 	if status, _ := memberCall(h, "DELETE", id); status == 200 {
 		t.Fatal("forgot ownership failure")
 	}

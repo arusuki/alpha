@@ -2,14 +2,11 @@ package containers
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
 
 	"project-alpha/internal/httpapi"
-
-	"project-alpha/internal/platform"
 )
 
 func adoptionCall(h *Handler, id, username, target string) (int, string) {
@@ -188,16 +185,6 @@ func TestDeleteFreesOwnershipButReleaseRetainsIt(t *testing.T) {
 	for _, action := range []string{"delete", "release"} {
 		t.Run(action, func(t *testing.T) {
 			h, f, _ := fixture(t)
-			if _, err := h.db.SQL.Exec("CREATE TABLE owners(container_id TEXT PRIMARY KEY,owner TEXT NOT NULL); CREATE UNIQUE INDEX one_owner ON owners(owner) WHERE owner<>''"); err != nil {
-				t.Fatal(err)
-			}
-			if err := h.db.Transaction(platform.InstallContainerOwnership); err != nil {
-				t.Fatal(err)
-			}
-			h.Owner = func(tx *sql.Tx, id, owner string) error {
-				_, err := tx.Exec("INSERT INTO owners VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner", id, owner)
-				return err
-			}
 			adopt(t, h)
 			id := strings.Repeat("6", 32)
 			if status, body := adoptionCall(h, id, "bob", f.c.ID); status != 200 {

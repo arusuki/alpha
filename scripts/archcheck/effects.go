@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"path"
 	"strings"
 )
 
@@ -81,6 +82,7 @@ func (s *source) indexTransactions(files []*ast.File) {
 // synchronous send, preserving the argument positions of forwarding wrappers.
 type requestEffect struct {
 	Method, Path       string
+	SSH                bool `json:",omitempty"`
 	MethodArg, PathArg int
 	Line               int
 	Locks              []lexeme
@@ -96,7 +98,7 @@ func (s *source) httpValue(x ast.Expr) string {
 	return expr(x)
 }
 
-func (s *source) httpEffect(f *function, x *ast.CallExpr, c call) {
+func (s *source) networkEffect(f *function, x *ast.CallExpr, c call) {
 	if c.Spawn {
 		return
 	}
@@ -107,6 +109,11 @@ func (s *source) httpEffect(f *function, x *ast.CallExpr, c call) {
 	effect := requestEffect{Line: c.Line, Locks: c.Locks, MethodArg: -1, PathArg: -1}
 	var url, verb ast.Expr
 	switch {
+	case len(x.Args) == 0 && (sel.Sel.Name == "Run" || sel.Sel.Name == "Output" || sel.Sel.Name == "CombinedOutput" || sel.Sel.Name == "Start"):
+		if !s.sshCommands[s.object(sel.X)] && !s.sshCommand(sel.X) {
+			return
+		}
+		effect.SSH = true
 	case (sel.Sel.Name == "Do" || sel.Sel.Name == "RoundTrip") && len(x.Args) == 1:
 		req := s.requests[s.object(x.Args[0])]
 		if req == nil {
@@ -153,10 +160,29 @@ func (s *source) httpEffect(f *function, x *ast.CallExpr, c call) {
 	f.Network = append(f.Network, effect)
 }
 
-func (s *source) indexHTTP(lhs, rhs ast.Expr) {
+func (s *source) sshCommand(x ast.Expr) bool {
+	c, ok := ast.Unparen(x).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	var index int
+	switch s.packageRef(c.Fun, "os/exec") {
+	case "CommandContext":
+		index = 1
+	case "Command":
+	default:
+		return false
+	}
+	return index < len(c.Args) && path.Base(s.sqlConstant(c.Args[index])) == "ssh"
+}
+
+func (s *source) indexTransport(lhs, rhs ast.Expr) {
 	obj := s.object(lhs)
 	if obj == nil {
 		return
+	}
+	if _, ok := lhs.(*ast.Ident); ok && !s.mutable[obj] && s.sshCommand(rhs) {
+		s.sshCommands[obj] = true
 	}
 	switch v := rhs.(type) {
 	case *ast.CallExpr:
@@ -169,7 +195,7 @@ func (s *source) indexHTTP(lhs, rhs ast.Expr) {
 		}
 	case *ast.UnaryExpr:
 		if v.Op == token.AND {
-			s.indexHTTP(lhs, v.X)
+			s.indexTransport(lhs, v.X)
 		}
 	case *ast.CompositeLit:
 		if s.packageRef(v.Type, "net/http/httputil") == "ReverseProxy" {

@@ -1,7 +1,7 @@
 package containers
 
 import (
-	"database/sql"
+	"context"
 	"fmt"
 	"net/http"
 
@@ -10,8 +10,7 @@ import (
 	"project-alpha/internal/sshkeys"
 )
 
-// PasswordResetResult also reports partial writes, which cannot be rolled back
-// across Docker containers. Retrying with the same password is safe.
+// A password change can succeed even when its audit write fails.
 type PasswordResetResult struct {
 	OK      bool     `json:"ok"`
 	Updated int      `json:"updated"`
@@ -38,6 +37,12 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 		return 0, nil, err
 	}
+	op := &operation{member: id}
+	record, err := h.reserveOwner(op, req.Username)
+	if err != nil {
+		return containerConflict(err)
+	}
+	defer h.ops.done(op)
 	deleted, err := memberDeleted(h.db.SQL, id, req.Username)
 	if err != nil {
 		return 0, nil, err
@@ -45,37 +50,33 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 	if deleted {
 		return 0, nil, httpapi.NewError(409, "使用者身份不匹配或已删除")
 	}
-	// Include manually assigned and adopted containers, even without a member slot.
-	records, err := h.records()
-	if err != nil {
-		return 0, nil, err
-	}
 	result := PasswordResetResult{OK: true, Errors: []string{}}
-	for _, record := range records {
-		if record.Owner != req.Username {
-			continue
-		}
-		change := func() error {
-			c, err := h.verify(r.Context(), record)
-			if err != nil {
-				return err
-			}
-			if !c.State.Running {
-				return fmt.Errorf("容器已停止，请启动后重试")
-			}
-			// Keep the secret out of argv, environment, Docker config and diagnostics.
-			if _, err = h.run(r.Context(), record.Endpoint, []string{"exec", "-i", "--user", "0", record.ID, "chpasswd"}, "root:"+req.Password+"\n"); err != nil {
-				return fmt.Errorf("密码设置失败，请检查容器状态后重试（密码未回显）")
-			}
-			result.Updated++
-			return h.db.Transaction(func(tx *sql.Tx) error {
-				return platform.Audit(tx, user.Username, "container.password.reset", record.ID)
-			})
-		}
-		if err := change(); err != nil {
-			result.OK = false
-			result.Errors = append(result.Errors, record.Name+" / "+record.ID+"："+err.Error())
-		}
+	if record.ID == "" {
+		return 200, result, nil
+	}
+	err = h.resetPassword(r.Context(), record, req.Password)
+	if err == nil {
+		result.Updated = 1
+		err = platform.Audit(h.db.SQL, user.Username, "container.password.reset", record.ID)
+	}
+	if err != nil {
+		result.OK = false
+		result.Errors = append(result.Errors, record.Name+" / "+record.ID+"："+err.Error())
 	}
 	return 200, result, nil
+}
+
+func (h dockerClient) resetPassword(ctx context.Context, record Record, password string) error {
+	c, err := h.verify(ctx, record)
+	if err != nil {
+		return err
+	}
+	if !c.State.Running {
+		return fmt.Errorf("容器已停止，请启动后重试")
+	}
+	// Keep the secret out of argv, environment, Docker config and diagnostics.
+	if _, err = h.run(ctx, record.Endpoint, []string{"exec", "-i", "--user", "0", record.ID, "chpasswd"}, "root:"+password+"\n"); err != nil {
+		return fmt.Errorf("密码设置失败，请检查容器状态后重试（密码未回显）")
+	}
+	return nil
 }

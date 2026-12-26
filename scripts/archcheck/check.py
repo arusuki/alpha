@@ -17,6 +17,10 @@ HERE = Path(__file__).resolve().parent
 # Fixed at the first scan of dcda33a. Never rebase the scale on HEAD.
 ZERO_POINT = 400
 LABELS = {
+    'TX_PUBLISH': '事务提交前修改共享状态或通知外部',
+    'STATE_ACK_ERROR': '未确认前序调用成功就推进关联状态',
+    'DB_MIRROR': '触发器双向复制字段',
+    'CALLBACK_MIXED': '同一方法混用字段回调和直接调用',
     'DB_BOUNDARY': '跨包直读业务表',
     'JS_UNUSED': '前端导出或绑定缺少生产引用',
     'JS_SHARED': '多个模块写同一状态',
@@ -67,6 +71,10 @@ LABELS = {
 
 # Offer a concrete repair and an observable acceptance criterion for each risk.
 REPAIRS = {
+    'TX_PUBLISH': '在事务中只收集局部结果。提交成功后再更新共享状态，提交失败时保留重试途径，补回滚测试。',
+    'STATE_ACK_ERROR': '区分已落库的业务失败和未提交的结果。只有确认任务结束后才清理标记，验证写入失败后仍可恢复。',
+    'DB_MIRROR': '确定字段的唯一数据源，优先通过查询读取派生值，保留唯一性和并发写入约束。',
+    'CALLBACK_MIXED': '核对回调与直调是否应共用入口，统一依赖传递方式，检查测试替换能否覆盖实际调用路径。',
     'API_UNUSED': '核对方法、路径和调用方。清理旧入口与无效测试，外部契约在 Go 源码中按方法和完整路径声明。',
     'GO_TEST_ONLY': '优先通过真实生产入口测试。仅供测试使用的辅助方法可移入测试文件。',
     'JS_API_HUB': '按资源定位调用方，先收拢同一资源的请求和状态更新，再检查页面是否只做编排。',
@@ -263,7 +271,8 @@ def render(report):
             for field, users in sorted(x.get('field_users', {}).items()):
                 out.append(f"  - 字段 `{field}` · "+'、'.join(users))
             for path in x.get('paths', []):
-                out.append('  - ' + path[0]['loc'] + ' · ' + ' → '.join([path[0]['from']]+[p['to'] for p in path]))
+                steps = [f"等待 {p['to']}（{p['handler']}）" if p['kind'] == 'wait' else p['to'] for p in path]
+                out.append('  - ' + path[0]['loc'] + ' · ' + ' → '.join([path[0]['from'], *steps]))
             if 'fields' in x:
                 out.append('  - ' + ', '.join(x['fields']))
             sites = x['locations']

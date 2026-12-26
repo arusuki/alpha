@@ -91,7 +91,10 @@ func requireEmptyPool(tx *sql.Tx) error {
 	return nil
 }
 
-func requireUnassigned(tx *sql.Tx, id string) error {
+func (h *accessPool) requireUnassigned(tx *sql.Tx, id string) error {
+	if _, busy := h.removing.Load(id); busy {
+		return httpapi.NewError(409, "节点正在移除公钥，请稍后重试")
+	}
 	var member string
 	err := tx.QueryRow("SELECT member_id FROM member_access WHERE tailscale_id=? LIMIT 1", id).Scan(&member)
 	switch err {
@@ -106,7 +109,7 @@ func requireUnassigned(tx *sql.Tx, id string) error {
 
 func (h *accessPool) removeShare(id, actor string) error {
 	return h.DB.Transaction(func(tx *sql.Tx) error {
-		if err := requireUnassigned(tx, id); err != nil {
+		if err := h.requireUnassigned(tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("DELETE FROM bastion_tailscale WHERE id=?", id); err != nil {
@@ -177,7 +180,7 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 		return e
 	}
 	if checkNode {
-		reply, e := h.RemoteCommand(ctx, candidate, commandRequest{Operation: "inspect", DiscoverConfig: true})
+		reply, e := h.RemoteCommand(ctx, candidate, CommandRequest{Operation: "inspect", DiscoverConfig: true})
 		if e != nil {
 			return e
 		}
@@ -206,7 +209,7 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 			}
 		}
 		if exists && (saved.SSHHost != candidate.SSHHost || saved.SSHPort != candidate.SSHPort || saved.StatusPort != candidate.StatusPort) {
-			if err := requireUnassigned(tx, candidate.ID); err != nil {
+			if err := h.requireUnassigned(tx, candidate.ID); err != nil {
 				return err
 			}
 		}

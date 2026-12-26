@@ -8,17 +8,7 @@ import (
 	"os"
 
 	"project-alpha/internal/containers"
-	"project-alpha/internal/platform"
 )
-
-func newContainerHandler(db *platform.Database) *containers.Handler {
-	h := containers.NewHandler(db)
-	h.CheckOwner = db.CheckContainerOwner
-	h.ReadOwner = db.ContainerOwner
-	h.Owner = db.SetContainerOwner
-	h.UnassignOwner = containers.UnassignOwner
-	return h
-}
 
 func containersCLI(ctx context.Context, args []string) error {
 	if len(args) > 0 && args[0] == "rootless-owner" {
@@ -84,5 +74,5 @@ func containersCLI(ctx context.Context, args []string) error {
 	if _, err = db.CheckMode("worker"); err != nil {
 		return err
 	}
-	return newContainerHandler(db).Import(ctx, opts, os.Stdout)
+	return containers.NewHandler(db).Import(ctx, opts, os.Stdout)
 }

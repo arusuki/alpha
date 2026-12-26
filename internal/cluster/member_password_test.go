@@ -57,10 +57,11 @@ func TestAdminMemberPasswordResetAndPartialRetry(t *testing.T) {
 		t.Fatal("viewer allowed")
 	}
 	requireStatus(t, f.request(t, "POST", path, map[string]string{"password": "short"}), 400)
-	gate := f.control.memberGate(id)
-	gate.Lock()
+	if _, err := f.control.beginMember(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
 	requireStatus(t, f.request(t, "POST", path, body), 409)
-	gate.Unlock()
+	f.control.endMember(id)
 	requireStatus(t, selfCall(f, "GET", "/api/status/alice", token, nil), 200)
 	for attempt := range 2 {
 		response := f.request(t, "POST", path, body)

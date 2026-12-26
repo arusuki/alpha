@@ -274,6 +274,9 @@ func (h *Control) linkChange(ctx context.Context, v linkView, op linkChange, u p
 		}
 	}
 	if op.Action == "attach" {
+		if _, busy := h.linkMutations.Load(op.Endpoint); busy {
+			return fmt.Errorf("容器正在修改，请稍后重试")
+		}
 		if !op.Endpoint.Valid() {
 			return fmt.Errorf("请选择完整容器身份")
 		}

@@ -32,6 +32,17 @@ def bare(t):
     return t.strip('"`[]')
 
 
+def trigger_writes(sql):
+    """Split at the keyword, ignoring BEGIN in a comment or WHEN literal."""
+    start = next(m.end() for m in TOKEN.finditer(sql) if m[0].lower() == 'begin')
+    for _, stmt in statements(sql[start:]):
+        ts = list(tokens(stmt))
+        if not ts or ts[0] not in ('update', 'insert', 'replace'):
+            continue
+        i = ts.index('into')+1 if 'into' in ts else (3 if ts[1] == 'or' else 1)
+        yield bare(ts[i]), ts
+
+
 def quote(name):
     return '"' + name.replace('"', '""') + '"'
 

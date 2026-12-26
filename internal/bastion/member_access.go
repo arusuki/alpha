@@ -12,20 +12,30 @@ import (
 	"project-alpha/internal/tailscale"
 )
 
+type accessAction uint8
+
+const (
+	publishAccess accessAction = iota + 1
+	revokeAccess
+	reviewInvite
+	ensureNodeKeys
+	cleanFreeKey
+)
+
 type accessTask struct {
-	ctx                               context.Context
-	id, key, resolve, actor           string
-	remove, absent, refresh, syncKeys bool
-	result                            chan error
+	action                          accessAction
+	ctx                             context.Context
+	id, node, entry, resolve, actor string
+	absent                          bool
+	result                          chan error
 }
 
-// Serialize before/after comparisons on a share node without holding the pool
-// lock during Tailscale requests. Unrelated share nodes progress independently.
+// One consumer per share orders invitation changes and all remote key writes.
 type accessQueue struct{ platform.WorkQueue[accessTask] }
 
 func (q *accessQueue) submit(h *Handler, job accessTask) error {
-	node := ""
-	if !job.syncKeys {
+	node := job.node
+	if job.action != ensureNodeKeys && job.action != cleanFreeKey {
 		a, err := h.Access(job.id)
 		if err != nil {
 			return err
@@ -53,8 +63,14 @@ func (job accessTask) apply(h *Handler, node string) error {
 	if err := job.ctx.Err(); err != nil {
 		return err
 	}
-	if job.syncKeys {
-		return h.syncKeys(job.ctx)
+	switch job.action {
+	case cleanFreeKey:
+		return h.cleanEntry(job.ctx, node, job.entry, job.actor)
+	case ensureNodeKeys:
+		return h.syncNodeKeys(job.ctx, node, "", false)
+	case publishAccess, revokeAccess, reviewInvite:
+	default:
+		return fmt.Errorf("无效的分享节点操作")
 	}
 	a, err := h.Access(job.id)
 	if err != nil {
@@ -63,22 +79,10 @@ func (job accessTask) apply(h *Handler, node string) error {
 	if node != a.TailscaleID {
 		return httpapi.NewError(409, "分享节点已变化，请重试")
 	}
-	if job.refresh {
+	if job.action == reviewInvite {
 		return refreshInvite(job.ctx, h.DB, h.Tailscale, a, job.resolve, job.absent, job.actor)
 	}
-	return h.applyAccess(job.ctx, a, job.key, job.remove)
-}
-
-func recordKey(tx *sql.Tx, id, state string) error {
-	switch state {
-	case "pending":
-		return accessChanged(tx.Exec("UPDATE member_access SET key_state='pending',error='',updated_at=? WHERE member_id=? AND key_state IN ('pending','ready')", platform.Now(), id))
-	case "deleted":
-		return accessChanged(tx.Exec("UPDATE member_access SET key_state='deleted',updated_at=? WHERE member_id=? AND key_state IN ('pending','ready')", platform.Now(), id))
-	case "ready":
-		return accessChanged(tx.Exec("UPDATE member_access SET key_state='ready',updated_at=? WHERE member_id=? AND key_state IN ('pending','ready')", platform.Now(), id))
-	}
-	return fmt.Errorf("无效的公钥状态 %q", state)
+	return h.applyAccess(job.ctx, a, job.action == revokeAccess)
 }
 
 func previousInvites(db *sql.DB, id string) (map[string]bool, error) {

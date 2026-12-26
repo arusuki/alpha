@@ -42,12 +42,9 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 		if e != nil {
 			return fail(e)
 		}
-		owner := inspectionOwner(c)
-		if h.ReadOwner != nil {
-			owner, e = h.ReadOwner(c.ID, owner)
-			if e != nil {
-				return fail(e)
-			}
+		owner, e := h.db.ContainerOwner(c.ID, inspectionOwner(c))
+		if e != nil {
+			return fail(e)
 		}
 		if owner == username {
 			return fail(fmt.Errorf("该使用者在此 node 已有容器 %s", strings.TrimPrefix(c.Name, "/")))
@@ -80,10 +77,8 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 		if count != 1 {
 			return fmt.Errorf("容器归属已变化，请刷新后重试")
 		}
-		if h.Owner != nil {
-			if err := h.Owner(tx, target, username); err != nil {
-				return err
-			}
+		if err := h.db.SetContainerOwner(tx, target, username); err != nil {
+			return err
 		}
 		return platform.Audit(tx, actor, "member.container.adopt", id+" / "+target)
 	})

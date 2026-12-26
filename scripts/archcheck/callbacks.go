@@ -10,6 +10,8 @@ import (
 // Binding identities are go/types objects, not field spelling. All instances
 // of a given field are joined, so a call can have multiple possible targets.
 type callbackFlow struct {
+	bodies   map[string]*ast.BlockStmt
+	escaped  map[*types.Var]bool
 	values   map[*types.Var][]binding
 	results  map[string]*types.Tuple
 	names    map[*types.Var]string
@@ -33,14 +35,17 @@ type invocation struct {
 }
 
 type dynamic struct {
-	Arguments *call `json:",omitempty"`
-	Slot      string
-	Line      int
-	Spawn     bool
-	Locks     []lexeme
-	Targets   []resolution
-	Unknown   bool
-	Gaps      []string
+	transaction bool
+	Field       bool  `json:",omitempty"`
+	Guarded     bool  `json:",omitempty"`
+	Arguments   *call `json:",omitempty"`
+	Slot        string
+	Line        int
+	Spawn       bool
+	Locks       []lexeme
+	Targets     []resolution
+	Unknown     bool
+	Gaps        []string
 }
 
 type resolution struct {
@@ -49,6 +54,8 @@ type resolution struct {
 
 func newFlow() callbackFlow {
 	return callbackFlow{
+		bodies:   map[string]*ast.BlockStmt{},
+		escaped:  map[*types.Var]bool{},
 		values:   map[*types.Var][]binding{},
 		results:  map[string]*types.Tuple{},
 		names:    map[*types.Var]string{},
@@ -202,17 +209,19 @@ func (s *source) assignments(owner string, n ast.Node) {
 
 // Record an invocation only at a call expression. A field assignment alone
 // never implies execution. Named arguments and locals retain their own scope.
-func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
+func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call, stack []ast.Node) bool {
 	obj := s.object(x.Fun)
 	if fn, ok := obj.(*types.Func); ok && len(x.Args) == 1 && s.transactions[fn] != nil {
 		arg := x.Args[0]
-		if _, literal := arg.(*ast.FuncLit); !literal {
+		if lit, literal := ast.Unparen(arg).(*ast.FuncLit); literal {
+			s.transactionEffects(f, lit.Body, c.Line)
+		} else {
 			// Bind each named transaction to that call only. SQL in inline
 			// literals is already recorded on the caller.
 			param := fn.Signature().Params().At(0)
 			slot := types.NewVar(arg.Pos(), fn.Pkg(), param.Name(), param.Type())
 			s.bind(f.Name, slot, arg)
-			d := &dynamic{Slot: f.Name + "." + fn.Name(), Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+			d := &dynamic{transaction: true, Slot: f.Name + "." + fn.Name(), Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
 			f.Dynamic = append(f.Dynamic, d)
 			s.flow.sites = append(s.flow.sites, invocation{caller: f, slot: slot, call: d})
 		}
@@ -252,7 +261,8 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call) bool {
 	if method != nil {
 		slotName += "." + method.Name()
 	}
-	d := &dynamic{Arguments: &c, Slot: slotName, Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+	d := &dynamic{Guarded: s.guardedCallback(x, stack), Arguments: &c, Slot: slotName, Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+	d.Field = slot.IsField() && method == nil
 	f.Dynamic = append(f.Dynamic, d)
 	s.flow.sites = append(s.flow.sites, invocation{f, slot, method, d, x.Args})
 	return true
@@ -296,6 +306,13 @@ func (s *source) resolveCallbacks() {
 		}
 	}
 	for _, site := range s.flow.sites {
+		if site.call.transaction {
+			for _, t := range site.call.Targets {
+				if body := s.flow.bodies[t.Target]; body != nil {
+					s.transactionEffects(site.caller, body, site.call.Line)
+				}
+			}
+		}
 		if site.call.Unknown {
 			site.caller.Unresolved++
 		}
@@ -310,6 +327,10 @@ func (s *source) resolve(site invocation, link func(*types.Func)) {
 			return
 		}
 		seen[v] = true
+		if s.flow.escaped[v] {
+			site.call.Unknown = true
+			site.call.Gaps = append(site.call.Gaps, "address-taken:"+v.Name())
+		}
 		if len(s.flow.values[v]) == 0 {
 			site.call.Unknown = true
 			site.call.Gaps = append(site.call.Gaps, "unbound:"+v.Name())
@@ -319,7 +340,10 @@ func (s *source) resolve(site invocation, link func(*types.Func)) {
 			if assertion, ok := x.(*ast.TypeAssertExpr); ok {
 				x = assertion.X
 			}
-			if id, ok := x.(*ast.Ident); ok && id.Name == "nil" {
+			if s.object(x) == types.Universe.Lookup("nil") {
+				if site.call.Guarded {
+					continue
+				}
 				site.call.Unknown = true
 				site.call.Gaps = append(site.call.Gaps, "nil:"+b.loc)
 				continue

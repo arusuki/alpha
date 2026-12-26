@@ -167,7 +167,7 @@ func TestManagementCommandRejectsShellAndMalformedRequests(t *testing.T) {
 		if err := serveCommand(s, "alpha-worker cmd", strings.NewReader(request), &output); err != nil {
 			t.Fatal(err)
 		}
-		var reply commandReply
+		var reply CommandReply
 		if err := strictJSON(output.Bytes(), &reply); err != nil {
 			t.Fatal(err)
 		}

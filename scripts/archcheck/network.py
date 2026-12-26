@@ -14,6 +14,12 @@ def analyze(functions, edge, lock_sites):
                 for target in sorted({t['Target'] for t in site['Targets'] or []}):
                     callers[target].append((name, site['Arguments']))
         for effect in fn.get('Network') or []:
+            if effect.get('SSH'):
+                file = fn['file']
+                e = edge(name, 'exec:ssh', 'ssh', f"{file}:{effect['Line']}")
+                for lock in effect['Locks'] or []:
+                    lock_sites[name, lock['Text'], f"{file}:{lock['Line']}"].append(e)
+                continue
             todo.append((name, effect, effect['Method'], effect['Path'],
                          effect['MethodArg'], effect['PathArg']))
     seen = set()

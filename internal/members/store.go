@@ -360,7 +360,7 @@ func validateProfile(fields []Field, values map[string]json.RawMessage) (map[str
 }
 
 func (s *Store) RegisterWith(req Registration, reserve func(*sql.Tx, Member) error) (Member, error) {
-	return s.registerWithToken(req, reserve, "")
+	return s.RegisterWithToken(req, reserve, "")
 }
 
 func prepareMember(req Registration) (Member, error) {
@@ -431,7 +431,7 @@ func previousRegistration(tx *sql.Tx, token string, req Registration, expected M
 
 // A registry persists this secret before sending a registration. Retrying after
 // a lost reply recovers the same member without consuming another invitation slot.
-func (s *Store) registerWithToken(req Registration, reserve func(*sql.Tx, Member) error, token string) (Member, error) {
+func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member) error, token string) (Member, error) {
 	m, err := prepareMember(req)
 	if err != nil {
 		return m, err

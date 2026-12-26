@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
+	"project-alpha/internal/registry"
 )
 
 const resourceTestKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
@@ -107,9 +110,7 @@ func TestMemberSelfServiceRetryIsolationAndUnassign(t *testing.T) {
 		if fail {
 			return 0, nil, httpapi.NewError(409, "node unavailable")
 		}
-		if created[id] == 0 {
-			created[id]++
-		}
+		created[id]++
 		return 200, map[string]any{"id": strings.Repeat("a", 64), "name": "alpha-" + id, "port": 2222, "ssh_host": "node.test"}, nil
 	})
 	nodeID := strings.Repeat("1", 32)
@@ -202,7 +203,7 @@ func TestRegistrationReservesResourcesAtomically(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.Members.Reserve)
+	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.reserveRegistration)
 	if e == nil {
 		t.Fatal("expected failure")
 	}
@@ -246,13 +247,12 @@ func TestMemberDeletionIncludesWorkersWithoutProvisioningSlots(t *testing.T) {
 
 func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	f := setup(t)
-	f.control.provisionCancel()
-	<-f.control.provisionDone
+	f.control.stopProvision()
 	// An interrupted pending item must survive close/reopen. No external resources
 	// are needed to verify that failures become explicit and the unique slot stays.
 	store := &members.Store{Database: f.db}
 	invite, _ := store.CreateInvitation("restart", 1, "admin", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
-	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.Members.Reserve)
+	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.reserveRegistration)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -315,8 +315,7 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	f := setup(t)
 	id, _ := registerResource(t, f, "alice")
 	awaitIdle(t, f, id)
-	f.control.provisionCancel()
-	<-f.control.provisionDone
+	f.control.stopProvision()
 	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES('node','node','http://localhost','token',0,'worker','10.0.0.1'); INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +342,367 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	if err != nil || a.InviteState != "unknown" {
 		t.Fatal(a, err)
 	}
-	if _, _, err := f.control.submit(t.Context(), memberAction{id: id, action: "retry"}); err == nil {
-		t.Fatal("closed provisioner accepted command")
+	requireStatus(t, f.request(t, "POST", "/api/members/"+id+"/retry", map[string]string{}), 503)
+}
+
+func TestSharedRegistrationWriter(t *testing.T) {
+	f := setup(t)
+	store := members.Store{Database: f.db}
+	invite, err := store.CreateInvitation("queue", 1, "admin", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	req := members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}
+	token := platform.RandomHex(32)
+	register := func(ctx context.Context) (members.Member, error) {
+		return f.control.Members.RegisterRegistry(ctx, req, token)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := register(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	var used int
+	if err := f.db.SQL.QueryRow("SELECT used FROM member_invitations WHERE id=?", invite.ID).Scan(&used); err != nil || used != 0 {
+		t.Fatal("canceled registration consumed quota", used, err)
+	}
+	var ids [3]string
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() {
+			m, err := register(t.Context())
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			ids[i] = m.ID
+		})
+	}
+	wg.Wait()
+	if ids[0] == "" || ids[0] != ids[1] || ids[0] != ids[2] {
+		t.Fatal("duplicate registration", ids)
+	}
+	awaitIdle(t, f, ids[0])
+	var access, work int
+	if err := f.db.SQL.QueryRow("SELECT (SELECT used FROM member_invitations WHERE id=?),(SELECT count(*) FROM member_access WHERE member_id=?),(SELECT count(*) FROM member_work WHERE member_id=?)", invite.ID, ids[0], ids[0]).Scan(&used, &access, &work); err != nil || used != 1 || access != 1 || work != 1 {
+		t.Fatal(used, access, work, err)
+	}
+	f.control.Close()
+	var api *httpapi.Error
+	if _, err := register(t.Context()); !errors.As(err, &api) || api.Status != 503 {
+		t.Fatal("registration after shutdown", err)
+	}
+}
+
+func TestBackgroundRetryIsolatesMembers(t *testing.T) {
+	f := setup(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	var aliceCalls atomic.Int32
+	w, s := worker(t, strings.Repeat("a", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
+		if u.Username == "member:alice" {
+			switch aliceCalls.Add(1) {
+			case 1:
+				return 0, nil, httpapi.NewError(409, "worker unavailable")
+			case 2:
+				close(started)
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return 0, nil, r.Context().Err()
+				}
+			default:
+				t.Error("duplicate retry")
+			}
+		}
+		return 200, map[string]any{"id": strings.Repeat("c", 64), "name": "workspace", "port": 2222}, nil
+	}))
+	add(t, f, w, s, "node")
+	id, token := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	awaitResource(t, f, id, w.ID, "failed")
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- selfCall(f, "POST", "/api/members/me/retry", token, map[string]string{}) }()
+	select {
+	case response := <-result:
+		requireStatus(t, response, 202)
+	case <-time.After(5 * time.Second):
+		t.Fatal("retry waited for worker")
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker not called")
+	}
+	requireStatus(t, selfCall(f, "GET", "/api/members/me/resources", token, nil), 200)
+	requireStatus(t, selfCall(f, "POST", "/api/members/me/retry", token, map[string]string{}), 409)
+	var conflict *httpapi.Error
+	if _, err := f.control.RegistryDispatch(t.Context(), registry.Request{Action: "retry", Token: token}); !errors.As(err, &conflict) || conflict.Status != 409 {
+		t.Fatal("registry bypassed active member", err)
+	}
+	f.control.wakeProvision()
+	requireStatus(t, f.request(t, "DELETE", "/api/members/"+id, map[string]string{}), 409)
+	requireStatus(t, f.request(t, "PUT", "/api/members/"+id+"/node-permissions", members.NodePermissions{NodeIDs: []string{}}), 409)
+	bob, _ := registerResource(t, f, "bob")
+	awaitResource(t, f, bob, w.ID, "ready")
+	unblock()
+	awaitIdle(t, f, id)
+	awaitResource(t, f, id, w.ID, "ready")
+	if aliceCalls.Load() != 2 {
+		t.Fatal(aliceCalls.Load())
+	}
+}
+
+func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	var puts, patches atomic.Int32
+	w, s := worker(t, strings.Repeat("b", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+		switch r.Method {
+		case "PUT":
+			puts.Add(1)
+			return 200, map[string]any{"id": strings.Repeat("b", 64), "name": "ready", "port": 2222}, nil
+		case "PATCH":
+			patches.Add(1)
+			return 200, map[string]bool{"ok": true}, nil
+		}
+		return 404, nil, nil
+	}))
+	add(t, f, w, s, "node")
+	ctx, err := f.control.beginMember(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer f.control.endMember(id)
+		if _, err := f.db.SQL.Exec("INSERT INTO member_key_sync VALUES(?,?,'pending',''); UPDATE member_work SET pending=1 WHERE member_id=?", id, w.ID, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.control.submit(ctx, memberJob{id: id, actor: id, action: assignContainer, choice: members.ContainerChoice{NodeID: w.ID, Mode: "create"}}); err != nil {
+			t.Fatal(err)
+		}
+		var pending bool
+		if err := f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || !pending || patches.Load() != 0 {
+			t.Fatal("assignment consumed pending work", pending, err)
+		}
+	}()
+	f.control.wakeProvision()
+	awaitIdle(t, f, id)
+	if puts.Load() != 1 || patches.Load() != 1 {
+		t.Fatal(puts.Load(), patches.Load())
+	}
+}
+
+func TestInterruptedMemberRequestResumesOnRestart(t *testing.T) {
+	for _, method := range []string{"PUT", "DELETE"} {
+		t.Run(method, func(t *testing.T) {
+			f := setup(t)
+			id, token := registerResource(t, f, "alice")
+			awaitIdle(t, f, id)
+			if method == "DELETE" {
+				if _, err := f.db.SQL.Exec("UPDATE member_access SET invite_state='deleted',key_state='deleted' WHERE member_id=?", id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			started, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			var calls atomic.Int32
+			w, s := worker(t, strings.Repeat("c", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
+				if u.ID != id || r.Method != method {
+					t.Errorf("wrong replay %s %s", u.ID, r.Method)
+				}
+				var req map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if method == "PUT" && req["mode"] != "create" {
+					t.Error("lost original choice")
+				}
+				if calls.Add(1) == 1 {
+					close(started)
+					select {
+					case <-r.Context().Done():
+					case <-release:
+					}
+					return 0, nil, httpapi.NewError(503, "interrupted")
+				}
+				return 200, map[string]any{"ok": true, "id": strings.Repeat("c", 64), "name": "recovered", "port": 2222}, nil
+			}))
+			add(t, f, w, s, "node")
+			response := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				if method == "DELETE" {
+					response <- f.request(t, "DELETE", "/api/members/"+id, map[string]string{})
+					return
+				}
+				response <- selfCall(f, "POST", "/api/members/me/containers", token, map[string]string{"mode": "create", "node_id": w.ID})
+			}()
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("worker not reached")
+			}
+			select {
+			case <-response:
+				t.Fatal("success reported before worker returned")
+			default:
+			}
+			requireStatus(t, f.request(t, "POST", "/api/members/"+id+"/token", map[string]string{}), 409)
+			stopped := make(chan struct{})
+			go func() {
+				f.control.Close()
+				close(stopped)
+			}()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("shutdown did not cancel active request")
+			}
+			select {
+			case r := <-response:
+				if r.Code == 200 {
+					t.Fatal("interrupted operation reported success")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("request not released")
+			}
+			want := "running"
+			if method == "DELETE" {
+				want = "deleting"
+			}
+			awaitResource(t, f, id, w.ID, want)
+			var pending bool
+			if err := f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || !pending {
+				t.Fatal(pending, err)
+			}
+			requireStatus(t, f.request(t, "POST", "/api/members/"+id+"/token", map[string]string{}), 503)
+			next, err := NewControl(f.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			if method == "PUT" {
+				awaitResource(t, f, id, w.ID, "ready")
+				awaitIdle(t, f, id)
+			} else {
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					var count int
+					if err := f.db.SQL.QueryRow("SELECT count(*) FROM members WHERE id=?", id).Scan(&count); err != nil {
+						t.Fatal(err)
+					}
+					if count == 0 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("deletion did not finish")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Fatal("unexpected worker calls", calls.Load())
+			}
+		})
+	}
+}
+
+func TestAssignmentWriteFailureKeepsWorkRecoverable(t *testing.T) {
+	f := setup(t)
+	id, token := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	var calls atomic.Int32
+	w, s := worker(t, strings.Repeat("d", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+		calls.Add(1)
+		return 200, map[string]any{"id": strings.Repeat("d", 64), "name": "one", "port": 2222}, nil
+	}))
+	add(t, f, w, s, "node")
+	if _, err := f.db.SQL.Exec("CREATE TRIGGER fail_ready BEFORE UPDATE ON member_node_resources WHEN NEW.state='ready' BEGIN SELECT RAISE(ABORT,'lost result'); END"); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]string{"mode": "create", "node_id": w.ID}
+	requireStatus(t, selfCall(f, "POST", "/api/members/me/containers", token, body), 500)
+	var pending bool
+	if err := f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || !pending {
+		t.Fatal("lost interrupted work", pending, err)
+	}
+	if _, err := f.db.SQL.Exec("DROP TRIGGER fail_ready"); err != nil {
+		t.Fatal(err)
+	}
+	f.control.wakeProvision()
+	awaitIdle(t, f, id)
+	awaitResource(t, f, id, w.ID, "ready")
+	before := calls.Load()
+	requireStatus(t, selfCall(f, "POST", "/api/members/me/containers", token, body), 200)
+	if before < 2 || before != calls.Load() {
+		t.Fatal("recreated a completed allocation", before, calls.Load())
+	}
+}
+
+func TestBusyWorkerKeepsAllocationQueued(t *testing.T) {
+	f := setup(t)
+	var busy atomic.Bool
+	busy.Store(true)
+	seen := make(chan struct{}, 1)
+	w, s := worker(t, strings.Repeat("e", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, _ *http.Request, _ platform.User) (int, any, error) {
+		if busy.Load() {
+			select {
+			case seen <- struct{}{}:
+			default:
+			}
+			return 0, nil, httpapi.NewError(http.StatusLocked, "worker busy")
+		}
+		return 200, map[string]any{"id": strings.Repeat("a", 64), "name": "workspace", "port": 2222}, nil
+	}))
+	add(t, f, w, s, "worker")
+	id, _ := registerResource(t, f, "alice")
+	select {
+	case <-seen:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no attempt")
+	}
+	busy.Store(false)
+	f.control.wakeProvision()
+	awaitResource(t, f, id, w.ID, "ready")
+	awaitIdle(t, f, id)
+}
+
+func TestDeleteRollbackRemainsQueued(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	if _, err := f.db.SQL.Exec("CREATE TRIGGER fail_delete BEFORE DELETE ON members BEGIN SELECT RAISE(ABORT,'lost delete'); END"); err != nil {
+		t.Fatal(err)
+	}
+	response := f.request(t, "DELETE", "/api/members/"+id, map[string]string{})
+	requireStatus(t, response, 409)
+	if !strings.Contains(response.Body.String(), "lost delete") {
+		t.Fatal(response.Body.String())
+	}
+	f.control.Close()
+	var pending bool
+	if err := f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || !pending {
+		t.Fatal("lost deletion", pending, err)
+	}
+	if _, err := f.db.SQL.Exec("DROP TRIGGER fail_delete"); err != nil {
+		t.Fatal(err)
+	}
+	control, err := NewControl(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		var count int
+		if err := f.db.SQL.QueryRow("SELECT count(*) FROM members WHERE id=?", id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("restart did not finish deletion")
 }

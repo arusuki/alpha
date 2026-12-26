@@ -55,7 +55,10 @@ func (r *RecoveryInstructions) RefreshPending() {
 }
 
 func (r ServiceResult) Valid() bool {
-	return !r.Finished.IsZero() && ((r.State == "completed" && r.Error == "" && r.Recovery == nil) || (r.State == "failed" && r.Error != ""))
+	if r.State == "verifying" {
+		return ValidateTag(r.Tag) == nil && r.Finished.IsZero() && r.Error == "" && r.Recovery == nil
+	}
+	return r.Tag == "" && !r.Finished.IsZero() && ((r.State == "completed" && r.Error == "" && r.Recovery == nil) || (r.State == "failed" && r.Error != ""))
 }
 
 func (p ServicePlan) Result(err error) ServiceResult {
@@ -81,6 +84,19 @@ func (p ServicePlan) Result(err error) ServiceResult {
 	return r
 }
 
+func (p ServicePlan) installationResult(err error) ServiceResult {
+	if err == nil && (p.Role == "worker" || p.Role == "auto") {
+		receipt, e := serviceReceipt(p.Directory)
+		if e != nil {
+			return p.Result(e)
+		}
+		if receipt.State == "completed" {
+			return ServiceResult{State: "verifying", Tag: receipt.Tag}
+		}
+	}
+	return p.Result(err)
+}
+
 // CLI and automatic installation publish the same authoritative outcome. Read-only
 // checks and database-only maintenance do not erase an unresolved update failure.
 func reportCLI(o options, out io.Writer, update func(io.Writer) error) error {
@@ -97,7 +113,7 @@ func reportCLI(o options, out io.Writer, update func(io.Writer) error) error {
 		defer log.Close()
 		err = update(io.MultiWriter(out, log))
 	}
-	result := p.Result(err)
+	result := p.installationResult(err)
 	if err != nil && log != nil {
 		fmt.Fprintln(log, result.Error)
 	}

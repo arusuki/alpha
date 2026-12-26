@@ -108,11 +108,10 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 			CurrentPassword string `json:"current_password"`
 			Password        string `json:"password"`
 		}
-		gate := h.memberGate(id)
-		if err := passwordChange(w, r, &req, gate); err != nil {
+		if _, err := h.beginMemberRequest(w, r, id, &req); err != nil {
 			return 0, nil, err
 		}
-		defer gate.Unlock()
+		defer h.endMember(id)
 		return 200, map[string]bool{"ok": true}, store.ChangePassword(id, req.CurrentPassword, req.Password)
 	}
 	if parts[2] == "/containers" {

@@ -21,8 +21,11 @@ import (
 const module = "project-alpha/"
 
 type source struct {
+	mutable           map[types.Object]bool
+	jobs              handoffs
 	transactions      map[*types.Func]*types.Var
 	transactionParams map[*types.Var]bool
+	sshCommands       map[types.Object]bool
 	requests          map[types.Object]*ast.CallExpr
 	proxies           map[types.Object]bool
 	files             *token.FileSet
@@ -84,6 +87,9 @@ type shape struct {
 }
 
 type function struct {
+	Published                           []publication    `json:",omitempty"`
+	Unchecked                           []uncheckedCalls `json:",omitempty"`
+	Waits                               []waitEdge       `json:",omitempty"`
 	request                             types.Object
 	params                              []*types.Var
 	Network                             []requestEffect
@@ -177,20 +183,17 @@ func expr(x ast.Expr) string {
 	return "?"
 }
 
-type guard struct {
-	lock lexeme
-	end  token.Pos
-}
-
 // Only model statements in the same lexical block. A deferred unlock lasts
 // through the block. Nested calls inherit the evidence at the call site.
 func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
+	s.flow.bodies[f.Name] = body
 	f.SQL = s.sqlFacts(body)
 	f.StateValues = s.stateValues(body)
 	paths := s.localPaths(body)
-	var guards []guard
+	var guards lockScopes
 	var stack []ast.Node
 	labels := map[string]int{}
+	previous := map[ast.Node]ast.Stmt{}
 	ast.Inspect(body, func(n ast.Node) bool {
 		if n == nil {
 			stack = stack[:len(stack)-1]
@@ -201,16 +204,25 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 		// cannot overwrite an earlier send.
 		switch value := n.(type) {
 		case *ast.AssignStmt:
+			s.receivedJob(value)
 			if len(value.Rhs) > 0 && len(value.Lhs) > 0 {
-				s.indexHTTP(value.Lhs[0], value.Rhs[0])
+				s.indexTransport(value.Lhs[0], value.Rhs[0])
 			}
 		case *ast.ValueSpec:
 			if len(value.Values) > 0 && len(value.Names) > 0 {
-				s.indexHTTP(value.Names[0], value.Values[0])
+				s.indexTransport(value.Names[0], value.Values[0])
 			}
 		}
 		s.assignments(f.Name, n)
 		s.relations(f, n)
+		if stmt, ok := n.(ast.Stmt); ok && len(stack) > 0 {
+			parent := stack[len(stack)-1]
+			switch parent.(type) {
+			case *ast.BlockStmt, *ast.CommClause, *ast.CaseClause:
+				s.handoff(f, previous[parent], stmt, guards)
+				previous[parent] = stmt
+			}
+		}
 		switch x := n.(type) {
 		case *ast.FuncLit:
 			key := s.callbackKey(x, stack[len(stack)-1])
@@ -249,7 +261,12 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 					f.Actions = append(f.Actions, lexeme{value, s.line(v)})
 				}
 			}
-		case *ast.IfStmt, *ast.ForStmt, *ast.RangeStmt, *ast.CommClause:
+		case *ast.IfStmt:
+			if g, ok := s.tryLock(x, stack); ok {
+				guards = append(guards, g)
+			}
+			f.Decisions++
+		case *ast.ForStmt, *ast.RangeStmt, *ast.CommClause:
 			f.Decisions++
 		case *ast.BinaryExpr:
 			if x.Op == token.LAND || x.Op == token.LOR {
@@ -266,38 +283,13 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 			if len(x.Results) == 3 && types.ExprString(x.Results[0]) == "0" && expr(x.Results[1]) == "nil" && expr(x.Results[2]) == "nil" {
 				f.Zeros = append(f.Zeros, lexeme{"0,nil,nil", line})
 			}
+		case *ast.BlockStmt:
+			s.uncheckedResults(f, x.List)
 		case *ast.CallExpr:
-			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
-				name := expr(sel.X)
-				switch sel.Sel.Name {
-				case "Lock", "RLock":
-					if _, ok := stack[len(stack)-1].(*ast.ExprStmt); ok {
-						for i := len(stack) - 2; i >= 0; i-- {
-							if b, ok := stack[i].(*ast.BlockStmt); ok {
-								guards = append(guards, guard{lexeme{name, line}, b.End()})
-								break
-							}
-						}
-					}
-				case "Unlock", "RUnlock":
-					if _, ok := stack[len(stack)-1].(*ast.ExprStmt); ok {
-						for i := len(guards) - 1; i >= 0; i-- {
-							if guards[i].lock.Text == name && guards[i].end > x.Pos() {
-								guards[i].end = x.Pos()
-								break
-							}
-						}
-					}
-				}
-			}
+			guards = s.lockStatement(guards, x, stack)
 			_, spawn := stack[len(stack)-1].(*ast.GoStmt)
-			c := call{Line: line, Spawn: spawn}
-			for _, g := range guards {
-				if g.end > x.Pos() {
-					c.Locks = append(c.Locks, g.lock)
-				}
-			}
-			s.httpEffect(f, x, c)
+			c := call{Line: line, Spawn: spawn, Locks: guards.at(x.Pos())}
+			s.networkEffect(f, x, c)
 			for i, arg := range x.Args {
 				arg = s.withoutQuery(arg)
 				if candidates := paths[s.pathKey(arg)]; len(candidates) > 0 {
@@ -319,7 +311,7 @@ func (s *source) inspect(f *function, body *ast.BlockStmt, out *record) {
 				}
 				c.ArgParams = append(c.ArgParams, index)
 			}
-			if s.dynamicCall(f, x, c) {
+			if s.dynamicCall(f, x, c, stack) {
 				break
 			}
 			c.Target = s.target(x.Fun)
@@ -355,7 +347,9 @@ func (s *source) extract(path string, file *ast.File) record {
 		}
 	}
 	// Index before SQL, state and call extraction so the three agree about the owner.
+	s.mutable = map[types.Object]bool{}
 	s.spawns = map[*ast.FuncLit]bool{}
+	s.sshCommands = map[types.Object]bool{}
 	s.requests = map[types.Object]*ast.CallExpr{}
 	s.proxies = map[types.Object]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
@@ -365,6 +359,19 @@ func (s *source) extract(path string, file *ast.File) record {
 			}
 		}
 		switch v := n.(type) {
+		case *ast.UnaryExpr:
+			if v.Op == token.AND {
+				obj := s.object(v.X)
+				s.mutable[obj] = true
+				if slot, ok := obj.(*types.Var); ok && callbackType(slot.Type()) {
+					s.flow.escaped[slot] = true
+				}
+			}
+		case *ast.RangeStmt:
+			if v.Tok == token.ASSIGN {
+				s.mutable[s.object(v.Key)] = true
+				s.mutable[s.object(v.Value)] = true
+			}
 		case *ast.ValueSpec:
 			if len(v.Names) == len(v.Values) {
 				for i, x := range v.Values {
@@ -372,6 +379,11 @@ func (s *source) extract(path string, file *ast.File) record {
 				}
 			}
 		case *ast.AssignStmt:
+			for _, lhs := range v.Lhs {
+				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok && s.info.Uses[id] != nil {
+					s.mutable[s.info.Uses[id]] = true
+				}
+			}
 			if len(v.Lhs) == len(v.Rhs) {
 				for i, x := range v.Rhs {
 					s.pattern(&out, v.Lhs[i], x)
@@ -479,6 +491,8 @@ func run(paths []string) error {
 	}
 	s.indexTransactions(files)
 	s.flow = newFlow()
+	s.jobs.received = map[types.Object]types.Object{}
+	s.jobs.workers = map[exchange][]waitEdge{}
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			if block, ok := decl.(*ast.GenDecl); ok {
@@ -492,6 +506,7 @@ func run(paths []string) error {
 	for i, f := range files {
 		records[i] = s.extract(names[i], f)
 	}
+	s.resolveHandoffs()
 	s.resolveCallbacks()
 	records = append(records, s.testEvidence(tests)...)
 	enc := json.NewEncoder(os.Stdout)

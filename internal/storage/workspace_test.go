@@ -31,7 +31,7 @@ type workspaceDocker struct {
 }
 
 func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, error) {
-	if args[0] != "--host" || args[1] != opsEndpoint {
+	if args[0] != "--host" || args[1] != platform.WorkspaceEndpoint {
 		d.t.Fatal(args)
 	}
 	args = args[2:]
@@ -45,7 +45,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 	case "container":
 		if args[3] == sessionFormat {
 			if d.id == "" {
-				return "", fmt.Errorf("No such container: %s", opsName)
+				return "", fmt.Errorf("No such container: %s", platform.WorkspaceName)
 			}
 			return strings.Join([]string{d.id, "running", d.owner, d.digest}, " "), nil
 		}
@@ -67,7 +67,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 			d.t.Fatal("second ops container created")
 		}
 		cmd := strings.Join(args, " ")
-		for _, flag := range []string{"--name " + opsName, "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory 128m", "--entrypoint " + opsHelper, "workspace-helper index"} {
+		for _, flag := range []string{"--name " + platform.WorkspaceName, "--pull never", "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory 128m", "--entrypoint " + opsHelper, platform.WorkspaceImage() + " workspace-helper index"} {
 			if !strings.Contains(cmd, flag) {
 				d.t.Fatalf("missing %s: %s", flag, cmd)
 			}
@@ -275,8 +275,8 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	label := "alpha.workspace-test=" + platform.RandomHex(10)
 	node.run = func(ctx context.Context, args []string, timeout int) (string, error) {
 		for i, arg := range args {
-			if arg == opsName {
-				args[i] = opsName + "-" + strings.Split(label, "=")[1]
+			if arg == platform.WorkspaceName {
+				args[i] = platform.WorkspaceName + "-" + strings.Split(label, "=")[1]
 			}
 		}
 		if args[2] == "ps" {
@@ -309,9 +309,28 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	w := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
+	ready := make(chan string, 2)
+	p.api.Start(ctx, func(connected bool, err error) {
+		if connected {
+			ready <- node.current.Load().Session
+		}
+	})
+	waitForHelper := func() string {
+		t.Helper()
+		select {
+		case session := <-ready:
+			return session
+		case <-ctx.Done():
+			t.Fatal("worker did not connect to its isolated helper")
+			return ""
+		}
+	}
+	first := waitForHelper()
+	w := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)
 	id := w["session"].(string)
-	t.Cleanup(p.api.Close)
+	if id != first {
+		t.Fatal("opening storage replaced the running helper")
+	}
 	s := node.current.Load()
 	if len(s.Targets) != 2 {
 		t.Fatal(s.Targets)
@@ -342,6 +361,12 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 				t.Fatal("writable ops mount")
 			}
 		}
+	}
+	if _, err := node.docker(ctx, "rm", "-f", id); err != nil {
+		t.Fatal(err)
+	}
+	if next := waitForHelper(); next == id || !node.indexes.connected(next) {
+		t.Fatal("worker did not reconnect to a new helper", next)
 	}
 }
 
@@ -406,7 +431,7 @@ func TestWorkerRestoresListenerAfterFailedSync(t *testing.T) {
 		close(recovered)
 		return id, err
 	}
-	p.api.Start(t.Context())
+	p.api.Start(t.Context(), func(bool, error) {})
 	p.Expect(409, "POST", workspaceRoute, object{"action": "sync", "session": first["session"]}, nil)
 	select {
 	case <-recovered:
@@ -416,5 +441,20 @@ func TestWorkerRestoresListenerAfterFailedSync(t *testing.T) {
 	ready := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)
 	if ready["session"] == first["session"] || d.starts != 2 || d.stops != 1 {
 		t.Fatal(ready, d.starts, d.stops)
+	}
+}
+
+func TestWorkspaceReadinessRejectsReplacedContainer(t *testing.T) {
+	p, d := workspacePlatform(t)
+	p.api.workspaceNode.run = func(ctx context.Context, args []string, timeout int) (string, error) {
+		result, err := d.run(ctx, args, timeout)
+		if args[2] == "container" && args[5] == sessionFormat && err == nil {
+			return strings.Replace(result, d.id, strings.Repeat("f", 64), 1), nil
+		}
+		return result, err
+	}
+	_, _, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"})
+	if err == nil || d.starts != 1 || d.stops != 1 || p.api.workspaceNode.current.Load() != nil {
+		t.Fatal("accepted replaced helper", err, d.starts, d.stops)
 	}
 }

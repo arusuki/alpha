@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -158,4 +159,41 @@ func TestInterconnectIPv6WorkerCanCorrectAddress(t *testing.T) {
 	if len(v.Endpoints) != 1 || v.Nodes[0].Applied != v.Revision || v.Nodes[0].Error != "" {
 		t.Fatal(v)
 	}
+}
+
+func TestReleaseBlocksOnlyMatchingAttachment(t *testing.T) {
+	f := setup(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	d := &deliveryWorker{ref: link.Ref{Node: strings.Repeat("a", 32), Container: strings.Repeat("a", 64)}}
+	w, s := worker(t, d.ref.Node, Inventory{}, moduleFunc(func(out http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
+		if r.URL.Path == link.WorkerPath {
+			return d.dispatch(out, r, u)
+		}
+		close(started)
+		<-release
+		return 200, map[string]bool{"ok": true}, nil
+	}))
+	add(t, f, w, s, "node")
+	path := "/api/cluster/nodes/" + d.ref.Node + "/api/containers/" + d.ref.Container + "/release"
+	result := make(chan int, 1)
+	go func() { result <- f.request(t, "POST", path, map[string]string{}).Code }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("release did not reach worker")
+	}
+	if !f.control.linkMu.TryLock() {
+		t.Fatal("proxy held interconnect lock")
+	}
+	f.control.linkMu.Unlock()
+	requireStatus(t, f.request(t, "POST", path, map[string]string{}), 409)
+	requireStatus(t, f.request(t, "POST", link.ControlPath, linkChange{Action: "attach", Endpoint: d.ref}), 409)
+	unblock()
+	if code := <-result; code != 200 {
+		t.Fatal(code)
+	}
+	changeLinks(t, f, linkChange{Action: "attach", Endpoint: d.ref})
+	requireStatus(t, f.request(t, "POST", path, map[string]string{}), 409)
 }

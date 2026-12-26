@@ -149,8 +149,7 @@ func (h *Handler) attachServiceMounts(ctx context.Context, c ServiceConfig, reco
 			continue
 		}
 		m := ServiceMount{Service: c.mountService(), ContainerID: r.ID, Endpoint: r.Endpoint, Daemon: r.Daemon, Owner: r.Owner, Name: r.Name, SocketPath: c.SocketPath}
-		// The transaction serializes the journal against ownership updates, including
-		// updates through the separate storage API. Triggers protect it thereafter.
+		// Check ownership and journal the mount together. Triggers protect it thereafter.
 		err := h.db.Transaction(func(tx *sql.Tx) error {
 			var owner string
 			if e := tx.QueryRow("SELECT owner FROM managed_containers WHERE id=? AND endpoint=? AND daemon=?", r.ID, r.Endpoint, r.Daemon).Scan(&owner); e != nil {
@@ -187,12 +186,13 @@ func (h *Handler) attachServiceMounts(ctx context.Context, c ServiceConfig, reco
 	return errors.Join(errs...)
 }
 
-// ReconcileServices restores saved selections on worker startup or owner changes.
+// ReconcileServices restores saved selections on worker startup.
 func (h *Handler) ReconcileServices(ctx context.Context) error {
-	if !h.mu.TryLock() {
+	op := &operation{node: true}
+	if !h.ops.try(op) {
 		return errors.New("容器或服务管理正在执行其他操作，请稍后重试应用挂载")
 	}
-	defer h.mu.Unlock()
+	defer h.ops.done(op)
 	return h.reconcileRunningService(ctx, "")
 }
 

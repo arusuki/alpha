@@ -41,6 +41,8 @@ type containerUpdate struct {
 type containerPlan struct {
 	Endpoint string
 	Updates  []containerUpdate
+
+	Workspace workspaceImage
 }
 
 type dockerCommand func(context.Context, string, []string, []byte) ([]byte, error)
@@ -59,6 +61,10 @@ func runDocker(ctx context.Context, endpoint string, args []string, input []byte
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
 	if err != nil {
+		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" &&
+			(strings.Contains(stderr.String(), "No such image:") || strings.Contains(stderr.String(), "No such object:")) {
+			return nil, errImageMissing
+		}
 		// Compose diagnostics can contain interpolated credentials; do not copy
 		// the full resolved document or command output into web-visible errors.
 		return nil, fmt.Errorf("docker %s failed: %w; check Docker access and Compose configuration as the service account (sudo is not invoked)", args[0], err)
@@ -162,6 +168,10 @@ func planContainers(ctx context.Context, db *platform.Database, stage string, ru
 	}
 	p := &containerPlan{Endpoint: endpoint, Updates: []containerUpdate{}}
 	images, err := serviceImages(stage)
+	if err != nil {
+		return nil, err
+	}
+	p.Workspace, err = prepareWorkspaceImage(ctx, run, inspectOnly, out)
 	if err != nil {
 		return nil, err
 	}
@@ -342,13 +352,9 @@ func serviceImageID(ctx context.Context, run dockerCommand, endpoint, stage stri
 			return "", fmt.Errorf("prepare %s image: %w", image.Name, err)
 		}
 	}
-	raw, err := run(ctx, endpoint, []string{"image", "inspect", "--format", "{{.Id}}", ref}, nil)
+	next, err := imageID(ctx, run, endpoint, ref)
 	if err != nil {
 		return "", fmt.Errorf("release service image %s is unavailable: %w", image.Name, err)
-	}
-	next := strings.TrimSpace(string(raw))
-	if !strings.HasPrefix(next, "sha256:") || len(next) != 71 {
-		return "", errors.New("invalid prepared image ID")
 	}
 	return next, nil
 }
@@ -418,6 +424,14 @@ func (p *containerPlan) verify(ctx context.Context, db *platform.Database, run d
 	}
 	if endpoint != p.Endpoint {
 		return errors.New("Docker endpoint changed after preparation")
+	}
+	if p.Workspace.Ref != platform.WorkspaceImage() {
+		return errors.New("节点运维镜像配置已改变，请重新准备更新")
+	}
+	if id, err := imageID(ctx, run, platform.WorkspaceEndpoint, p.Workspace.Ref); err != nil {
+		return fmt.Errorf("无法复核节点运维镜像 %s：%w", p.Workspace.Ref, err)
+	} else if id != p.Workspace.ID {
+		return fmt.Errorf("节点运维镜像 %s 已改变，请重新准备更新", p.Workspace.Ref)
 	}
 	for _, u := range p.Updates {
 		raw, err := run(ctx, p.Endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + u.Name, "--format", "{{.ID}}"}, nil)

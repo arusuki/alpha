@@ -61,7 +61,7 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	h := NewHandler(db)
 	f := &networkFake{}
 	h.Tailscale = f
-	h.KeyEditor = func(context.Context, string, string) error { return nil }
+	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) { return CommandReply{}, nil }
 	if _, e = db.SQL.Exec("INSERT INTO bastion_tailscale VALUES('node-a','Node A',1,'100.64.0.2',22,8765,'http://10.0.0.1:8765')"); e != nil {
 		t.Fatal(e)
 	}
@@ -70,7 +70,7 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, Reserve)
+	m, e := store.RegisterWith(members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: testKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, h.Reserve)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -80,12 +80,12 @@ func fixture(t *testing.T) (*Handler, *networkFake, members.Member) {
 func TestAccessIdempotencyAndCompleteRevocation(t *testing.T) {
 	h, f, m := fixture(t)
 	calls := []string{}
-	h.KeyEditor = func(_ context.Context, id, key string) error {
-		calls = append(calls, id+key)
-		return nil
+	h.RemoteCommand = func(_ context.Context, _ ShareNode, req CommandRequest) (CommandReply, error) {
+		calls = append(calls, req.Operation)
+		return CommandReply{}, nil
 	}
 	for range 2 {
-		if e := h.Apply(context.Background(), m.ID, testKey, false); e != nil {
+		if e := h.Apply(context.Background(), m.ID, false); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -106,7 +106,7 @@ func TestAccessIdempotencyAndCompleteRevocation(t *testing.T) {
 		t.Fatal(a)
 	}
 	for range 2 {
-		if e = h.Apply(context.Background(), m.ID, "", true); e != nil {
+		if e = h.Apply(context.Background(), m.ID, true); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -118,22 +118,22 @@ func TestAccessIdempotencyAndCompleteRevocation(t *testing.T) {
 func TestUnknownInviteNeverRecreatedOrForgotten(t *testing.T) {
 	h, f, m := fixture(t)
 	f.createErr = errors.New("connection lost after creation")
-	if e := h.Apply(context.Background(), m.ID, testKey, false); e == nil {
+	if e := h.Apply(context.Background(), m.ID, false); e == nil {
 		t.Fatal("missing failure")
 	}
-	if e := h.Apply(context.Background(), m.ID, testKey, false); e != nil {
+	if e := h.Apply(context.Background(), m.ID, false); e != nil {
 		t.Fatal(e)
 	}
 	if f.created != 1 {
 		t.Fatal("recreated uncertain invite")
 	}
-	if e := h.Apply(context.Background(), m.ID, "", true); e == nil {
+	if e := h.Apply(context.Background(), m.ID, true); e == nil {
 		t.Fatal("forgot uncertain invite")
 	}
 	if e := h.Refresh(context.Background(), m.ID, "invite-a", false, "operator"); e != nil {
 		t.Fatal(e)
 	}
-	if e := h.Apply(context.Background(), m.ID, "", true); e != nil {
+	if e := h.Apply(context.Background(), m.ID, true); e != nil {
 		t.Fatal(e)
 	}
 	if f.deleted != 1 {
@@ -143,12 +143,14 @@ func TestUnknownInviteNeverRecreatedOrForgotten(t *testing.T) {
 
 func TestKeyFailureRetainsShareAndRetriesOnlyKey(t *testing.T) {
 	h, f, m := fixture(t)
-	h.KeyEditor = func(context.Context, string, string) error { return errors.New("permission denied") }
-	if e := h.Apply(context.Background(), m.ID, testKey, false); e == nil {
+	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) {
+		return CommandReply{}, errors.New("permission denied")
+	}
+	if e := h.Apply(context.Background(), m.ID, false); e == nil {
 		t.Fatal("missing failure")
 	}
-	h.KeyEditor = func(context.Context, string, string) error { return nil }
-	if e := h.Apply(context.Background(), m.ID, testKey, false); e != nil {
+	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) { return CommandReply{}, nil }
+	if e := h.Apply(context.Background(), m.ID, false); e != nil {
 		t.Fatal(e)
 	}
 	if f.created != 1 {
@@ -159,7 +161,7 @@ func TestKeyFailureRetainsShareAndRetriesOnlyKey(t *testing.T) {
 func TestConfirmAbsentRequiresNoNewInvites(t *testing.T) {
 	h, f, m := fixture(t)
 	f.createErr = errors.New("lost response")
-	_ = h.Apply(context.Background(), m.ID, testKey, false)
+	_ = h.Apply(context.Background(), m.ID, false)
 	if e := h.Refresh(context.Background(), m.ID, "", true, "operator"); e == nil {
 		t.Fatal("forgot a new invite")
 	}
@@ -175,16 +177,16 @@ func TestConfirmAbsentRequiresNoNewInvites(t *testing.T) {
 
 func TestRevokedShareRejectsDelayedResults(t *testing.T) {
 	h, f, m := fixture(t)
-	if err := h.Apply(t.Context(), m.ID, testKey, false); err != nil {
+	if err := h.Apply(t.Context(), m.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.Apply(t.Context(), m.ID, "", true); err != nil {
+	if err := h.Apply(t.Context(), m.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Refresh(t.Context(), m.ID, "", false, "operator"); err == nil {
 		t.Fatal("stale invite revived after deletion")
 	}
-	if err := h.DB.Transaction(func(tx *sql.Tx) error { return recordKey(tx, m.ID, "ready") }); err == nil {
+	if err := h.DB.Transaction(func(tx *sql.Tx) error { return finishKeySync(tx, m.ID, false) }); err == nil {
 		t.Fatal("key revived after deletion")
 	}
 	a, err := h.Access(m.ID)
@@ -197,7 +199,7 @@ func TestConcurrentAccessRetriesShareOneInvite(t *testing.T) {
 	h, f, m := fixture(t)
 	results := make(chan error, 6)
 	for range cap(results) {
-		go func() { results <- h.Apply(t.Context(), m.ID, testKey, false) }()
+		go func() { results <- h.Apply(t.Context(), m.ID, false) }()
 	}
 	for range cap(results) {
 		if err := <-results; err != nil {

@@ -217,9 +217,21 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	}
 	listener.SetDeadline(time.Now().Add(5 * time.Second))
 	conn, err := listener.AcceptUnix()
+	if err == nil {
+		var running *workspaceSession
+		running, err = node.existing(ctx, owner)
+		if err == nil && (running == nil || running.Session != id || running.digest != plan.digest) {
+			err = fmt.Errorf("节点运维容器身份或挂载与启动计划不符")
+		}
+		if err != nil {
+			conn.Close()
+		}
+	} else {
+		err = fmt.Errorf("运维容器未连接到 worker：%w", err)
+	}
 	if err != nil {
 		_, _ = node.docker(context.Background(), "rm", "-f", id)
-		return nil, fmt.Errorf("采集容器未连接到 worker：%w", err)
+		return nil, err
 	}
 	s := &workspaceSession{Session: id, Targets: plan.targets, digest: plan.digest, resources: plan.resources}
 	node.indexes.attach(s, conn)
@@ -229,7 +241,7 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 
 // Start launches the shared process without walking any directory. Once
 // connected, it sleeps until the socket breaks or the worker shuts down.
-func (h *Handler) Start(parent context.Context) {
+func (h *Handler) Start(parent context.Context, report func(bool, error)) {
 	node := &h.workspaceNode
 	ctx, cancel := context.WithCancel(parent)
 	node.cancel = cancel
@@ -240,16 +252,19 @@ func (h *Handler) Start(parent context.Context) {
 		for ctx.Err() == nil {
 			if done := node.indexes.done(); done != nil {
 				backoff = time.Second
+				report(true, nil)
 				select {
 				case <-ctx.Done():
 					return
 				case <-done:
+					report(false, nil)
 					continue
 				}
 			}
 			_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
-			if err != nil {
-				log.Printf("节点只读采集容器暂不可用：%v", err)
+			if err != nil && ctx.Err() == nil {
+				report(false, err)
+				log.Printf("节点只读运维容器暂不可用：%v", err)
 				select {
 				case <-ctx.Done():
 					return

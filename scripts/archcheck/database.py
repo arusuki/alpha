@@ -6,7 +6,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 
-from sqlitefacts import DML, Schema, statements, tokens, transitions
+from sqlitefacts import DML, Schema, assignments, bare, statements, tokens, transitions, trigger_writes
 
 
 def digest(value):
@@ -54,7 +54,7 @@ def scan(db, records, functions, rules, edge, emit):
     pattern = re.compile(rules['state_fields'])
     mutations, states, duplicates = defaultdict(list), defaultdict(list), defaultdict(list)
 
-    def record_access(owner, accesses, loc, dynamic=False):
+    def record_access(owner, accesses, loc, dynamic=False, deleting=False):
         for (kind, table), columns in sorted(accesses.items()):
             rel = edge(owner, 'db:'+table, kind, loc)
             if rel is not None:
@@ -62,6 +62,8 @@ def scan(db, records, functions, rules, edge, emit):
                     rel['columns'] = sorted(columns)
                 if dynamic:
                     rel['dynamic'] = True
+                if deleting and kind == 'write':
+                    rel['delete'] = True
 
     def record_states(owner, table, loc, ts, args, updated=()):
         assigned = set()
@@ -75,20 +77,26 @@ def scan(db, records, functions, rules, edge, emit):
                 states[table+'.'+key].append(dict(writer=owner, loc=loc, guard='*',
                     target='expression', expression='unknown'))
 
+    copies = defaultdict(list)
     for trigger, (table, loc, sql) in db.triggers.items():
         owner = 'trigger:'+trigger
         edge('db:'+table, owner, 'trigger', loc)
         record_access(owner, db.effects[trigger], loc)
-        # SQLite reports writes by trigger, but not their assigned values.
-        # The trigger SQL grammar limits each body statement to a single DML.
-        body = re.split(r'\bbegin\b', sql, maxsplit=1, flags=re.I)[-1]
-        for _, stmt in statements(body):
-            ts = list(tokens(stmt))
-            if ts and ts[0] in ('update', 'insert', 'replace'):
-                i = ts.index('into')+1 if 'into' in ts else (3 if ts[1] == 'or' else 1)
-                target = ts[i].strip('"`[]')
-                if ('write', target) in db.effects[trigger]:
-                    record_states(owner, target, loc, ts, [])
+        for target, ts in trigger_writes(sql):
+            if ('write', target) not in db.effects[trigger]:
+                continue
+            record_states(owner, target, loc, ts, [])
+            if table == target:
+                continue
+            for col, _, a, b in assignments(ts, db.columns[target]):
+                if b-a == 3 and bare(ts[a]) == 'new' and ts[a+1] == '.':
+                    copies[table+'.'+bare(ts[a+2]), target+'.'+col].append(loc)
+    for (left, right), sites in sorted(copies.items()):
+        if left < right and (right, left) in copies:
+            reverse = copies[right, left]
+            emit('DB_MIRROR', f'{left} ↔ {right}', len(sites)+len(reverse), sites+reverse,
+                 f'触发器直接复制 NEW 列值，正向 {len(sites)} 处，反向 {len(reverse)} 处。',
+                 node='db:'+left.rsplit('.', 1)[0])
 
     for name, fn in functions.items():
         for lit in fn['SQL'] or []:
@@ -113,7 +121,7 @@ def scan(db, records, functions, rules, edge, emit):
                 if partial:
                     emit('SQL_UNRESOLVED', name+' / '+digest(sql), 1, [loc],
                          'SQL 展开不完整或预编译失败 ' + sql[:120])
-                record_access(name, accesses, loc, lit.get('Dynamic'))
+                record_access(name, accesses, loc, lit.get('Dynamic'), ts[0] == 'delete')
                 for kind, table in sorted(accesses):
                     if kind == 'write':
                         mutations[table].append((name, loc))

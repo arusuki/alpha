@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"project-alpha/internal/platform"
 )
 
 type dockerCommand func(context.Context, []string, int) (string, error)
@@ -52,7 +54,7 @@ func Containers(ctx context.Context) ([]LiveContainer, error) {
 }
 
 func dockerInventory(ctx context.Context, run dockerCommand, timeout int) ([]LiveContainer, error) {
-	raw, err := run(ctx, []string{"--host", opsEndpoint, "ps", "--all", "--no-trunc", "--format", inventoryFormat}, timeout)
+	raw, err := run(ctx, []string{"--host", platform.WorkspaceEndpoint, "ps", "--all", "--no-trunc", "--format", inventoryFormat}, timeout)
 	if err != nil {
 		return nil, err
 	}

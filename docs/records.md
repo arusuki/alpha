@@ -14,7 +14,7 @@
 
 管理员选择实例后，可以点**设置容器归属**。新增、移除或重启容器后，点**刷新容器列表**。检测到变化时，点提示旁的**更新挂载**并确认。更新期间目录浏览会短暂中断，业务容器继续运行。
 
-worker 通过本机 `/var/run/docker.sock` 使用 Docker。预先准备 `python:3.12-slim-bookworm`，或通过 `PROJECT_ALPHA_WORKSPACE_IMAGE` 指定包含 worker 所需运行库的本机镜像。服务不会自动拉取镜像。
+worker 通过本机 `/var/run/docker.sock` 使用 Docker。首次部署时预先准备 `python:3.12-slim-bookworm`，或通过 `PROJECT_ALPHA_WORKSPACE_IMAGE` 指定兼容镜像。镜像需要 worker 可执行文件所需的运行库，交互终端还需要 `/bin/sh` 和 GNU `/usr/bin/timeout`。更新 worker 时，[updater](updater.md#只同步服务容器) 会补拉缺失的运维镜像。worker 启动时只使用本机镜像，运维容器启动失败会自动重试。
 
 每个 worker 启动一个常驻的只读采集容器，禁用网络，限制为 0.25 个 CPU 和 128 MiB 内存。worker 退出时容器随之退出。
 

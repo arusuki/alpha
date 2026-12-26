@@ -2,7 +2,6 @@ package members
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"strings"
 
@@ -11,16 +10,14 @@ import (
 )
 
 type Handler struct {
-	Options       func(context.Context, string, NodePermissions) (any, error)
-	Reserve       func(*sql.Tx, Member) error
-	Registered    func(Member)
-	store         *Store
-	attempts      *httpapi.AttemptLimit
-	registrations platform.WorkQueue[*registration]
+	Options  func(context.Context, string, NodePermissions) (any, error)
+	register func(context.Context, Registration, string) (Member, error)
+	store    *Store
+	attempts *httpapi.AttemptLimit
 }
 
-func NewHandler(db *platform.Database) *Handler {
-	return &Handler{store: &Store{db}, attempts: httpapi.NewAttemptLimit(20, 1024)}
+func NewHandler(db *platform.Database, register func(context.Context, Registration, string) (Member, error)) *Handler {
+	return &Handler{store: &Store{db}, register: register, attempts: httpapi.NewAttemptLimit(20, 1024)}
 }
 
 func (h *Handler) RegisterRegistry(ctx context.Context, req Registration, token string) (Member, error) {
@@ -28,46 +25,6 @@ func (h *Handler) RegisterRegistry(ctx context.Context, req Registration, token 
 		return Member{}, httpapi.NewError(400, "注册资源令牌格式无效")
 	}
 	return h.register(ctx, req, token)
-}
-
-type registration struct {
-	ctx     context.Context
-	request Registration
-	token   string
-	member  Member
-	err     error
-	done    chan struct{}
-}
-
-// Direct and registry submissions share one writer. It exits when idle.
-func (h *Handler) register(ctx context.Context, req Registration, token string) (Member, error) {
-	job := &registration{ctx: ctx, request: req, token: token, done: make(chan struct{})}
-	if h.registrations.Submit("members", job) {
-		go h.processRegistrations()
-	}
-	<-job.done
-	return job.member, job.err
-}
-
-func (h *Handler) processRegistrations() {
-	for {
-		job, ok := h.registrations.Next("members")
-		if !ok {
-			return
-		}
-		job.err = job.ctx.Err()
-		if job.err == nil {
-			if job.token == "" {
-				job.member, job.err = h.store.RegisterWith(job.request, h.Reserve)
-			} else {
-				job.member, job.err = h.store.registerWithToken(job.request, h.Reserve, job.token)
-			}
-			if job.err == nil && h.Registered != nil {
-				h.Registered(job.member)
-			}
-		}
-		close(job.done)
-	}
 }
 
 func IsRoute(path string) bool {

@@ -72,6 +72,8 @@ type Manager struct {
 	Requested                       chan struct{}
 	plan                            *updater.ServicePlan
 	ready, closed                   bool
+	workspaceReady                  bool
+	workspaceError                  string
 	prepareCancel                   context.CancelFunc
 	prepareDone                     chan struct{}
 	deliveries                      deliveryJournal
@@ -318,49 +320,92 @@ func (m *Manager) ApplyGitHubToken(token string) error {
 	return nil
 }
 
+// The installation result is the only durable workspace check. A failed
+// write leaves the same tag available on the next connection or restart.
+func (m *Manager) WorkspaceStatus(ready bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.role != "worker" {
+		return
+	}
+	m.workspaceReady = ready
+	m.workspaceError = ""
+	if err != nil {
+		m.workspaceError = err.Error()
+	}
+	if m.plan == nil && (ready || err != nil) {
+		m.finishWorkspaceCheck()
+	}
+}
+
+func (m *Manager) finishWorkspaceCheck() bool {
+	r, _ := m.readResult()
+	if r.State != "verifying" {
+		return false
+	}
+	var err error
+	switch {
+	case r.Tag != buildinfo.Version:
+		err = fmt.Errorf("运维容器验收版本不符，预期 %s，运行中 %s", r.Tag, buildinfo.Version)
+	case m.workspaceError != "":
+		err = fmt.Errorf("worker 已启动，节点运维容器启动检查失败：%s", m.workspaceError)
+	case !m.workspaceReady:
+		return true
+	}
+	m.recordResult(m.resultPlan(r.Tag), err)
+	return true
+}
+
+func (m *Manager) readResult() (updater.ServiceResult, string) {
+	var result updater.ServiceResult
+	raw, err := os.ReadFile(filepath.Join(m.directory, "update-result.json"))
+	if os.IsNotExist(err) {
+		return result, m.state.Error
+	}
+	if err != nil {
+		return result, "读取更新结果失败：" + err.Error()
+	}
+	if json.Unmarshal(raw, &result) != nil || !result.Valid() {
+		return updater.ServiceResult{}, "更新结果文件无效，请检查 update-result.json 和 update.log"
+	}
+	return result, result.Error
+}
+
+func (m *Manager) lastResult() (updater.ServiceResult, string) {
+	result, detail := m.readResult()
+	if result.Finished.After(m.reportFailedAt) {
+		m.reportError = ""
+	}
+	if result.State == "completed" && m.reportError == "" && m.state.Error != "" {
+		s := m.state
+		s.Error = ""
+		if err := m.commit(s); err != nil {
+			log.Printf("清理更新失败标记: %v", err)
+		}
+	}
+	return result, detail
+}
+
 func (m *Manager) health() map[string]any {
-	status := "idle"
-	if m.plan != nil {
+	var result updater.ServiceResult
+	status, detail := "idle", ""
+	switch {
+	case m.plan != nil:
 		status = "downloading"
 		if m.ready {
 			status = "restarting"
 		}
-	}
-	var result updater.ServiceResult
-	detail := m.state.Error
-	if m.plan == nil {
-		if raw, err := os.ReadFile(filepath.Join(m.directory, "update-result.json")); err == nil {
-			if json.Unmarshal(raw, &result) == nil && result.Valid() {
-				if result.Finished.After(m.reportFailedAt) {
-					m.reportError = ""
-				}
-				status = result.State
-				detail = result.Error
-				if result.State == "completed" && m.reportError == "" && m.state.Error != "" {
-					s := m.state
-					s.Error = ""
-					if err := m.commit(s); err != nil {
-						log.Printf("清理更新失败标记: %v", err)
-					}
-				}
-			} else {
-				result = updater.ServiceResult{}
-				status = "failed"
-				detail = "更新结果文件无效，请检查 update-result.json 和 update.log"
-			}
-		} else if !os.IsNotExist(err) {
-			status = "failed"
-			detail = "读取更新结果失败：" + err.Error()
+	default:
+		result, detail = m.lastResult()
+		if result.State != "" {
+			status = result.State
 		}
 		if m.reportError != "" {
-			status = "failed"
 			detail = m.reportError
 		}
 		if detail != "" {
 			status = "failed"
 		}
-	} else {
-		detail = ""
 	}
 	var recovery *updater.RecoveryInstructions
 	if status == "failed" {
@@ -382,7 +427,13 @@ func (m *Manager) health() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"management_protocol": Protocol, "id": m.id, "mode": m.role, "version": buildinfo.Version, "healthy": true, "update_state": status, "release": m.state.Release, "error": detail, "result": result, "recovery": recovery, "pending_deliveries": pending, "delivery_error": m.state.DeliveryError}
+	health := map[string]any{"management_protocol": Protocol, "id": m.id, "mode": m.role, "version": buildinfo.Version, "healthy": true, "update_state": status, "release": m.state.Release, "error": detail, "result": result, "recovery": recovery, "pending_deliveries": pending, "delivery_error": m.state.DeliveryError}
+	if m.role == "worker" {
+		health["healthy"] = m.workspaceReady
+		health["workspace_ready"] = m.workspaceReady
+		health["workspace_error"] = m.workspaceError
+	}
+	return health
 }
 
 func (m *Manager) Health() map[string]any {
@@ -665,7 +716,7 @@ func (m *Manager) prepare(ctx context.Context, cancel context.CancelFunc, done c
 			s.Attempted = prepared.Prepared.Tag
 		}
 		err = m.commit(s)
-		if err == nil && p.ServicesOnly {
+		if err == nil && p.ServicesOnly && prepared.Prepared != nil {
 			err = updater.MarkServicesAttempted(m.directory, p.Tag)
 		}
 	}
@@ -676,6 +727,13 @@ func (m *Manager) prepare(ctx context.Context, cancel context.CancelFunc, done c
 		return
 	}
 	m.plan = nil
+	if err == nil && m.role == "worker" {
+		m.workspaceError = ""
+		if m.finishWorkspaceCheck() {
+			m.reevaluate()
+			return
+		}
+	}
 	if err != nil && prepared != nil && prepared.Prepared != nil {
 		os.RemoveAll(prepared.Prepared.Stage)
 	}

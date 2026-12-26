@@ -66,6 +66,172 @@ func (c Local) probe(){ c.send("PUT", url) }
         f = self.results['READ_WRITE', 'demo.Client.probe']
         self.assertEqual(f['paths'][0][-1]['to'], 'PUT /api/v1/task')
 
+    def test_ssh_requires_execution_and_follows_bound_method(self):
+        report = self.scan("""
+import runner "os/exec"
+import "sync"
+import "context"
+type pool struct {mu sync.Mutex; remote func()}
+func (p *pool) wire(){p.remote=p.send}
+func (p *pool) send(){cmd:=runner.CommandContext(context.Background(),"ssh","host"); cmd.Run()}
+func (p *pool) sync(){p.mu.Lock(); defer p.mu.Unlock(); p.remote()}
+func (p *pool) probe(){
+    p.mu.Lock()
+    cmd:=runner.Command("ssh")
+    runner.Command("ssh-keygen").Run()
+    p.mu.Unlock()
+    cmd.Output()
+}
+func (p *pool) direct(){p.mu.Lock(); defer p.mu.Unlock(); runner.Command("/usr/bin/ssh").CombinedOutput()}
+func idle(){runner.Command("ssh")}
+""")
+        locks = {name for k, name in self.results if k == 'LOCK_IO'}
+        self.assertEqual(locks, {'demo.pool.sync / p.mu', 'demo.pool.direct / p.mu'})
+        path = self.results['LOCK_IO', 'demo.pool.sync / p.mu']['paths'][0]
+        self.assertEqual([e['kind'] for e in path], ['callback', 'ssh'])
+        self.assertFalse(any(e['kind']=='http' or e['from']=='demo.idle' for e in report['edges']))
+
+    def test_try_lock_success_failure_and_shadowing(self):
+        self.scan("""
+import "sync"
+import "net/http"
+func fetch(){ http.Get("/api/info") }
+func guarded(g *sync.Mutex) {
+    if !g.TryLock() { fetch(); return }
+    defer g.Unlock()
+    { var g sync.Mutex; g.Lock(); g.Unlock() }
+    fetch()
+}
+func readLock(m *sync.RWMutex) {
+    if m.TryRLock() { fetch(); m.RUnlock(); fetch() } else { fetch() }
+    fetch()
+}
+func released(g *sync.Mutex) {
+    if !g.TryLock() { return }
+    g.Unlock()
+    fetch()
+}
+func alternate(g *sync.Mutex) {
+    if !g.TryLock() { fetch() } else { fetch(); g.Unlock() }
+}
+func early(g *sync.Mutex, fail bool) {
+    if !g.TryLock() {return}
+    if fail {g.Unlock(); fetch(); return}
+    fetch()
+    g.Unlock()
+}
+func forward(g *sync.Mutex, remove bool) {
+    if remove {g.Lock(); defer g.Unlock()} else {fetch()}
+    fetch()
+}
+func returning(g *sync.Mutex, remove bool) {
+    if remove {g.Lock(); defer g.Unlock(); return}
+    fetch()
+}
+func nested(g *sync.Mutex) {g.Lock(); { g.Unlock() }; fetch()}
+func unchecked(g *sync.Mutex) { g.TryLock(); fetch() }
+""")
+        locks = {name: x['score'] for (k, name), x in self.results.items() if k == 'LOCK_IO'}
+        self.assertEqual(locks, {'demo.guarded / g': 1, 'demo.readLock / m': 1, 'demo.alternate / g': 1,
+                                 'demo.early / g': 1, 'demo.forward / g': 1})
+
+    def test_wait_for_job_distinguishes_worker_from_independent_entry(self):
+        report = self.scan("""
+import "net/http"
+import "sync"
+type task struct { done chan struct{}; result int }
+type service struct { commands chan *task; mu sync.Mutex }
+func (s *service) getResult(r *http.Request, j task) {
+    if !s.mu.TryLock() {return}
+    defer s.mu.Unlock()
+    select {case s.commands <- &j: case <-r.Context().Done(): return}
+    <-j.done
+}
+func (s *service) start(){go s.consume(); go retry()}
+func (s *service) consume() {
+    var wg sync.WaitGroup
+    select {
+    case j := <-s.commands:
+        wg.Go(func(){j.result=j.run(); close(j.done)})
+    }
+}
+func (j *task) run() int {
+    query("UPDATE jobs SET status='running' WHERE status='queued'")
+    http.Get("/api/worker/info")
+    retry()
+    return 1
+}
+func retry(){query("UPDATE jobs SET pending=0 WHERE pending=1")}
+""", ddl='CREATE TABLE jobs (status TEXT, pending INTEGER);')
+        self.assertNotIn(('ENTRY', 'demo.task.run / jobs.status'), self.results)
+        hit = self.results['ENTRY', 'demo.retry / jobs.pending']
+        self.assertEqual([e['kind'] for e in hit['paths'][0]], ['wait', 'call', 'state'])
+        self.assertEqual(hit['paths'][1][0]['from'], 'demo.retry')
+        self.assertIn(hit['paths'][0][0]['handler'], hit['locations'])
+        self.assertIn(('READ_WRITE', 'demo.service.getResult'), self.results)
+        self.assertIn(('LOCK_IO', 'demo.service.getResult / s.mu'), self.results)
+        self.assertEqual([e['to'] for e in report['edges'] if e['kind']=='wait'], ['demo.task.run'])
+
+    def test_wait_requires_matching_queue_job_and_reply(self):
+        report = self.scan("""
+type task struct { done, other chan struct{} }
+type queue struct { work, unused chan *task }
+type unrelated struct { work chan *task }
+func (j *task) run(){}
+func (q *queue) drain(){ j:=<-q.work; j.run(); close(j.done) }
+func (q *queue) matched(j *task){q.work<-j; <-j.done}
+func (q *queue) release(j *task){q.work<-j}
+func (q *queue) swapped(j,k *task){q.work<-j; <-k.done}
+func (q *queue) wrongReply(j *task){q.work<-j; <-j.other}
+func (q *queue) wrongQueue(j *task){q.unused<-j; <-j.done}
+func (q *unrelated) send(j *task){q.work<-j; <-j.done}
+""")
+        self.assertEqual([e['from'] for e in report['edges'] if e['kind']=='wait'], ['demo.queue.matched'])
+
+    def test_queue_result_send_requires_same_job_and_queue(self):
+        report = self.scan("""
+type work[T any] struct{}
+func (*work[T]) Submit(key string, t T)bool{return true}
+func (*work[T]) Next(key string)(T,bool){var t T;return t,false}
+type task struct { result chan error }
+type queue struct { work[task] }
+type other struct { work[task] }
+func (t task) run()error{return nil}
+func (q *queue) drain(){ j,ok:=q.Next("k");if !ok{return};j.result<-j.run() }
+func (q *queue) submit(j task)error{if q.Submit("k",j){go q.drain()};return <-j.result}
+func (q *queue) swap(j,k task)error{if q.Submit("k",j){go q.drain()};return <-k.result}
+func (q *other) send(j task)error{if q.Submit("k",j){};return <-j.result}
+""")
+        waits = [(e['from'], e['to']) for e in report['edges'] if e['kind'] == 'wait']
+        self.assertEqual(waits, [('demo.queue.submit', 'demo.task.run')])
+
+    def test_optional_job_reply_keeps_independent_triggers_visible(self):
+        report = self.scan("""
+import "net/http"
+type task struct { result chan error }
+type pool struct { jobs chan task }
+func (p *pool) submit(r *http.Request, j task)error{
+    select { case p.jobs<-j: case <-r.Context().Done(): return nil }
+    return <-j.result
+}
+func (p *pool) start(){go p.serve(); go retry()}
+func (p *pool) serve(){
+    select{case j:=<-p.jobs:
+        err:=j.apply()
+        if j.result!=nil{j.result<-err}
+    }
+}
+func (j task) apply()error{ retry();return nil }
+func retry(){query("UPDATE jobs SET pending=0 WHERE pending=1")}
+func (p *pool) unrelated(other task){
+    j:=<-p.jobs
+    err:=j.apply()
+    if other.result!=nil{j.result<-err}
+}
+""", ddl="CREATE TABLE jobs (pending INTEGER);")
+        self.assertEqual([e['to'] for e in report['edges'] if e['kind']=='wait'], ['demo.task.apply'])
+        self.assertIn(('ENTRY', 'demo.retry / jobs.pending'), self.results)
+
     def test_shared_state_writer_and_read_only_sql(self):
         report = self.scan("""
 import "net/http"

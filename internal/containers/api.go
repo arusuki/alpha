@@ -22,27 +22,26 @@ type Handler struct {
 	linkHelper     func(context.Context, link.Request) (link.Status, error)
 	linkWake       chan struct{}
 	linkApplying   atomic.Int64
-	stopLinkEvents context.CancelFunc // protected by mu
+	stopLinkEvents context.CancelFunc // protected by linkMu
 	db             *platform.Database
 	dockerClient
 	serviceRun        command
 	mountControl      func(context.Context, ServiceConfig, []string) (string, error)
-	mu                sync.Mutex
+	linkMu            sync.Mutex
+	ops               operations
 	permissionCommand func(context.Context, string, ...string) *exec.Cmd
-	// Owner integrates the platform's shared ownership overlay in the same transaction.
-	Owner      func(*sql.Tx, string, string) error
-	CheckOwner func(*sql.Tx, string, string) error
-	ReadOwner  func(string, string) (string, error)
-	// UnassignOwner clears shared and managed ownership in the same transaction.
-	UnassignOwner func(*sql.Tx, string) error
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	return &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, dockerClient: dockerClient{run: runDocker}, serviceRun: runServiceDocker, mountControl: callServiceControl}
+	h := &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, dockerClient: dockerClient{run: runDocker}, serviceRun: runServiceDocker, mountControl: callServiceControl}
+	h.ops.active = make(map[*operation]bool)
+	h.ops.waiting = make(map[*operation]bool)
+	h.ops.changed = make(chan struct{})
+	return h
 }
 
 func IsRoute(path string) bool {
-	return path == httpapi.ContainersPath || strings.HasPrefix(path, "/api/containers/")
+	return path == httpapi.OwnersPath || path == httpapi.ContainersPath || strings.HasPrefix(path, "/api/containers/")
 }
 
 func containerConflict(err error) (int, any, error) {
@@ -56,20 +55,38 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if r.URL.Path == link.WorkerPath {
 		return h.linkDispatch(w, r, user)
 	}
-	if !h.mu.TryLock() {
-		return 0, nil, httpapi.NewError(409, "容器管理正在执行其他操作，请稍后刷新或重试")
-	}
-	defer h.mu.Unlock()
-	if r.URL.Path == servicesPath || strings.HasPrefix(r.URL.Path, servicesPath+"/") {
-		return h.dispatchServices(w, r, user)
-	}
+	path := r.URL.Path
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
+	request := containerRequest{handler: h, writer: w, request: r.WithContext(ctx), user: user}
+	if strings.HasPrefix(path, httpapi.MemberContainerPrefix) {
+		id := strings.TrimPrefix(path, httpapi.MemberContainerPrefix)
+		if memberID, ok := strings.CutSuffix(id, "/password"); ok {
+			return h.resetMemberPassword(w, request.request, user, memberID)
+		}
+		return h.memberOperation(w, request.request, user, id)
+	}
+	if path == httpapi.OwnersPath && r.Method == "PUT" {
+		return request.assignOwner()
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/api/containers/"), "/")
+	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
+		return request.action(parts[0], parts[1])
+	}
+	if r.Method != "GET" {
+		op := &operation{node: true}
+		if !h.ops.try(op) {
+			return containerConflict(errBusy)
+		}
+		defer h.ops.done(op)
+	}
+	if path == servicesPath || strings.HasPrefix(path, servicesPath+"/") {
+		return h.dispatchServices(w, r, user)
+	}
 	cfg, err := h.config()
 	if err != nil {
 		return containerConflict(err)
 	}
-	path := r.URL.Path
 	if path == "/api/containers/candidates" && r.Method == "GET" {
 		if user.Role != "admin" {
 			return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
@@ -80,23 +97,11 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if path == "/api/containers/permissions" {
 		return h.permissions(w, r.WithContext(ctx), user, cfg)
 	}
-	if strings.HasPrefix(path, httpapi.MemberContainerPrefix) {
-		id := strings.TrimPrefix(path, httpapi.MemberContainerPrefix)
-		if memberID, ok := strings.CutSuffix(id, "/password"); ok {
-			return h.resetMemberPassword(w, r.WithContext(ctx), user, memberID)
-		}
-		return h.memberOperation(w, r.WithContext(ctx), user, cfg, id)
-	}
-	request := containerRequest{handler: h, writer: w, request: r.WithContext(ctx), user: user}
 	if path == "/api/containers/settings" {
 		return request.settings(cfg)
 	}
 	if path == httpapi.ContainersPath {
 		return request.collection(cfg)
-	}
-	parts := strings.Split(strings.TrimPrefix(path, "/api/containers/"), "/")
-	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
-		return request.action(parts[0], parts[1])
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
@@ -186,6 +191,11 @@ func (q containerRequest) action(id, action string) (int, any, error) {
 	if err := httpapi.DecodeBody(w, r, &req); err != nil {
 		return 0, nil, err
 	}
+	op := &operation{containers: []string{id}}
+	if !h.ops.try(op) {
+		return containerConflict(errBusy)
+	}
+	defer h.ops.done(op)
 	records, e := h.records()
 	if e != nil {
 		return containerConflict(e)
@@ -293,10 +303,8 @@ func (h *Handler) removeRecord(r Record, actor, action string) error {
 			if _, err := tx.Exec("UPDATE member_container_slots SET container_id='' WHERE container_id=?", r.ID); err != nil {
 				return err
 			}
-			if h.Owner != nil {
-				if err := h.Owner(tx, r.ID, ""); err != nil {
-					return err
-				}
+			if err := h.db.SetContainerOwner(tx, r.ID, ""); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.Exec("DELETE FROM managed_containers WHERE id=?", r.ID); err != nil {
@@ -306,7 +314,7 @@ func (h *Handler) removeRecord(r Record, actor, action string) error {
 	})
 }
 
-func (h *Handler) verify(ctx context.Context, r Record) (inspection, error) {
+func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
 	daemon, err := h.daemon(ctx, r.Endpoint)
 	if err != nil {
 		return inspection{}, err

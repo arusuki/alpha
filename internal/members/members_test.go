@@ -24,6 +24,15 @@ import (
 
 type object = map[string]any
 
+func testMemberHandler(s *Store) *Handler {
+	return NewHandler(s.Database, func(ctx context.Context, req Registration, token string) (Member, error) {
+		if err := ctx.Err(); err != nil {
+			return Member{}, err
+		}
+		return s.RegisterWithToken(req, nil, token)
+	})
+}
+
 func testStore(t *testing.T) *Store {
 	t.Helper()
 	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
@@ -255,7 +264,7 @@ func TestCreateInvitationForRegistry(t *testing.T) {
 	r := httptest.NewRequest("POST", invitationPage+"/create?view=select", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	w := httptest.NewRecorder()
-	if _, _, err := NewHandler(s.Database).invitationView(w, r, "operator"); err != nil {
+	if _, _, err := testMemberHandler(s).invitationView(w, r, "operator"); err != nil {
 		t.Fatal(err)
 	}
 	body := w.Body.String()
@@ -363,7 +372,7 @@ func TestInvitationDeletion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := NewHandler(s.Database)
+			h := testMemberHandler(s)
 			req := Registration{Password: "Member-password-123", SSHKey: validRegistration(i.Code).SSHKey, Username: "alice", InvitationCode: i.Code, SchemaRevision: 1, Profile: rawProfile(object{})}
 			token := platform.RandomHex(32)
 			var member Member
@@ -558,7 +567,7 @@ func TestConcurrentQuotaAndTransactionalRollback(t *testing.T) {
 
 func TestHTTPAuthorizationRegistrationAndRateLimit(t *testing.T) {
 	s := testStore(t)
-	h := NewHandler(s.Database)
+	h := testMemberHandler(s)
 	server := platform.NewServer(s.Database, h, web.Assets, nil, false)
 	call := func(method, path string, body any, token, csrf string, headers map[string]string) *httptest.ResponseRecorder {
 		raw, contentType := httpapi.JSONText(body), "application/json"
@@ -738,35 +747,4 @@ func TestHTTPAuthorizationRegistrationAndRateLimit(t *testing.T) {
 	}
 	expect(429, call("POST", "/api/members/register", object{}, "", "", nil))
 	expect(200, call("POST", "/api/login", object{"username": "operator", "password": "A-test-password-123"}, "", "", nil))
-}
-
-func TestSharedRegistrationWriter(t *testing.T) {
-	s := testStore(t)
-	invitation, err := s.CreateInvitation("queue", 1, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := NewHandler(s.Database)
-	req := Registration{Password: "Member-password-123", SSHKey: validRegistration(invitation.Code).SSHKey, Username: "alice", InvitationCode: invitation.Code, SchemaRevision: 1, Profile: rawProfile(object{})}
-	token := platform.RandomHex(32)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if _, err = h.RegisterRegistry(ctx, req, token); !errors.Is(err, context.Canceled) {
-		t.Fatal(err)
-	}
-	var wg sync.WaitGroup
-	var ids [3]string
-	for i := range ids {
-		wg.Go(func() {
-			m, e := h.RegisterRegistry(t.Context(), req, token)
-			if e != nil {
-				t.Error(e)
-			}
-			ids[i] = m.ID
-		})
-	}
-	wg.Wait()
-	if ids[0] == "" || ids[0] != ids[1] || ids[1] != ids[2] {
-		t.Fatal("retry did not reuse the registration", ids)
-	}
 }

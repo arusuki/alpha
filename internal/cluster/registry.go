@@ -49,13 +49,23 @@ func (h *Control) RegistryDispatch(ctx context.Context, req registry.Request) (a
 		}
 		return map[string]string{"id": m.ID, "username": m.Username}, nil
 	case "resources", "retry":
-		id, err := memberID(h.DB.SQL, req.Token)
+		id, err := h.Members.ResourceTokenOwner(req.Token)
 		if err != nil {
 			return nil, err
 		}
 		if req.Action == "retry" {
-			_, value, err := h.submit(ctx, memberAction{id: id, actor: id, action: "retry"})
-			return value, err
+			run, err := h.beginMember(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			defer h.wakeProvision()
+			defer h.endMember(id)
+			if current, err := h.Members.ResourceTokenOwner(req.Token); err != nil || current != id {
+				return nil, httpapi.NewError(401, "使用者令牌已失效")
+			}
+			if err := h.submit(run, memberJob{action: retryResources, id: id, actor: id}); err != nil {
+				return nil, err
+			}
 		}
 		return h.memberResources(id)
 	default:

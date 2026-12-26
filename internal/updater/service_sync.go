@@ -14,27 +14,28 @@ type serviceSync struct {
 	State string `json:"state"`
 }
 
-func ServicesAttempted(directory, tag string) (bool, error) {
+func serviceReceipt(directory string) (serviceSync, error) {
 	raw, err := os.ReadFile(filepath.Join(directory, "update-services.json"))
 	if os.IsNotExist(err) {
-		return false, nil
+		return serviceSync{}, nil
 	}
 	if err != nil {
-		return false, err
+		return serviceSync{}, err
 	}
 	var s serviceSync
 	if json.Unmarshal(raw, &s) != nil || ValidateTag(s.Tag) != nil || (s.State != "attempted" && s.State != "completed") {
-		return false, fmt.Errorf("invalid service update receipt: inspect update-services.json; use a new data directory for incompatible formats")
+		return serviceSync{}, fmt.Errorf("invalid service update receipt: inspect update-services.json; use a new data directory for incompatible formats")
 	}
-	return s.Tag == tag, nil
+	return s, nil
+}
+
+func ServicesAttempted(directory, tag string) (bool, error) {
+	s, err := serviceReceipt(directory)
+	return s.Tag != "" && s.Tag == tag, err
 }
 
 func MarkServicesAttempted(directory, tag string) error {
 	return writeServiceSync(directory, tag, "attempted")
-}
-
-func servicesCompleted(directory, tag string) error {
-	return writeServiceSync(directory, tag, "completed")
 }
 
 func writeServiceSync(directory, tag, state string) error {

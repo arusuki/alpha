@@ -26,7 +26,7 @@
 
 2. 核对角色、目标版本和可用空间。留出下载包、解压文件和完整数据库备份所需的空间。`--data-dir` 默认读取 `PROJECT_ALPHA_DATA_DIR`，否则用 `data`。`--bin-dir` 默认指向更新器所在目录。从临时目录运行时须指定实际安装目录。目标文件不能是符号链接。
 3. 停止主程序、共用安装目录的其他服务和占用数据目录的任务。确认它们释放 `service.lock`。由更新器处理服务容器。
-4. 去掉 `--check` 执行安装。成功后按原配置启动主程序，核对 `project-alpha --version` 和节点状态。
+4. 去掉 `--check` 执行安装。成功后按原配置启动主程序，核对 `project-alpha --version` 和节点状态。worker 还需在**更新设置**中确认运维容器就绪和更新完成。
 
 ```bash
 ./bin/alpha-updater --data-dir /var/lib/project-alpha-worker \
@@ -55,6 +55,10 @@
 `--services-only` 保留程序和数据库。完整更新遇到同版本也会核对容器。服务未部署或镜像 ID 与配置都相同时跳过。运行中的服务重建后恢复运行，原先停止的保持停止。更新器不动业务容器、卷和挂载记录。
 
 worker 需要 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及环境文件的读取权限。重复标签、非 Compose 部署、权限不足或准备期间配置变化都会中止更新。
+
+完整更新和仅同步服务容器都会在 `/var/run/docker.sock` 检查只读运维镜像，默认使用 `python:3.12-slim-bookworm`。命令行更新时，确保 `PROJECT_ALPHA_WORKSPACE_IMAGE` 与 worker 服务的设置一致。本机已有镜像会直接复用，缺失时由 Docker daemon 拉取。离线节点可提前导入镜像。网页更新在停服前准备镜像，安装阶段只复核镜像引用和 ID。
+
+安装后，worker 确认 `project-alpha-ops` 正在运行、归属和挂载匹配且索引连接已经建立，才报告更新完成。CLI 安装后需先按原配置启动 worker。验收进度和结果以 `update-result.json` 为准，`update-services.json` 只记录服务安装进度，防止重复安装。启动检查失败时，查看**更新设置**和 `update.log`。worker 保持在线并重试运维容器，已提交的数据库升级会保留。
 
 更新器使用节点配置的 Docker socket，按 `deploy/updater-services.json` 拉取 Tetragon，用包内程序构建 DRAM 和 rootless Docker 镜像。拉取使用 Docker daemon 的代理。验收检查管理 socket 的 `status` 和 `bindings`。参见[节点服务](node-services.md#更新与数据库)。
 
