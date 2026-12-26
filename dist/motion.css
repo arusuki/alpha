@@ -9,13 +9,12 @@
 .fold-clip { min-height:0; overflow:clip; }
 .cluster-nodes { align-content:start; }
 .container-directory details:has(>.fold-clip[inert])>summary { background:transparent; box-shadow:none; }
-.container-directory details:has(>.fold-clip[inert]) .directory-chevron { transform:none; color:var(--muted); }
 @media (prefers-reduced-motion:no-preference) {
-  .directory-chevron,.node-toggle span,.gpu-tasks svg { transition:transform var(--motion-enter) var(--motion-curve); }
+  .node-toggle span,.gpu-tasks svg { transition:transform var(--motion-enter) var(--motion-curve); }
   .container-directory summary,.node-summary,.directory-filter label,.gpu-cards .gpu-card {
     transition:background-color var(--motion-quick),box-shadow var(--motion-quick),color var(--motion-quick);
   }
-  .node-gpu-icon { transition:background-color var(--motion-quick),border-color var(--motion-quick),transform var(--motion-quick); }
+  .node-gpu-icon { transition:background-color var(--motion-quick),border-color var(--motion-quick),transform var(--motion-quick),opacity var(--motion-quick); }
   .node-gpu-icon:active { transform:scale(.94); }
   .platform-page:not([hidden]) { animation:page-arrive var(--motion-enter) var(--motion-curve) backwards; }
   .usage-volumes button { transition:box-shadow var(--motion-quick),border-color var(--motion-quick),background-color var(--motion-quick); }

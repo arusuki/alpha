@@ -24,7 +24,7 @@ def check_motion(page, toggle):
     page.emulate_media(reduced_motion='no-preference')
     toggle.focus()
     result = toggle.evaluate("""button => {
-        const row = button.closest('[data-flow]');
+        const row = button.closest('details') || button.closest('[data-flow]');
         const panel = row.querySelector('.fold-clip');
         const height = () => panel.getBoundingClientRect().height;
         function reverse() {
@@ -52,7 +52,53 @@ def check_motion(page, toggle):
     page.emulate_media(reduced_motion='reduce')
     page.wait_for_function("!document.getAnimations().some(a => a.id === 'alpha-fold')")
     toggle.press('Enter')
-    assert toggle.evaluate("e=>!e.closest('[data-flow]').querySelector('.fold-clip').getAnimations().length")
+    assert toggle.evaluate("e=>!(e.closest('details')||e.closest('[data-flow]')).querySelector('.fold-clip').getAnimations().length")
+
+
+def check_columns(page):
+    next_sites = page.get_by_role('button', name='下一组节点')
+    titles = page.locator('#allocationRows .site-title')
+    for count in (1, 4, 8, 16):
+        workers = [dict(node, id=f'{index:032x}', name=f'节点 {index:02d} ' + 'long-label-' * 8) for index in range(count)]
+        if count > 1:
+            workers[1].update(online=False, inventory=None)
+        slots = [dict(id=n['id'], name=n['name'], containers=containers[:1]) for n in workers if n['online']]
+        data.update(nodes=workers, partial=count > 1, members=[
+            dict(username='alice', registered=True, count=len(slots), nodes=slots),
+            dict(username='bob', registered=True, count=0, nodes=[])])
+        for width, size in ((1440, 4), (320, 3)):
+            page.set_viewport_size(dict(width=width, height=880))
+            page.locator('#allocationSearch').fill('no matches')
+            page.locator('#allocationSearch').fill('')
+            page.evaluate('ClusterUI.refresh()')
+            expect(titles).to_have_count(min(count, size))
+            if count > 1:
+                expect(titles.nth(1)).to_contain_text('不可用')
+                expect(page.locator('details[data-owner="bob"] summary')).to_contain_text('尚未确认')
+            for start in range(0, count, size):
+                if start:
+                    next_sites.click()
+                expect(titles.first).to_have_attribute('title', workers[start]['name'])
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            if count > size:
+                expect(next_sites).to_be_disabled()
+                page.evaluate('ClusterUI.refresh()')
+                expect(titles.last).to_have_attribute('title', workers[-1]['name'])
+                expect(page.get_by_role('button', name='上一组节点')).to_be_focused()
+            else:
+                expect(next_sites).to_have_count(0)
+            expect(page.locator('#allocationRows [data-delete-member]')).to_have_count(0)
+            if count >= 8:
+                row = page.locator('details[data-owner="alice"]')
+                slot = row.locator('.site-pin').last
+                slot.click()
+                selector = row.get_by_label('切换明细节点')
+                expect(selector).to_have_value(workers[-1]['id'])
+                selector.select_option(workers[0]['id'])
+                page.evaluate('ClusterUI.refresh()')
+                expect(selector).to_have_value(workers[0]['id'])
+                expect(row.locator('tbody:visible')).to_have_count(1)
+                expect(row.locator('tbody:visible')).to_have_attribute('data-node', workers[0]['id'])
 
 
 def check_gpu_map(page):
@@ -226,8 +272,17 @@ try:
         expect(alice.locator('summary')).to_contain_text('运行中')
         expect(alice.locator('summary')).to_contain_text('GPU 01')
         expect(alice.locator('summary button')).to_have_count(0)
+        expect(alice).to_have_attribute('open', '')
+        expect(alice.locator('.site-pin [data-state="running"]')).to_be_visible()
+        page.emulate_media(reduced_motion='no-preference')
+        alice.locator('summary').press('ArrowDown')
+        expect(page.locator('details[data-owner=""] summary')).to_be_focused()
+        expect(page.locator('details[data-owner=""][open]')).to_have_count(1)
+        assert alice.evaluate('el=>!el.open')
+        page.set_viewport_size(dict(width=390, height=844))
         check_motion(page, alice.locator('summary'))
         alice.locator('summary').press('Enter')
+        page.set_viewport_size(dict(width=1440, height=1080))
         expect(alice.locator('[data-delete-member]')).to_be_visible()
         page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
         alice.locator('[data-copy-id]').click()
@@ -241,12 +296,14 @@ try:
         expect(alice.locator('[data-reset-member]')).to_be_focused()
         unassigned = page.locator('details[data-owner=""]')
         expect(unassigned.locator('summary')).to_contain_text('18 个容器 · 1 个节点')
-        page.get_by_label('按归属筛选').get_by_text('未关联成员', exact=True).click()
+        page.locator('#allocationUnassignedJump').click()
+        expect(page.locator('#allocationFilter [value=unassigned]')).to_be_checked()
         expect(page.locator('#allocationRows > details')).to_have_count(1)
         expect(unassigned).to_have_attribute('open', '')
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)')).to_have_count(10)
         expect(unassigned).not_to_contain_text('Invalid Date')
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').first).to_contain_text('2026')
+        expect(unassigned.locator('tbody time')).to_have_count(1)
         unassigned.get_by_role('button', name='下一页').click()
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)')).to_have_count(8)
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').last).to_contain_text('container-18')
@@ -431,6 +488,7 @@ try:
         expect(alice.locator('caption')).to_contain_text('dev-2-16')
         assert alice.inner_text().count('dev-2-16') == 1
         expect(alice.locator('[data-copy-id]')).to_have_count(2)
+        check_columns(page)
         assert not errors, errors
         browser.close()
     print('Cluster statistics browser checks passed: 19 containers / 1 member / 18 unassigned, both roles, search, dates, failed details, stale results and mobile layouts.')

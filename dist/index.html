@@ -147,7 +147,10 @@
       <div class="allocation-metrics" aria-label="容器分配概览">
         <div><span>容器总数</span><div><strong id="allocationContainerCount">—</strong><small>个</small></div></div>
         <div><span>已关联成员</span><div><strong id="allocationAssigned">—</strong><small>个容器</small></div></div>
-        <div><span>未关联成员</span><div><strong id="allocationUnassignedCount">—</strong><small>个容器</small></div></div>
+        <div><button type="button" id="allocationUnassignedJump" aria-controls="allocationRows">
+          <span>未关联成员 <span aria-hidden="true">↗</span></span>
+          <span><strong id="allocationUnassignedCount">—</strong><small>个容器</small></span>
+        </button></div>
         <div><span>有容器的使用者</span><div><strong id="allocationOwnerCount">—</strong><small>人</small></div></div>
         <div><span>可用计算节点</span><div><strong id="allocationNodeCount">—</strong><small>台</small></div></div>
       </div>
@@ -163,10 +166,7 @@
         </label>
       </div>
       <div class="container-directory">
-        <div class="directory-columns allocation-grid" aria-hidden="true">
-          <span>使用者</span><span>所在节点</span><span>容器与节点</span><span>运行状态</span>
-        </div>
-        <div id="allocationRows"></div>
+        <div class="record-list" id="allocationRows"></div>
       </div>
       <nav id="allocationPager" class="directory-pager" aria-label="使用者容器分页" hidden>
       <button type="button" data-prev>上一页</button><span role="status"></span><button type="button" data-next>下一页</button>
@@ -435,9 +435,9 @@ proxy-groups:
    <div class="directory-tools">
     <fieldset id="containerFilter" class="directory-filter" aria-label="按容器状态筛选">
      <label><input type="radio" name="state" value="all" checked>全部 <span id="managedCount"></span></label>
-     <label><input type="radio" name="state" value="running">运行中 <span id="managedRunning"></span></label>
-     <label><input type="radio" name="state" value="exited">已停止 <span id="managedStopped"></span></label>
-     <label><input type="radio" name="state" value="other">其他 <span id="managedOther"></span></label>
+     <label><input type="radio" name="state" value="running"><i class="status-mark" aria-hidden="true" data-state="running"></i>运行中 <span id="managedRunning"></span></label>
+     <label><input type="radio" name="state" value="exited"><i class="status-mark" aria-hidden="true" data-state="exited"></i>已停止 <span id="managedStopped"></span></label>
+     <label><input type="radio" name="state" value="other"><i class="status-mark" aria-hidden="true" data-state="other"></i>其他 <span id="managedOther"></span></label>
     </fieldset>
     <span id="managedResultCount" role="status" class="directory-count" hidden></span>
     <label class="cluster-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
@@ -445,10 +445,15 @@ proxy-groups:
     </label>
    </div>
    <div class="container-directory">
-    <div class="directory-columns managed-grid" aria-hidden="true">
-     <span>使用者与容器</span><span>状态</span><span>镜像与配置</span><span>SSH 端口</span>
-    </div>
-    <div id="managedContainerRows"></div>
+    <svg class="icon-definitions" aria-hidden="true">
+      <symbol id="container-box" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M3 10 18 2l15 8-15 8z" fill="currentColor" fill-opacity=".075"/>
+        <path d="M3 10v16l15 8V18z" fill="currentColor" fill-opacity=".04"/>
+        <path d="M33 10v16l-15 8V18z" fill="currentColor" fill-opacity=".15"/>
+        <path d="m11 6 15 8v7M7 17l6 3m-6 1 6 3"/>
+      </symbol>
+    </svg>
+    <div class="record-list" id="managedContainerRows"></div>
    </div>
    <nav id="containerPager" class="directory-pager" aria-label="节点容器分页" hidden>
      <button type="button" data-prev>上一页</button><span role="status"></span><button type="button" data-next>下一页</button>

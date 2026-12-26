@@ -509,17 +509,25 @@ function matchingAllocations(member,query){
   });
   return nodes.length?[{...member,nodes,count:nodes.reduce((sum,n)=>sum+n.containers.length,0)}]:[];
 }
-function allocationNode(node,index,commonName){
+function observedTime(stamp){
+  if(!stamp)return '';
+  const time=new Date(stamp);
+  return Number.isFinite(time.getTime())?
+    `<time datetime="${esc(stamp)}">采集 ${esc(time.toLocaleString('zh-CN'))}</time>`:'';
+}
+function allocationNode(node,index,commonName,current){
   const {items,page,pages}=directoryPage(node.containers,index);
-  const id=esc(node.id),name=esc(node.name);
+  const id=esc(node.id),name=esc(node.name),stamp=items[0]?.observed_at;
+  const multiple=node.containers.length>1;
+  const shared=multiple&&stamp&&node.containers.every(c=>c.observed_at===stamp);
   const link=`<th scope="rowgroup" rowspan="${items.length}">
     <a data-open-node="${id}" href="/nodes/${id}/#containers">${name} <span aria-hidden="true">↗</span></a>
-    <small>${node.containers.length} 个容器</small></th>`;
-  return `<tbody class="allocation-node" data-node="${id}" data-page-index="${page}">
+    <small>${node.containers.length} 个容器</small>${shared?observedTime(stamp):''}</th>`;
+  return `<tbody class="allocation-node${multiple?' multiple':''}" data-node="${id}" data-page-index="${page}" ${current?'data-current':''}>
     ${items.map((c,i)=>`<tr>${i===0?link:''}
       <td>${commonName?'':`<strong>${esc(c.name)}</strong>`}${containerIdentifier(c.id)}</td>
       <td>${c.managed?'已接管':'Docker'}</td>
-      <td>${containerStatus(c.state)}<small>${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td>
+      <td>${containerStatus(c.state)}${shared?'':observedTime(c.observed_at)}</td>
     </tr>`).join('')}
     ${pages===1?'':`<tr class="allocation-pagination"><td colspan="4">
       <nav class="directory-pager" aria-label="${name} 容器分页">
@@ -529,35 +537,91 @@ function allocationNode(node,index,commonName){
       </nav></td></tr>`}
   </tbody>`;
 }
-function allocationState(member){
-  const records=member.nodes.flatMap(n=>n.containers);
+function siteSelector(nodes,current){
+  if(nodes.length<2||nodes.length<=3&&nodes.every(n=>n.containers.length===1))return '';
+  return `<label class="site-choice">节点
+    <select aria-label="切换明细节点">${nodes.map(n=>`
+      <option value="${esc(n.id)}" ${n.id===current?'selected':''}>${esc(n.name)} · ${n.containers.length} 个容器</option>`).join('')}</select>
+  </label>`;
+}
+function allocationState(records){
   if(!records.length)return state.data.partial?'尚未确认':'无容器';
   const running=records.filter(c=>c.state==='running').length;
   if(records.every(c=>c.state===records[0].state))return containerStatus(records[0].state);
   return `<span class="container-state" data-state="mixed">${running} / ${records.length} 运行中</span>`;
 }
-function allocationRow(member,previous,expand){
+const smallMap=window.matchMedia?.('(max-width:540px)');
+smallMap?.addEventListener('change',renderAllocations);
+function allocationAxes(members){
+  const sites=state.data.nodes.filter(n=>n.kind==='worker');
+  const matches=$('allocationSearch').value.trim()&&new Set(members.flatMap(m=>m.nodes.map(n=>n.id)));
+  const candidates=matches?sites.filter(n=>matches.has(n.id)):sites;
+  const size=smallMap?.matches?3:4;
+  const list=$('allocationRows'),length=candidates.length;
+  const index=Math.min(Number(list.dataset.siteIndex||0),Math.max(length-1,0));
+  const start=index-index%size,end=Math.min(length,start+size);
+  list.dataset.siteIndex=start;
+  const controls=length>size?`<nav class="site-nav" aria-label="切换节点列">
+    <button data-sites="-1" aria-label="上一组节点" ${start?'':'disabled'}>‹</button>
+    <span role="status">节点 ${start+1===end?end:`${start+1}–${end}`} / ${length}</span>
+    <button data-sites="1" aria-label="下一组节点" ${end===length?'disabled':''}>›</button>
+  </nav>`:'';
+  return {sites:candidates.slice(start,end),controls};
+}
+function siteHeading(n){
+  const notice=!nodeAvailable(n)?'不可用':n.inventory.docker_error?'清单不全':'';
+  return `<span class="site-title" title="${esc(n.name)}"><b>${esc(n.name)}</b>${notice?`<small>${notice}</small>`:''}</span>`;
+}
+function allocationSlot(member,site){
+  const records=member.nodes.find(n=>n.id===site.id)?.containers;
+  if(!records?.length)return '<span class="site-slot"></span>';
+  const mode=records.every(c=>c.state===records[0].state)?records[0].state:'mixed';
+  const label=`${esc(site.name)} · ${records.length} 个容器`;
+  return `<span class="site-slot" data-site="${esc(site.id)}" title="${label}">
+    <span class="sr-only">${label} ${allocationState(records)}</span>
+    <span class="site-pin" aria-hidden="true"><i class="status-mark" data-state="${esc(mode)}"></i>${records.length>1?records.length:''}</span>
+  </span>`;
+}
+function allocationMap(members,previous,expand,visible){
+  if(members.length===1)return allocationRow(members[0],previous.get(members[0].username),expand,null);
+  const {sites,controls}=allocationAxes(visible);
+  return `${controls}<div class="allocation-grid site-axis" aria-hidden="true">
+      <span>使用者</span><span title="所有节点合计的容器数">总计</span>${sites.map(siteHeading).join('')}
+    </div>
+    ${members.map((m,i)=>allocationRow(m,previous.get(m.username),expand&&i===0,sites)).join('')}
+    ${sites.length?`<div class="site-key">
+      <span><i class="status-mark" data-state="running"></i>运行中</span>
+      <span><i class="status-mark" data-state="exited"></i>已停止</span>
+      <span><i class="status-mark"></i>其他或混合</span>
+    </div>`:''}`;
+}
+function allocationLabel(member,sites,status){
+  if(!member.count)return `<span class="owner-empty">${status}</span>`;
+  const count=`${member.count} 个容器 · ${member.nodes.length} 个节点`;
+  if(!sites)return `<span>${count}</span>${status}`;
+  return `<span class="allocation-counts" aria-hidden="true">${member.count}</span><span class="sr-only">${count}</span>
+    ${sites.map(site=>allocationSlot(member,site)).join('')}`;
+}
+function allocationRow(member,previous,expand,axes){
   const name=member.username||'未关联成员';
-  const nodes=member.nodes.map(n=>n.name).join('、');
   const actions=admin()&&member.registered&&member.id;
   const records=member.nodes.flatMap(n=>n.containers);
   const commonName=records.length>1&&records.every(c=>c.name===records[0].name)?records[0].name:'';
-  return `<details class="allocation-user" data-flow="${esc(member.username)}" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
-    <summary class="allocation-grid">
-      <span class="allocation-identity">
-        <span class="allocation-avatar" aria-hidden="true">${member.username?esc(Array.from(name)[0].toUpperCase()):'<svg class="ui-icon"><use href="#icon-storage"/></svg>'}</span>
-        <strong>${esc(name)}</strong>
-      </span>
-      <span class="allocation-sites" title="${esc(nodes)}">${esc(nodes||'—')}</span>
-      <span class="allocation-counts">${member.count} 个容器 · ${member.nodes.length} 个节点</span>
-      <span class="allocation-run">${allocationState(member)}</span>
-      <span class="directory-chevron" aria-hidden="true">›</span>
+  const status=allocationState(records);
+  const current=member.nodes.find(n=>n.id===previous?.current)?.id||member.nodes[0]?.id;
+  return `<details class="allocation-user" name="allocations" data-owner="${esc(member.username)}"
+    ${previous?.preview?'data-preview':''} ${(previous?.open??expand)?'open':''}>
+    <summary class="allocation-grid" data-flow="${esc(member.username)}">
+      <strong class="record-title" title="${esc(name)}">${esc(name)}</strong>
+      ${allocationLabel(member,axes,status)}
     </summary>
     <div class="fold-clip"><div class="allocation-content">
+      <div class="inspector-name"><strong>${esc(name)}</strong>${status}</div>
+      ${siteSelector(member.nodes,current)}
       ${member.nodes.length?`<table aria-label="${esc(name)}的节点明细">
         ${commonName?`<caption>容器名 <code>${esc(commonName)}</code></caption>`:''}
         <thead><tr><th scope="col">节点</th><th scope="col">${commonName?'容器 ID':'容器名与 ID'}</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
-        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0,commonName)).join('')}
+        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0,commonName,n.id===current)).join('')}
       </table>`:`<p class="empty">${state.data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}
       ${actions?`<div class="allocation-account-actions">
         <button data-reset-member="${esc(member.id)}">重置密码</button>
@@ -569,6 +633,7 @@ function allocationFocus(list){
   const active=document.activeElement;
   if(!list.contains(active))return null;
   const row=active.closest('details');
+  if(!row)return `[data-sites="${active.dataset.sites}"]:not(:disabled)`;
   let target=`details[data-owner="${CSS.escape(row.dataset.owner)}"] `;
   const node=active.closest('[data-node]');
   if(node)target+=`[data-node="${CSS.escape(node.dataset.node)}"] `;
@@ -594,18 +659,27 @@ function renderAllocations(){
   if(container.dataset.scope===scope){
     for(const el of container.querySelectorAll('details[data-owner]')){
       const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
-      previous.set(el.dataset.owner,{open:el.open&&!el.lastElementChild.inert,pages});
+      previous.set(el.dataset.owner,{
+        open:el.open&&!el.lastElementChild.inert,preview:el.hasAttribute('data-preview'),pages,
+        current:el.querySelector('.site-choice select')?.value,scroll:el.lastElementChild.scrollTop
+      });
     }
   }
+  else container.dataset.siteIndex=0;
   container.dataset.scope=scope;
   const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
   const regular=rows.filter(m=>m.username),unassigned=rows.filter(m=>!m.username);
   const visible=filter==='members'?regular:filter==='unassigned'?unassigned:[...regular,...unassigned];
   allocationResult(visible,filter,query,data.members);
   const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
-  container.innerHTML=allocations.slice(visible).map(m=>allocationRow(m,previous.get(m.username),!!query||filter==='unassigned')).join('')||
+  const expand=!!query||filter==='unassigned';
+  const page=allocations.slice(visible);
+  container.innerHTML=page.length?allocationMap(page,previous,expand,visible):
     `<p class="empty">${empty}</p>`;
-  if(focus)(container.querySelector(focus)||$('allocationSearch')).focus({preventScroll:true});
+  const chosen=container.querySelector('details[open]');
+  const scroll=previous.get(chosen?.dataset.owner)?.scroll;
+  if(scroll)chosen.lastElementChild.scrollTop=scroll;
+  if(focus)(container.querySelector(focus)||container.querySelector('[data-sites]:enabled')||$('allocationSearch')).focus({preventScroll:true});
 }
 async function refresh(){
   if(!platform.user||platform.nodeID)return;
@@ -695,11 +769,47 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter==='all')));
   resetShare();
   for(const id of ['nodeDialog','nodeRemoveDialog','nodeUnavailableDialog','registryShareDialog'])if($(id).open)$(id).close();
-  $('nodeToken').value='';$('clusterMemberOptions').innerHTML='';$('allocationRows').innerHTML='';$('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
+  $('nodeToken').value='';$('clusterMemberOptions').innerHTML='';
+  $('allocationRows').innerHTML='';delete $('allocationRows').dataset.siteIndex;
+  $('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
 }};
 $('nodeUnavailableRetry').addEventListener('click',retryNode);
 $('nodeUnavailableClose').addEventListener('click',()=>$('nodeUnavailableDialog').close());
 $('clusterNodes').addEventListener('click',openNode);
+$('allocationUnassignedJump').addEventListener('click',()=>{
+  $('allocationSearch').value='';
+  const filter=$('allocationFilter').querySelector('[value=unassigned]');
+  if(filter.checked)$('allocationSearch').dispatchEvent(new Event('input'));
+  else filter.click();
+  const row=$('allocationRows').querySelector('details');
+  if(!row)return;
+  row.open=true;
+  row.querySelector('summary').focus({preventScroll:true});
+});
+$('allocationRows').addEventListener('click',event=>{
+  const button=event.target.closest('[data-sites]');
+  if(!button)return;
+  const list=$('allocationRows');
+  list.dataset.siteIndex=Number(list.dataset.siteIndex)+Number(button.dataset.sites)*(smallMap?.matches?3:4);
+  renderAllocations();
+  Motion.arrive(list.querySelector('.site-axis'));
+});
+$('allocationRows').addEventListener('click',event=>{
+  const slot=event.target.closest('[data-site]');
+  const select=slot?.closest('details').querySelector('.site-choice select');
+  if(!select||select.value===slot.dataset.site)return;
+  select.value=slot.dataset.site;
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+});
+$('allocationRows').addEventListener('change',event=>{
+  if(!event.target.matches('.site-choice select'))return;
+  const content=event.target.closest('.allocation-content');
+  for(const node of content.querySelectorAll('[data-node]')){
+    const selected=node.dataset.node===event.target.value;
+    node.toggleAttribute('data-current',selected);
+    if(selected)Motion.arrive(node);
+  }
+});
 $('allocationRows').addEventListener('click',openNode);
 $('allocationRows').addEventListener('click',copyContainerText);
 $('allocationRows').addEventListener('click',event=>{
