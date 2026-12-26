@@ -240,7 +240,7 @@ func TestServiceTokenConcurrentCreationAndInvalidFile(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			token, err := loadServiceToken(directory, mode)
+			token, err := ensureServiceToken(directory, mode)
 			if err != nil {
 				t.Error(err)
 				return
@@ -263,7 +263,7 @@ func TestServiceTokenConcurrentCreationAndInvalidFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("invalid-saved-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadServiceToken(directory, mode); err == nil {
+	if _, err := ensureServiceToken(directory, mode); err == nil {
 		t.Fatal("invalid saved token was replaced")
 	}
 	if raw, err := os.ReadFile(path); err != nil || string(raw) != "invalid-saved-token" {

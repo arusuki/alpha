@@ -20,10 +20,10 @@ func TestServicesOnlyChecksWorkspaceWithoutRestart(t *testing.T) {
 		} else {
 			m.WorkspaceStatus(false, errors.New("image missing before preparation"))
 		}
-		if err := os.WriteFile(filepath.Join(m.directory, "prepare-noop"), nil, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(m.store.directory, "prepare-noop"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := updater.WriteJSON(filepath.Join(m.directory, "update-result.json"), map[string]string{"tag": buildinfo.Version, "state": "verifying"}); err != nil {
+		if err := updater.WriteJSON(filepath.Join(m.store.directory, "update-result.json"), map[string]string{"tag": buildinfo.Version, "state": "verifying"}); err != nil {
 			t.Fatal(err)
 		}
 		if err := m.Trigger(buildinfo.Version); err != nil {

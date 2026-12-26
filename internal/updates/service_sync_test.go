@@ -17,7 +17,7 @@ func TestAutomaticSkipsCompletedServiceSync(t *testing.T) {
 	if err := m.Receive(release("current", "v0.3.3")); err != nil {
 		t.Fatal(err)
 	}
-	if err := updater.WriteJSON(filepath.Join(m.directory, "update-services.json"), map[string]string{"tag": "v0.3.3", "state": "completed"}); err != nil {
+	if err := updater.WriteJSON(filepath.Join(m.store.directory, "update-services.json"), map[string]string{"tag": "v0.3.3", "state": "completed"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Automatic(); err != nil || m.plan != nil {

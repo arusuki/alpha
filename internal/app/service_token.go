@@ -33,7 +33,7 @@ func readServiceToken(directory, mode string) (string, error) {
 
 // Keep the generated credential with the node's persistent identity. Publish a
 // complete file atomically, without overwriting an existing or concurrent token.
-func loadServiceToken(directory, mode string) (string, error) {
+func ensureServiceToken(directory, mode string) (string, error) {
 	token, err := readServiceToken(directory, mode)
 	if err == nil || !errors.Is(err, os.ErrNotExist) {
 		return token, err

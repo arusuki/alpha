@@ -90,6 +90,8 @@ func Init(ctx context.Context, args []string, out io.Writer, checkRemoval func(*
 	return initialize(ctx, *account, *dir)
 }
 
+type installer struct{ exec hostExec }
+
 func initialize(ctx context.Context, account, dir string) error {
 	if !regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$").MatchString(account) {
 		return fmt.Errorf("服务用户名无效")
@@ -115,14 +117,14 @@ func initialize(ctx context.Context, account, dir string) error {
 	if err != nil {
 		return err
 	}
-	h := host{ctx: ctx, install: installation{Worker: id, Directory: directory, User: account, Socket: path}}
-	if h.install.Daemon, err = h.info(); err != nil {
+	h := installer{exec: hostExec{install: installation{Worker: id, Directory: directory, User: account, Socket: path}}}
+	if h.exec.install.Daemon, err = h.exec.info(ctx); err != nil {
 		return err
 	}
-	return h.installHelper()
+	return h.installHelper(ctx)
 }
 
-func (h *host) installHelper() error {
+func (h *installer) installHelper(ctx context.Context) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -142,10 +144,10 @@ func (h *host) installHelper() error {
 		return err
 	}
 	defer lock.Close()
-	if err = h.prepareInstall(helper); err != nil {
+	if err = h.prepareInstall(ctx, helper); err != nil {
 		return err
 	}
-	install := h.install
+	install := h.exec.install
 	if err = writeInstall(install); err != nil {
 		return err
 	}
@@ -155,7 +157,7 @@ func (h *host) installHelper() error {
 	if err = atomicFile(dropin, []byte(bootGuard), 0o644); err != nil {
 		return err
 	}
-	if _, err = h.run(nil, "", "systemctl", "daemon-reload"); err != nil {
+	if _, err = h.exec.run(ctx, nil, "", "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
 	if err = atomicFile(sudoers, []byte(sudoRule(install.User)), 0o440); err != nil {
@@ -173,40 +175,40 @@ func (v installation) ownsHelper(digest string) bool {
 	return digest != "" && (digest == v.Digest || digest == v.PreviousDigest)
 }
 
-func (h *host) prepareInstall(helper []byte) error {
+func (h *installer) prepareInstall(ctx context.Context, helper []byte) error {
 	var old installation
 	err := read(stateDir+"/install.json", &old)
 	fresh := os.IsNotExist(err)
-	if !fresh && (err != nil || !h.install.sameWorker(old)) {
+	if !fresh && (err != nil || !h.exec.install.sameWorker(old)) {
 		return fmt.Errorf("已有安装记录不匹配，请先完成原节点清理")
 	}
-	rule := sudoRule(h.install.User)
+	rule := sudoRule(h.exec.install.User)
 	for path, expected := range map[string]string{sudoers: rule, dropin: bootGuard, link.Helper: ""} {
 		data, err := os.ReadFile(path)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if path == link.Helper {
-			h.install.PreviousDigest = fmt.Sprintf("%x", sha256.Sum256(data))
+			h.exec.install.PreviousDigest = fmt.Sprintf("%x", sha256.Sum256(data))
 		}
-		if err != nil || fresh || expected != "" && string(data) != expected || path == link.Helper && !old.ownsHelper(h.install.PreviousDigest) {
+		if err != nil || fresh || expected != "" && string(data) != expected || path == link.Helper && !old.ownsHelper(h.exec.install.PreviousDigest) {
 			return fmt.Errorf("安装路径已有其他内容: %s", path)
 		}
 	}
-	if _, err = h.run(nil, rule, "visudo", "-c", "-f", "-"); err != nil {
+	if _, err = h.exec.run(ctx, nil, rule, "visudo", "-c", "-f", "-"); err != nil {
 		return err
 	}
-	h.install.Digest = fmt.Sprintf("%x", sha256.Sum256(helper))
+	h.exec.install.Digest = fmt.Sprintf("%x", sha256.Sum256(helper))
 	return h.prepareLedger(old, fresh)
 }
 
-func (h *host) prepareLedger(old installation, fresh bool) error {
+func (h *installer) prepareLedger(old installation, fresh bool) error {
 	var current ledger
 	err := read(stateDir+"/ledger.json", &current)
 	if fresh {
 		if os.IsNotExist(err) {
-			h.state = ledger{Format: ledgerFormat}
-			return h.save()
+			current.Format = ledgerFormat
+			return current.save()
 		}
 		if err != nil || !reflect.DeepEqual(current, ledger{Format: ledgerFormat}) {
 			return fmt.Errorf("已有互联归属记录，请核实原安装，保留已有配置")
@@ -216,14 +218,13 @@ func (h *host) prepareLedger(old installation, fresh bool) error {
 	if err != nil || current.Format != ledgerFormat {
 		return fmt.Errorf("原互联归属记录缺失或格式不符，保留已有配置")
 	}
-	if old.Digest == h.install.Digest && h.install.PreviousDigest == h.install.Digest {
+	if old.Digest == h.exec.install.Digest && h.exec.install.PreviousDigest == h.exec.install.Digest {
 		return nil
 	}
 	// Invalidate the old policy before replacing the record or binary. Checking
 	// the actual helper digest also covers a retry after an interrupted install.
-	h.state = current
-	h.state.FirewallHash = ""
-	return h.save()
+	current.FirewallHash = ""
+	return current.save()
 }
 
 func writeInstall(v installation) error {
@@ -235,7 +236,7 @@ func writeInstall(v installation) error {
 }
 
 func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
-	h, lock, err := load(ctx)
+	h, lock, err := load()
 	if err != nil {
 		return err
 	}
@@ -243,7 +244,7 @@ func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
 	if len(h.state.Endpoints) != 0 || len(h.state.Routes) != 0 {
 		return fmt.Errorf("请在总控退出所有端点并等待清理确认后卸载")
 	}
-	db, err := platform.OpenExistingDatabase(h.install.Directory, true)
+	db, err := platform.OpenExistingDatabase(h.exec.install.Directory, true)
 	if err != nil {
 		return err
 	}
@@ -251,7 +252,7 @@ func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
 	if err = checkRemoval(db.SQL); err != nil {
 		return err
 	}
-	for path, expected := range map[string]string{sudoers: sudoRule(h.install.User), dropin: bootGuard} {
+	for path, expected := range map[string]string{sudoers: sudoRule(h.exec.install.User), dropin: bootGuard} {
 		b, e := os.ReadFile(path)
 		if os.IsNotExist(e) {
 			continue
@@ -266,12 +267,12 @@ func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
 	}
 	if e == nil {
 		actual := fmt.Sprintf("%x", sha256.Sum256(binary))
-		if !h.install.ownsHelper(actual) {
+		if !h.exec.install.ownsHelper(actual) {
 			return fmt.Errorf("已安装的 helper 内容改变，请核实归属")
 		}
 	}
 	for _, ch := range chains {
-		if err = h.chain(ch, nil, true); err != nil {
+		if err = h.fw.chain(ctx, ch, nil, true); err != nil {
 			return err
 		}
 	}
@@ -280,7 +281,7 @@ func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
 			return err
 		}
 	}
-	if _, err = h.run(nil, "", "systemctl", "daemon-reload"); err != nil {
+	if _, err = h.exec.run(ctx, nil, "", "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
 	for _, name := range strings.Fields("install.json ledger.json lock") {

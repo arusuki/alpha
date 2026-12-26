@@ -220,7 +220,7 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 		return cfg.worker(ctx, db, identity, updateManager)
 	}
 	if cfg.automaticToken {
-		cfg.token, err = loadServiceToken(db.Directory, "registry")
+		cfg.token, err = ensureServiceToken(db.Directory, "registry")
 		if err != nil {
 			return fmt.Errorf("load registry token: %w", err)
 		}
@@ -240,7 +240,7 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, identity string, updateManager *updates.Manager) error {
 	if cfg.automaticToken {
 		var err error
-		cfg.token, err = loadServiceToken(db.Directory, "worker")
+		cfg.token, err = ensureServiceToken(db.Directory, "worker")
 		if err != nil {
 			return fmt.Errorf("load worker token: %w", err)
 		}

@@ -60,3 +60,59 @@ func TestForestIncludesTetragonContainerName(t *testing.T) {
 		t.Fatalf("missing container metadata: %+v", group)
 	}
 }
+
+func TestContainerNamesConcurrentRefresh(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := &containerNames{values: map[string]string{"id": "old"}, read: func(ctx context.Context) (map[string]string, error) {
+		close(started)
+		select {
+		case <-release:
+			return map[string]string{"id": "new"}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	done := make(chan string, 1)
+	go func() { done <- n.snapshot(ctx)["id"] }()
+	<-started
+	other := make(chan string, 1)
+	go func() { other <- n.snapshot(ctx)["id"] }()
+	select {
+	case old := <-other:
+		if old != "old" {
+			t.Fatal("did not reuse previous snapshot", old)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("concurrent reader blocked on refresh")
+	}
+	close(release)
+	if name := <-done; name != "new" || n.snapshot(ctx)["id"] != "new" {
+		t.Fatal("refresh was not published")
+	}
+}
+
+func TestContainerNamesRetriesAfterFailureAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	n := &containerNames{values: map[string]string{"id": "previous"}, read: func(context.Context) (map[string]string, error) {
+		calls++
+		switch calls {
+		case 1:
+			return nil, errors.New("unavailable")
+		case 2:
+			cancel()
+		}
+		return map[string]string{"id": "latest"}, nil
+	}}
+	for range 3 {
+		if n.snapshot(ctx)["id"] != "previous" || !n.next.IsZero() {
+			t.Fatal("cached failed or canceled result")
+		}
+	}
+	if calls != 2 || n.snapshot(context.Background())["id"] != "latest" || calls != 3 {
+		t.Fatal("refresh was skipped or ran with canceled context", calls)
+	}
+}

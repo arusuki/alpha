@@ -34,7 +34,7 @@ func TestPerNodeDeliveryPersistsAndAcknowledgesExactRelease(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	restarted, err := New(m.directory, "control", m.id)
+	restarted, err := New(m.store.directory, "control", m.store.id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,12 +58,12 @@ func TestInvalidAutomationJournalsPreserveData(t *testing.T) {
 	for _, file := range []string{"update-retry.json", "update-deliveries.json"} {
 		t.Run(file, func(t *testing.T) {
 			m := manager(t, "control")
-			path := filepath.Join(m.directory, file)
+			path := filepath.Join(m.store.directory, file)
 			raw := []byte(`{"format":999}`)
 			if err := os.WriteFile(path, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := New(m.directory, "control", m.id); err == nil {
+			if _, err := New(m.store.directory, "control", m.store.id); err == nil {
 				t.Fatal("invalid journal accepted")
 			}
 			got, err := os.ReadFile(path)

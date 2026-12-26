@@ -20,8 +20,13 @@ type deliveryJournal struct {
 	Nodes  map[string]map[string]nodeDelivery `json:"nodes"`
 }
 
-func (m *Manager) loadDeliveries() error {
-	m.deliveries = deliveryJournal{Format: 1, Nodes: map[string]map[string]nodeDelivery{}}
+type deliveryStore struct {
+	directory string
+	journal   deliveryJournal
+}
+
+func (m *deliveryStore) load() error {
+	m.journal = deliveryJournal{Format: 1, Nodes: map[string]map[string]nodeDelivery{}}
 	raw, err := os.ReadFile(filepath.Join(m.directory, "update-deliveries.json"))
 	if os.IsNotExist(err) {
 		return nil
@@ -43,7 +48,7 @@ func (m *Manager) loadDeliveries() error {
 			}
 		}
 	}
-	m.deliveries = saved
+	m.journal = saved
 	return nil
 }
 
@@ -54,30 +59,28 @@ func releaseChannel(r Release) string {
 	return "stable"
 }
 
-func (m *Manager) commitDeliveries(s deliveryJournal) error {
+func (m *deliveryStore) commit(s deliveryJournal) error {
 	if err := updater.WriteJSON(filepath.Join(m.directory, "update-deliveries.json"), s); err != nil {
 		return err
 	}
-	m.deliveries = s
+	m.journal = s
 	return nil
 }
 
-// QueueDeliveries persists each worker's obligation before control acknowledges
+// queue persists each worker's obligation before control acknowledges
 // registry. Retain the newest publication per channel, including receipts, so
 // duplicate/reordered messages do not requeue acknowledged work. Keeping stable
 // and prerelease separately lets workers choose their own channel.
-func (m *Manager) QueueDeliveries(r Release, ids []string) error {
+func (m *deliveryStore) queue(repo string, r Release, ids []string) error {
 	if err := r.Validate(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if r.Repo != m.state.Config.Repo {
+	if r.Repo != repo {
 		return fmt.Errorf("release repository differs from update settings")
 	}
 	s := deliveryJournal{Format: 1, Nodes: make(map[string]map[string]nodeDelivery, len(ids))}
 	for _, id := range ids {
-		channels := maps.Clone(m.deliveries.Nodes[id])
+		channels := maps.Clone(m.journal.Nodes[id])
 		if channels == nil {
 			channels = map[string]nodeDelivery{}
 		}
@@ -93,15 +96,13 @@ func (m *Manager) QueueDeliveries(r Release, ids []string) error {
 		}
 		s.Nodes[id] = channels
 	}
-	return m.commitDeliveries(s)
+	return m.commit(s)
 }
 
-func (m *Manager) PendingForNode(id string) []Release {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *deliveryStore) pending(repo, id string) []Release {
 	var releases []Release
-	for _, d := range m.deliveries.Nodes[id] {
-		if !d.Delivered && d.Release.Repo == m.state.Config.Repo {
+	for _, d := range m.journal.Nodes[id] {
+		if !d.Delivered && d.Release.Repo == repo {
 			releases = append(releases, d.Release)
 		}
 	}
@@ -109,18 +110,28 @@ func (m *Manager) PendingForNode(id string) []Release {
 	return releases
 }
 
-func (m *Manager) DeliveredToNode(id string, r Release) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *deliveryStore) delivered(id string, r Release) error {
 	channel := releaseChannel(r)
-	d, ok := m.deliveries.Nodes[id][channel]
+	d, ok := m.journal.Nodes[id][channel]
 	if !ok || d.Release.Delivery != r.Delivery || d.Delivered {
 		return nil
 	}
-	s := m.deliveries
+	s := m.journal
 	s.Nodes = maps.Clone(s.Nodes)
 	s.Nodes[id] = maps.Clone(s.Nodes[id])
 	d.Delivered = true
 	s.Nodes[id][channel] = d
-	return m.commitDeliveries(s)
+	return m.commit(s)
+}
+
+func (m *deliveryStore) pendingCount(repo string) int {
+	count := 0
+	for _, channels := range m.journal.Nodes {
+		for _, d := range channels {
+			if !d.Delivered && d.Release.Repo == repo {
+				count++
+			}
+		}
+	}
+	return count
 }

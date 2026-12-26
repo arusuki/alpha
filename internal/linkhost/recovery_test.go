@@ -11,7 +11,7 @@ import (
 
 func TestApplyRequiresExactInterruptedRevision(t *testing.T) {
 	c := link.Config{Protocol: link.Protocol, Node: strings.Repeat("a", 32), Revision: 3, Pool: netip.MustParsePrefix("10.240.0.0/16"), Subnet: netip.MustParsePrefix("10.240.0.0/24")}
-	h := host{install: installation{Worker: c.Node}, state: ledger{Revision: 2, Pending: c}}
+	h := host{exec: hostExec{install: installation{Worker: c.Node}}, state: ledger{Revision: 2, Pending: c}}
 	for _, tc := range []struct {
 		revision int64
 		subnet   string

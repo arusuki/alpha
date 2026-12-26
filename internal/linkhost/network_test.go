@@ -73,8 +73,8 @@ func TestEndpointNetworkReturnsRemovalError(t *testing.T) {
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	h := host{ctx: ctx, install: installation{Worker: e.Node, Socket: socket}}
-	_, err = h.endpointNetwork(e, true)
+	h := host{exec: hostExec{install: installation{Worker: e.Node, Socket: socket}}}
+	_, err = h.endpointNetwork(ctx, e, true)
 	if !removed.Load() || err == nil || !strings.Contains(err.Error(), "network removal rejected") {
 		t.Fatalf("removal error lost: attempted=%v, err=%v", removed.Load(), err)
 	}

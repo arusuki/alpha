@@ -1,6 +1,7 @@
 package linkhost
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -104,6 +105,8 @@ func (p *firewallPolicy) grant(a, b policyEndpoint, r link.Rule) {
 	fragmentation(a, b, "ORIGINAL")
 }
 
+type firewallController struct{ exec *hostExec }
+
 type chain struct{ binary, table, parent, name string }
 
 var chains = []chain{
@@ -116,14 +119,14 @@ var chains = []chain{
 	{"iptables", "filter", "DOCKER-USER", "ALPHA-LINK-ACCESS"},
 }
 
-func (h *host) chain(ch chain, lines []string, remove bool) error {
+func (h *firewallController) chain(ctx context.Context, ch chain, lines []string, remove bool) error {
 	args := []string{"-w", "5", "-t", ch.table, "-S"}
-	listing, err := h.run(nil, "", ch.binary, args...)
+	listing, err := h.exec.run(ctx, nil, "", ch.binary, args...)
 	if err != nil {
 		return err
 	}
 	rules := strings.Split(strings.ReplaceAll(strings.TrimSpace(listing), "\"", ""), "\n")
-	marker := "-m comment --comment alpha-link-" + h.install.Worker
+	marker := "-m comment --comment alpha-link-" + h.exec.install.Worker
 	owned := "-A " + ch.name + " " + marker + " -j RETURN"
 	jump := "-A " + ch.parent + " " + marker + " -j " + ch.name
 	exists := slices.Contains(rules, "-N "+ch.name)
@@ -155,13 +158,13 @@ func (h *host) chain(ch chain, lines []string, remove bool) error {
 	if len(edits) == 0 {
 		return nil
 	}
-	_, err = h.run(nil, "*"+ch.table+"\n"+strings.Join(edits, "\n")+"\nCOMMIT\n", ch.binary+"-restore", "--wait", "5", "--noflush")
+	_, err = h.exec.run(ctx, nil, "*"+ch.table+"\n"+strings.Join(edits, "\n")+"\nCOMMIT\n", ch.binary+"-restore", "--wait", "5", "--noflush")
 	return err
 }
 
-func (h *host) firewall(allow *firewallPolicy, access bool) error {
-	bridges := make([]string, 0, len(h.state.Endpoints))
-	for _, e := range h.state.Endpoints {
+func (h *firewallController) apply(ctx context.Context, endpoints []link.Endpoint, allow *firewallPolicy, access bool) error {
+	bridges := make([]string, 0, len(endpoints))
+	for _, e := range endpoints {
 		bridges = append(bridges, e.Bridge())
 	}
 	slices.Sort(bridges)
@@ -185,7 +188,7 @@ func (h *host) firewall(allow *firewallPolicy, access bool) error {
 			}
 		}
 		if ch.binary == "iptables" && (ch.parent == "FORWARD" || access) {
-			for _, e := range h.state.Endpoints {
+			for _, e := range endpoints {
 				lines = append(lines, "-s "+e.IP.String()+" -j DROP", "-d "+e.IP.String()+" -j DROP")
 			}
 		}
@@ -197,7 +200,7 @@ func (h *host) firewall(allow *firewallPolicy, access bool) error {
 				lines = append(lines, "-o "+br+" -j DROP")
 			}
 		}
-		if err := h.chain(ch, lines, false); err != nil {
+		if err := h.chain(ctx, ch, lines, false); err != nil {
 			return err
 		}
 	}
@@ -206,21 +209,21 @@ func (h *host) firewall(allow *firewallPolicy, access bool) error {
 
 // Snapshot only our chains and the precedence of our own jumps. Other Docker or
 // site firewall changes must not invalidate a successfully applied policy.
-func (h *host) firewallDigest() (string, error) {
+func (h *firewallController) digest(ctx context.Context) (string, error) {
 	hash := sha256.New()
 	tables := map[string][]string{}
 	for _, ch := range chains {
 		key := ch.binary + "/" + ch.table
 		rows, ok := tables[key]
 		if !ok {
-			listing, err := h.run(nil, "", ch.binary, "-w", "5", "-t", ch.table, "-S")
+			listing, err := h.exec.run(ctx, nil, "", ch.binary, "-w", "5", "-t", ch.table, "-S")
 			if err != nil {
 				return "", err
 			}
 			rows = strings.Split(strings.ReplaceAll(listing, "\"", ""), "\n")
 			tables[key] = rows
 		}
-		jump := "-A " + ch.parent + " -m comment --comment alpha-link-" + h.install.Worker + " -j " + ch.name
+		jump := "-A " + ch.parent + " -m comment --comment alpha-link-" + h.exec.install.Worker + " -j " + ch.name
 		first := slices.IndexFunc(rows, func(row string) bool { return strings.HasPrefix(row, "-A "+ch.parent+" ") })
 		if first < 0 || rows[first] != jump {
 			return "", fmt.Errorf("互联防火墙跳转 %s 已改变", ch.parent)

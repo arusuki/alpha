@@ -1,66 +1,18 @@
 package linkhost
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"net"
 	"net/netip"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
 	link "project-alpha/internal/interconnect"
 )
-
-type route struct {
-	Dst, Dev, Gateway, Prefsrc string
-	Protocol                   json.RawMessage
-}
-
-func (r route) owned(o ownedRoute) bool {
-	return strings.Trim(r.ProtocolString(), "\"") == "242" && strings.TrimSuffix(r.Dst, "/32") == o.Dest && r.Dev == o.Dev && r.Gateway == o.Gateway && (o.Source == "" || r.Prefsrc == o.Source)
-}
-func (r route) ProtocolString() string { return string(r.Protocol) }
-func (h *host) routes(ns *os.File, args ...string) ([]route, error) {
-	s, e := h.run(ns, "", "ip", append([]string{"-j", "-4", "route", "show"}, args...)...)
-	if e != nil {
-		return nil, e
-	}
-	var rows []route
-	e = json.Unmarshal([]byte(s), &rows)
-	return rows, e
-}
-
-type network struct {
-	ID, Name, Driver string
-	Labels, Options  map[string]string
-	EnableIPv6       bool
-	IPAM             struct {
-		Config []struct{ Subnet, Gateway string }
-	}
-	Containers map[string]struct{ IPv4Address string }
-}
-
-func (h *host) networks() ([]network, error) {
-	s, err := h.docker("network", "ls", "-q", "--no-trunc")
-	if err != nil {
-		return nil, err
-	}
-	ids := strings.Fields(s)
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	s, err = h.docker(append([]string{"network", "inspect"}, ids...)...)
-	if err != nil {
-		return nil, err
-	}
-	var list []network
-	err = json.Unmarshal([]byte(s), &list)
-	return list, err
-}
 
 const (
 	ownerLabel = "org.project-alpha.interconnect.worker"
@@ -74,7 +26,7 @@ func (h *host) owned(n network, e link.Endpoint) bool {
 	if n.Driver != "bridge" || n.Name != e.Network() || n.EnableIPv6 || len(n.IPAM.Config) != 1 {
 		return false
 	}
-	if n.Labels[ownerLabel] != h.install.Worker || n.Labels[idLabel] != e.Container {
+	if n.Labels[ownerLabel] != h.exec.install.Worker || n.Labels[idLabel] != e.Container {
 		return false
 	}
 	return n.Options["com.docker.network.bridge.name"] == e.Bridge() &&
@@ -90,8 +42,8 @@ func routePrefix(s string) (netip.Prefix, error) {
 	return netip.ParsePrefix(s)
 }
 
-func (h *host) conflicts(pool netip.Prefix) error {
-	nets, err := h.networks()
+func (h *host) conflicts(ctx context.Context, pool netip.Prefix) error {
+	nets, err := h.exec.networks(ctx)
 	if err != nil {
 		return err
 	}
@@ -114,7 +66,7 @@ func (h *host) conflicts(pool netip.Prefix) error {
 			}
 		}
 	}
-	routes, err := h.routes(nil, "table", "all")
+	routes, err := h.exec.routes(ctx, nil, "table", "all")
 	if err != nil {
 		return err
 	}
@@ -134,68 +86,8 @@ func (h *host) conflicts(pool netip.Prefix) error {
 	return nil
 }
 
-type inspect struct {
-	ID    string
-	State struct {
-		Pid     int
-		Running bool
-	}
-	HostConfig      struct{ NetworkMode string }
-	NetworkSettings struct {
-		SandboxKey string
-		Networks   map[string]struct {
-			NetworkID, IPAddress, MacAddress string
-			GwPriority                       int
-		}
-	}
-}
-
-func (h *host) inspect(id string) (inspect, error) {
-	var rows []inspect
-	s, err := h.docker("inspect", "--type", "container", id)
-	if err == nil {
-		err = json.Unmarshal([]byte(s), &rows)
-	}
-	if err != nil {
-		return inspect{}, err
-	}
-	if len(rows) != 1 || rows[0].ID != id || rows[0].HostConfig.NetworkMode != "bridge" {
-		return inspect{}, fmt.Errorf("容器或 bridge 身份无效")
-	}
-	return rows[0], nil
-}
-
-var sandboxKey = regexp.MustCompile("^/(var/)?run/docker/netns/[a-f0-9]{12,64}$")
-
-// runningNamespace returns a nil handle for a verified stopped container.
-func (h *host) runningNamespace(id string) (*os.File, inspect, error) {
-	c, err := h.inspect(id)
-	if err != nil {
-		return nil, c, err
-	}
-	if !c.State.Running && c.State.Pid == 0 {
-		return nil, c, nil
-	}
-	if !c.State.Running || c.State.Pid <= 1 || !sandboxKey.MatchString(c.NetworkSettings.SandboxKey) {
-		return nil, c, fmt.Errorf("无法确认运行中容器的网络 namespace")
-	}
-	ns, err := os.Open(c.NetworkSettings.SandboxKey)
-	if err != nil {
-		return nil, c, err
-	}
-	pinned, e := ns.Stat()
-	proc, f := os.Stat(fmt.Sprintf("/proc/%d/ns/net", c.State.Pid))
-	self, g := os.Stat("/proc/self/ns/net")
-	current, v := h.inspect(id)
-	if e != nil || f != nil || g != nil || v != nil || current.State.Pid != c.State.Pid || current.NetworkSettings.SandboxKey != c.NetworkSettings.SandboxKey || !os.SameFile(pinned, proc) || os.SameFile(pinned, self) {
-		ns.Close()
-		return nil, c, fmt.Errorf("容器网络 namespace 身份改变")
-	}
-	return ns, c, nil
-}
-
-func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
-	nets, err := h.networks()
+func (h *host) endpointNetwork(ctx context.Context, e link.Endpoint, remove bool) (network, error) {
+	nets, err := h.exec.networks(ctx)
 	if err != nil {
 		return network{}, err
 	}
@@ -212,7 +104,7 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 			}
 		}
 		if remove {
-			return n, h.removeNetwork(e, n.ID)
+			return n, h.removeNetwork(ctx, e, n.ID)
 		}
 		if h.state.NetworkIDs[e.Container] == "" {
 			err = h.rememberNetwork(e.Container, n.ID)
@@ -228,7 +120,7 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 	if _, err := os.Stat("/sys/class/net/" + e.Bridge()); err == nil || !os.IsNotExist(err) {
 		return network{}, fmt.Errorf("宿主接口已被占用: %s", e.Bridge())
 	}
-	id, err := h.docker("network", "create", "--driver", "bridge", "--subnet", e.Subnet().String(), "--gateway", e.Subnet().Addr().Next().String(), "--opt", "com.docker.network.bridge.gateway_mode_ipv4=routed", "--opt", "com.docker.network.bridge.enable_icc=false", "--opt", "com.docker.network.bridge.name="+e.Bridge(), "--label", ownerLabel+"="+h.install.Worker, "--label", idLabel+"="+e.Container, e.Network())
+	id, err := h.exec.docker(ctx, "network", "create", "--driver", "bridge", "--subnet", e.Subnet().String(), "--gateway", e.Subnet().Addr().Next().String(), "--opt", "com.docker.network.bridge.gateway_mode_ipv4=routed", "--opt", "com.docker.network.bridge.enable_icc=false", "--opt", "com.docker.network.bridge.name="+e.Bridge(), "--label", ownerLabel+"="+h.exec.install.Worker, "--label", idLabel+"="+e.Container, e.Network())
 	if err != nil {
 		return network{}, err
 	}
@@ -241,18 +133,18 @@ func (h *host) rememberNetwork(container, id string) error {
 		h.state.NetworkIDs = map[string]string{}
 	}
 	h.state.NetworkIDs[container] = id
-	return h.save()
+	return h.state.save()
 }
 
-func (h *host) removeNetwork(e link.Endpoint, id string) error {
+func (h *host) removeNetwork(ctx context.Context, e link.Endpoint, id string) error {
 	// Stopped containers retain NetworkSettings after Docker removes live
 	// endpoints. Disconnect by ID first so their next start remains possible.
-	ref, err := h.docker("ps", "-aq", "--no-trunc", "--filter", "id="+e.Container)
+	ref, err := h.exec.docker(ctx, "ps", "-aq", "--no-trunc", "--filter", "id="+e.Container)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(ref) == e.Container {
-		ins, err := h.inspect(e.Container)
+		ins, err := h.exec.inspect(ctx, e.Container)
 		if err != nil {
 			return err
 		}
@@ -260,12 +152,12 @@ func (h *host) removeNetwork(e link.Endpoint, id string) error {
 			if endpoint.NetworkID != id {
 				return fmt.Errorf("待清理容器的网络身份已改变")
 			}
-			if _, err = h.docker("network", "disconnect", id, e.Container); err != nil {
+			if _, err = h.exec.docker(ctx, "network", "disconnect", id, e.Container); err != nil {
 				return err
 			}
 		}
 	}
-	_, err = h.docker("network", "rm", id)
+	_, err = h.exec.docker(ctx, "network", "rm", id)
 	return err
 }
 
@@ -286,8 +178,8 @@ func gatewayPriority(c inspect, e link.Endpoint) (int, error) {
 	return lowest - 1, nil
 }
 
-func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, error) {
-	ns, c, err := h.runningNamespace(e.Container)
+func (h *host) attach(ctx context.Context, e link.Endpoint, pool netip.Prefix) (*os.File, string, error) {
+	ns, c, err := h.exec.runningNamespace(ctx, e.Container)
 	if err != nil || ns == nil {
 		return nil, "", err
 	}
@@ -299,25 +191,25 @@ func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, err
 	if err != nil {
 		return fail(err)
 	}
-	baseline, err := h.run(ns, "", "ip", "-4", "route", "show", "default")
+	baseline, err := h.exec.run(ctx, ns, "", "ip", "-4", "route", "show", "default")
 	if err != nil || strings.TrimSpace(baseline) == "" {
 		return fail(fmt.Errorf("原默认路由不可用"))
 	}
 	if _, attached := c.NetworkSettings.Networks[e.Network()]; !attached {
-		if err = h.namespaceConflicts(ns, e, pool, ""); err != nil {
+		if err = h.namespaceConflicts(ctx, ns, e, pool, ""); err != nil {
 			return fail(err)
 		}
 	}
-	n, err := h.endpointNetwork(e, false)
+	n, err := h.endpointNetwork(ctx, e, false)
 	if err != nil {
 		return fail(err)
 	}
 	a, attached := c.NetworkSettings.Networks[e.Network()]
 	if !attached {
-		if _, err = h.docker("network", "connect", "--gw-priority", strconv.Itoa(priority), "--ip", e.IP.String(), n.ID, e.Container); err != nil {
+		if _, err = h.exec.docker(ctx, "network", "connect", "--gw-priority", strconv.Itoa(priority), "--ip", e.IP.String(), n.ID, e.Container); err != nil {
 			return fail(err)
 		}
-		c, err = h.inspect(e.Container)
+		c, err = h.exec.inspect(ctx, e.Container)
 		if err != nil {
 			return fail(err)
 		}
@@ -326,11 +218,11 @@ func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, err
 	if a.IPAddress != e.IP.String() || a.NetworkID != n.ID || a.GwPriority != priority {
 		return fail(fmt.Errorf("专用网络 ID、地址或网关优先级不匹配"))
 	}
-	after, err := h.run(ns, "", "ip", "-4", "route", "show", "default")
+	after, err := h.exec.run(ctx, ns, "", "ip", "-4", "route", "show", "default")
 	if err != nil || after != baseline {
 		return fail(fmt.Errorf("附加网络后的默认路由异常"))
 	}
-	out, err := h.run(ns, "", "ip", "-j", "-4", "addr")
+	out, err := h.exec.run(ctx, ns, "", "ip", "-j", "-4", "addr")
 	if err != nil {
 		return fail(err)
 	}
@@ -352,14 +244,14 @@ func (h *host) attach(e link.Endpoint, pool netip.Prefix) (*os.File, string, err
 	if !interfaceName.MatchString(dev) {
 		return fail(fmt.Errorf("找不到专用容器接口"))
 	}
-	if err = h.namespaceConflicts(ns, e, pool, dev); err != nil {
+	if err = h.namespaceConflicts(ctx, ns, e, pool, dev); err != nil {
 		return fail(err)
 	}
 	return ns, dev, nil
 }
 
-func (h *host) namespaceConflicts(ns *os.File, e link.Endpoint, pool netip.Prefix, dev string) error {
-	rs, err := h.routes(ns, "table", "all")
+func (h *host) namespaceConflicts(ctx context.Context, ns *os.File, e link.Endpoint, pool netip.Prefix, dev string) error {
+	rs, err := h.exec.routes(ctx, ns, "table", "all")
 	if err != nil {
 		return err
 	}
@@ -379,91 +271,6 @@ func (h *host) namespaceConflicts(ns *os.File, e link.Endpoint, pool netip.Prefi
 	return nil
 }
 
-func (h *host) direct(nic string, peer netip.Addr) error {
-	s, err := h.run(nil, "", "ip", "-j", "-4", "route", "get", peer.String())
-	if err != nil {
-		return err
-	}
-	var rows []route
-	if json.Unmarshal([]byte(s), &rows) != nil || len(rows) != 1 || rows[0].Dev != nic || rows[0].Gateway != "" {
-		return fmt.Errorf("对端 %s 不是 %s 的直接下一跳", peer, nic)
-	}
-	return nil
-}
-
-func (h *host) sourceMACs(c link.Config, nic string) (map[link.Ref]string, error) {
-	result := map[link.Ref]string{}
-	peers := map[netip.Addr]string{}
-	for _, e := range c.Endpoints {
-		var value string
-		if e.Node == c.Node {
-			ins, err := h.inspect(e.Container)
-			if err != nil {
-				return nil, err
-			}
-			value = ins.NetworkSettings.Networks[e.Network()].MacAddress
-		} else if cached := peers[e.Internal]; cached != "" {
-			value = cached
-		} else {
-			if err := h.direct(nic, e.Internal); err != nil {
-				return nil, err
-			}
-			// Resolve the neighbor on this interface. ICMP may be filtered independently of ARP.
-			read := func() string {
-				s, err := h.run(nil, "", "ip", "-j", "neigh", "show", "to", e.Internal.String(), "dev", nic)
-				var ns []struct {
-					LLAddr string
-					State  []string
-				}
-				if err != nil || json.Unmarshal([]byte(s), &ns) != nil || len(ns) != 1 || slices.Contains(ns[0].State, "FAILED") || slices.Contains(ns[0].State, "INCOMPLETE") {
-					return ""
-				}
-				return ns[0].LLAddr
-			}
-			value = read()
-			if value == "" {
-				_, _ = h.run(nil, "", "ping", "-n", "-c", "1", "-W", "1", "-I", nic, e.Internal.String())
-				value = read()
-			}
-			peers[e.Internal] = value
-		}
-		mac, err := net.ParseMAC(value)
-		if err != nil || len(mac) != 6 {
-			return nil, fmt.Errorf("无法核实端点 %s 的二层来源", e.IP)
-		}
-		result[e.Ref] = mac.String()
-	}
-	return result, nil
-}
-
-func (h *host) route(ns *os.File, r ownedRoute, remove bool) error {
-	rows, err := h.routes(ns, "exact", r.Dest+"/32")
-	if err != nil {
-		return err
-	}
-	for _, existing := range rows {
-		if !existing.owned(r) {
-			return fmt.Errorf("已有路由 %s 归属不符", r.Dest)
-		}
-		if !remove {
-			return nil
-		}
-	}
-	if remove && len(rows) == 0 {
-		return nil
-	}
-	action := "add"
-	if remove {
-		action = "del"
-	}
-	args := []string{"-4", "route", action, r.Dest + "/32", "via", r.Gateway, "dev", r.Dev, "proto", "242"}
-	if r.Source != "" {
-		args = append(args, "src", r.Source)
-	}
-	_, err = h.run(ns, "", "ip", args...)
-	return err
-}
-
 type namespaces map[string]*os.File
 
 func (spaces namespaces) close() {
@@ -472,15 +279,15 @@ func (spaces namespaces) close() {
 	}
 }
 
-func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
+func (h *host) apply(ctx context.Context, c link.Config, nic string, keep *firewallPolicy) error {
 	local := c.Local()
-	if err := h.reserveEndpoints(c, local); err != nil {
+	if err := h.reserveEndpoints(ctx, c, local); err != nil {
 		return err
 	}
-	if err := h.firewall(keep, false); err != nil {
+	if err := h.fw.apply(ctx, h.state.Endpoints, keep, false); err != nil {
 		return err
 	}
-	if err := h.firewall(keep, true); err != nil {
+	if err := h.fw.apply(ctx, h.state.Endpoints, keep, true); err != nil {
 		return err
 	}
 
@@ -489,7 +296,7 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 	devs := map[string]string{}
 	var running []link.Endpoint
 	for _, e := range local {
-		ns, dev, err := h.attach(e, c.Pool)
+		ns, dev, err := h.attach(ctx, e, c.Pool)
 		if err != nil {
 			return err
 		}
@@ -501,31 +308,31 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 	}
 	live := liveConfig(c, running)
 	desired := plannedRoutes(live, devs, nic)
-	if err := h.applyRoutes(spaces, desired); err != nil {
+	if err := h.applyRoutes(ctx, spaces, desired); err != nil {
 		return err
 	}
-	if err := h.withdrawNetworks(local); err != nil {
+	if err := h.withdrawNetworks(ctx, local); err != nil {
 		return err
 	}
-	if err := h.recheckNamespaces(local, spaces); err != nil {
+	if err := h.recheckNamespaces(ctx, local, spaces); err != nil {
 		return err
 	}
-	return h.activate(c, live, nic, desired)
+	return h.activate(ctx, c, live, nic, desired)
 }
 
-func (h *host) reserveEndpoints(c link.Config, local []link.Endpoint) error {
+func (h *host) reserveEndpoints(ctx context.Context, c link.Config, local []link.Endpoint) error {
 	// A retry must see resources from the previous and interrupted configurations.
 	h.state.Pending = c
-	if err := h.save(); err != nil {
+	if err := h.state.save(); err != nil {
 		return err
 	}
 	if len(local) > 0 {
-		if err := h.conflicts(c.Pool); err != nil {
+		if err := h.conflicts(ctx, c.Pool); err != nil {
 			return err
 		}
 	}
 	for _, e := range local {
-		if err := h.verifyRecord(e); err != nil {
+		if err := h.exec.verifyRecord(ctx, e); err != nil {
 			return err
 		}
 		reserved := false
@@ -540,7 +347,7 @@ func (h *host) reserveEndpoints(c link.Config, local []link.Endpoint) error {
 		if reserved {
 			continue
 		}
-		nets, err := h.networks()
+		nets, err := h.exec.networks(ctx)
 		if err != nil {
 			return err
 		}
@@ -554,7 +361,7 @@ func (h *host) reserveEndpoints(c link.Config, local []link.Endpoint) error {
 		}
 		h.state.Endpoints = append(h.state.Endpoints, e)
 	}
-	return h.save()
+	return h.state.save()
 }
 
 func plannedRoutes(live link.Config, devs map[string]string, nic string) []ownedRoute {
@@ -585,7 +392,7 @@ func plannedRoutes(live link.Config, devs map[string]string, nic string) []owned
 	return desired
 }
 
-func (h *host) applyRoutes(spaces namespaces, desired []ownedRoute) error {
+func (h *host) applyRoutes(ctx context.Context, spaces namespaces, desired []ownedRoute) error {
 	for _, old := range h.state.Routes {
 		if slices.Contains(desired, old) {
 			continue
@@ -595,14 +402,14 @@ func (h *host) applyRoutes(spaces namespaces, desired []ownedRoute) error {
 			// Stopping or disconnecting the container removes its namespace routes.
 			continue
 		}
-		if err := h.route(ns, old, true); err != nil {
+		if err := h.exec.route(ctx, ns, old, true); err != nil {
 			return err
 		}
 	}
 	for _, r := range desired {
 		if !slices.Contains(h.state.Routes, r) {
 			// A pre-existing identical foreign route is also a conflict.
-			rows, err := h.routes(spaces[r.Container], "exact", r.Dest+"/32")
+			rows, err := h.exec.routes(ctx, spaces[r.Container], "exact", r.Dest+"/32")
 			if err != nil {
 				return err
 			}
@@ -610,23 +417,23 @@ func (h *host) applyRoutes(spaces namespaces, desired []ownedRoute) error {
 				return fmt.Errorf("目的地址 %s 已有路由", r.Dest)
 			}
 			h.state.Routes = append(h.state.Routes, r)
-			if err = h.save(); err != nil {
+			if err = h.state.save(); err != nil {
 				return err
 			}
 		}
-		if err := h.route(spaces[r.Container], r, false); err != nil {
+		if err := h.exec.route(ctx, spaces[r.Container], r, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *host) withdrawNetworks(local []link.Endpoint) error {
+func (h *host) withdrawNetworks(ctx context.Context, local []link.Endpoint) error {
 	for _, old := range h.state.Endpoints {
 		if slices.ContainsFunc(local, func(e link.Endpoint) bool { return old.Ref == e.Ref }) {
 			continue
 		}
-		if _, err := h.endpointNetwork(old, true); err != nil {
+		if _, err := h.endpointNetwork(ctx, old, true); err != nil {
 			return err
 		}
 		delete(h.state.NetworkIDs, old.Container)
@@ -635,9 +442,9 @@ func (h *host) withdrawNetworks(local []link.Endpoint) error {
 	return nil
 }
 
-func (h *host) recheckNamespaces(local []link.Endpoint, spaces namespaces) error {
+func (h *host) recheckNamespaces(ctx context.Context, local []link.Endpoint, spaces namespaces) error {
 	for _, e := range local {
-		ns, _, err := h.runningNamespace(e.Container)
+		ns, _, err := h.exec.runningNamespace(ctx, e.Container)
 		if err != nil {
 			return err
 		}
@@ -660,27 +467,27 @@ func (h *host) recheckNamespaces(local []link.Endpoint, spaces namespaces) error
 	return nil
 }
 
-func (h *host) activate(c, live link.Config, nic string, desired []ownedRoute) error {
-	macs, err := h.sourceMACs(live, nic)
+func (h *host) activate(ctx context.Context, c, live link.Config, nic string, desired []ownedRoute) error {
+	macs, err := h.exec.sourceMACs(ctx, live, nic)
 	if err != nil {
 		return err
 	}
 	lines := policy(live, nic, macs)
-	if err = h.firewall(lines, true); err != nil {
+	if err = h.fw.apply(ctx, h.state.Endpoints, lines, true); err != nil {
 		return err
 	}
 	h.state.Routes = desired
 	h.state.Config = c
 	h.state.Revision = c.Revision
-	if err := h.save(); err != nil {
+	if err := h.state.save(); err != nil {
 		return err
 	}
-	if err = h.firewall(lines, false); err != nil {
+	if err = h.fw.apply(ctx, h.state.Endpoints, lines, false); err != nil {
 		return err
 	}
-	h.state.FirewallHash, err = h.firewallDigest()
+	h.state.FirewallHash, err = h.fw.digest(ctx)
 	if err != nil {
-		_ = h.firewall(nil, false)
+		_ = h.fw.apply(ctx, h.state.Endpoints, nil, false)
 		return err
 	}
 	h.state.Sources = map[string]string{}
@@ -688,8 +495,8 @@ func (h *host) activate(c, live link.Config, nic string, desired []ownedRoute) e
 		h.state.Sources[e.IP.String()] = macs[e.Ref]
 	}
 	h.state.Guarded = false
-	if err = h.save(); err != nil {
-		_ = h.firewall(nil, false)
+	if err = h.state.save(); err != nil {
+		_ = h.fw.apply(ctx, h.state.Endpoints, nil, false)
 		return err
 	}
 	return nil
@@ -721,8 +528,8 @@ func liveConfig(c link.Config, running []link.Endpoint) link.Config {
 	return live
 }
 
-func (h *host) probe(p link.Probe, c link.Config) error {
-	if c.Revision != h.state.Revision || p.Port == 0 || p.From.Node != h.install.Worker {
+func (h *host) probe(ctx context.Context, p link.Probe, c link.Config) error {
+	if c.Revision != h.state.Revision || p.Port == 0 || p.From.Node != h.exec.install.Worker {
 		return fmt.Errorf("请先应用当前配置，再指定 TCP 目的端口诊断")
 	}
 	cfg := h.state.Config
@@ -740,7 +547,7 @@ func (h *host) probe(p link.Probe, c link.Config) error {
 	}) {
 		return fmt.Errorf("诊断需要已启用连接的两个端点")
 	}
-	ns, _, err := h.runningNamespace(a.Container)
+	ns, _, err := h.exec.runningNamespace(ctx, a.Container)
 	if err != nil {
 		return err
 	}
@@ -748,13 +555,13 @@ func (h *host) probe(p link.Probe, c link.Config) error {
 		return fmt.Errorf("源容器已停止")
 	}
 	defer ns.Close()
-	_, err = h.run(ns, "", "nc", "-n", "-z", "-w", "3", "-s", a.IP.String(), b.IP.String(), strconv.Itoa(int(p.Port)))
+	_, err = h.exec.run(ctx, ns, "", "nc", "-n", "-z", "-w", "3", "-s", a.IP.String(), b.IP.String(), strconv.Itoa(int(p.Port)))
 	return err
 }
 
 // observed checks the persisted attachments and /32 routes without changing them.
-func (h *host) observed() error {
-	nets, err := h.networks()
+func (h *host) observed(ctx context.Context) error {
+	nets, err := h.exec.networks(ctx)
 	if err != nil {
 		return err
 	}
@@ -762,10 +569,10 @@ func (h *host) observed() error {
 	defer spaces.close()
 	var running []link.Endpoint
 	for _, e := range h.state.Endpoints {
-		if err = h.verifyRecord(e); err != nil {
+		if err = h.exec.verifyRecord(ctx, e); err != nil {
 			return err
 		}
-		ns, c, err := h.runningNamespace(e.Container)
+		ns, c, err := h.exec.runningNamespace(ctx, e.Container)
 		if err != nil {
 			return err
 		}
@@ -790,7 +597,7 @@ func (h *host) observed() error {
 		if r.Container != "" && ns == nil {
 			return fmt.Errorf("端点的路由待清理")
 		}
-		rows, err := h.routes(ns, "exact", r.Dest+"/32")
+		rows, err := h.exec.routes(ctx, ns, "exact", r.Dest+"/32")
 		if err != nil {
 			return err
 		}
@@ -798,19 +605,19 @@ func (h *host) observed() error {
 			return fmt.Errorf("路由 %s 需要恢复", r.Dest)
 		}
 	}
-	digest, err := h.firewallDigest()
+	digest, err := h.fw.digest(ctx)
 	if err != nil {
 		return err
 	}
 	if digest != h.state.FirewallHash {
 		return fmt.Errorf("互联防火墙规则已改变，请重试")
 	}
-	nic, err := h.nic(h.state.Config.Internal)
+	nic, err := localInterface(h.state.Config.Internal)
 	if err != nil {
 		return err
 	}
 	live := liveConfig(h.state.Config, running)
-	macs, err := h.sourceMACs(live, nic)
+	macs, err := h.exec.sourceMACs(ctx, live, nic)
 	if err != nil {
 		return err
 	}

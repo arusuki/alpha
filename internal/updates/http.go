@@ -57,9 +57,7 @@ func (m *Manager) Dispatch(w http.ResponseWriter, r *http.Request) (int, any, er
 		if err := m.Receive(release); err != nil {
 			return 0, nil, err
 		}
-		m.mu.Lock()
 		m.reevaluate()
-		m.mu.Unlock()
 		return 200, map[string]bool{"accepted": true}, nil
 	default:
 		return 0, nil, httpapi.NewError(404, "管理接口不存在")
@@ -73,8 +71,8 @@ func (m *Manager) Webhook(w http.ResponseWriter, r *http.Request) (int, any, err
 		return 0, nil, httpapi.NewError(405, "仅支持 POST")
 	}
 	m.mu.Lock()
-	secret := m.state.Config.WebhookSecret
-	repo := m.state.Config.Repo
+	secret := m.store.state.Config.WebhookSecret
+	repo := m.store.state.Config.Repo
 	m.mu.Unlock()
 	if secret == "" {
 		return 0, nil, httpapi.NewError(404, "GitHub webhook 未启用")
@@ -116,9 +114,7 @@ func (m *Manager) Webhook(w http.ResponseWriter, r *http.Request) (int, any, err
 	if err := m.Receive(notice); err != nil {
 		return 0, nil, err
 	}
-	m.mu.Lock()
 	m.reevaluate()
-	m.mu.Unlock()
 	return 202, map[string]bool{"accepted": true}, nil
 }
 

@@ -11,10 +11,11 @@ import (
 // Docker names are independent of disk scans. Cache the inexpensive list across
 // readers so each browser's process polling does not spawn a Docker command.
 type containerNames struct {
-	mu     sync.Mutex
-	next   time.Time
-	values map[string]string
-	read   func(context.Context) (map[string]string, error)
+	mu         sync.Mutex
+	refreshing bool
+	next       time.Time
+	values     map[string]string
+	read       func(context.Context) (map[string]string, error)
 }
 
 func readDockerNames(ctx context.Context) (map[string]string, error) {
@@ -35,21 +36,41 @@ func readDockerNames(ctx context.Context) (map[string]string, error) {
 	return names, nil
 }
 
-func (n *containerNames) apply(ctx context.Context, containers []*Container) {
+// Published maps are immutable. Readers never wait for a Docker refresh.
+func (n *containerNames) snapshot(ctx context.Context) map[string]string {
+	n.mu.Lock()
+	current := n.values
+	if n.refreshing || ctx.Err() != nil || time.Now().Before(n.next) {
+		n.mu.Unlock()
+		return current
+	}
+	n.refreshing = true
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		n.refreshing = false
+		n.mu.Unlock()
+	}()
+
+	names, err := n.read(ctx)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if time.Now().After(n.next) {
-		if names, err := n.read(ctx); err == nil {
-			n.values = names
-		}
-		n.next = time.Now().Add(30 * time.Second)
+	if err != nil || ctx.Err() != nil {
+		return current
 	}
+	n.values = names
+	n.next = time.Now().Add(30 * time.Second)
+	return names
+}
+
+func (n *containerNames) apply(ctx context.Context, containers []*Container) {
+	names := n.snapshot(ctx)
 	for _, container := range containers {
 		id := container.ID
 		if _, value, ok := strings.Cut(id, "://"); ok {
 			id = value
 		}
-		if name := n.values[id]; name != "" {
+		if name := names[id]; name != "" {
 			container.Name = name
 			continue
 		}
@@ -59,7 +80,7 @@ func (n *containerNames) apply(ctx context.Context, containers []*Container) {
 		if len(id) < 12 {
 			continue
 		}
-		for full, candidate := range n.values {
+		for full, candidate := range names {
 			if strings.HasPrefix(full, id) {
 				name, matches = candidate, matches+1
 			}
