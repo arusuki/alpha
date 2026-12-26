@@ -781,10 +781,12 @@ func TestAssignmentReservationRollbackDoesNotPublish(t *testing.T) {
 	f := setup(t)
 	id, _ := registerResource(t, f, "alice")
 	awaitIdle(t, f, id)
+	w, s := worker(t, strings.Repeat("b", 32), Inventory{}, nil)
+	add(t, f, w, s, "worker")
 	if _, err := f.db.SQL.Exec(`CREATE TRIGGER reject_assignment BEFORE INSERT ON audit WHEN NEW.action='member.container.request' BEGIN SELECT RAISE(ABORT,'audit failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &memberCommand{action: reserveContainer, id: id, actor: id, choice: members.ContainerChoice{Mode: "create", NodeID: "worker"}}
+	cmd := &memberCommand{action: reserveContainer, id: id, actor: id, choice: members.ContainerChoice{Mode: "create", NodeID: w.ID}}
 	err := f.control.accounts.provision.commands.submit(t.Context(), cmd)
 	if err == nil || !strings.Contains(err.Error(), "audit failed") || cmd.assignment != (memberAssignment{}) {
 		t.Fatalf("published rolled-back assignment: %+v %v", cmd.assignment, err)
