@@ -27,13 +27,17 @@ type fakeRound struct {
 // observable; with no listings at all it behaves like a source that cannot
 // enumerate processes.
 type fakeSource struct {
-	mu         sync.Mutex
-	listings   [][]*tetragon.Process
-	bootstrapN int
-	delivered  int
-	rounds     chan fakeRound
-	gate       chan struct{}
-	failure    error
+	mu             sync.Mutex
+	listings       [][]*tetragon.Process
+	bootstrapN     int
+	delivered      int
+	subscribed     bool
+	active         int
+	closed         int
+	earlyBootstrap bool
+	rounds         chan fakeRound
+	gate           chan struct{}
+	failure        error
 }
 
 func newFakeSource(listings ...[]*tetragon.Process) *fakeSource {
@@ -63,6 +67,9 @@ func (f *fakeSource) setBootstrapError(err error) {
 
 func (f *fakeSource) Bootstrap(ctx context.Context) ([]*tetragon.Process, error) {
 	f.mu.Lock()
+	if !f.subscribed {
+		f.earlyBootstrap = true
+	}
 	if f.listings == nil {
 		f.mu.Unlock()
 		return nil, ErrNoBootstrap
@@ -101,30 +108,53 @@ func (f *fakeSource) deliveredCount() int {
 	return f.delivered
 }
 
-// Stream delivers rounds until one carries an error; with none pending it stays
-// open until the context is cancelled, like a live subscription.
-func (f *fakeSource) Stream(ctx context.Context, handle func(*tetragon.GetEventsResponse) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case round := <-f.rounds:
-			for _, event := range round.events {
-				if err := handle(event); err != nil {
-					return err
+func (f *fakeSource) Subscribe(ctx context.Context) (<-chan StreamEvent, error) {
+	f.mu.Lock()
+	f.subscribed = true
+	f.active++
+	f.mu.Unlock()
+	events := make(chan StreamEvent, eventBuffer)
+	go func() {
+		defer func() {
+			f.mu.Lock()
+			f.active--
+			f.mu.Unlock()
+			close(events)
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case round := <-f.rounds:
+				for _, event := range round.events {
+					select {
+					case <-ctx.Done():
+						return
+					case events <- StreamEvent{Response: event}:
+					}
+					f.mu.Lock()
+					f.delivered++
+					f.mu.Unlock()
 				}
-				f.mu.Lock()
-				f.delivered++
-				f.mu.Unlock()
-			}
-			if round.err != nil {
-				return round.err
+				if round.err != nil {
+					select {
+					case events <- StreamEvent{Err: round.err}:
+					case <-ctx.Done():
+					}
+					return
+				}
 			}
 		}
-	}
+	}()
+	return events, nil
 }
 
-func (f *fakeSource) Close() error { return nil }
+func (f *fakeSource) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed++
+	return nil
+}
 
 func waitFor(t *testing.T, what string, condition func() bool) {
 	t.Helper()
@@ -466,17 +496,17 @@ func TestWatcherMatchesReplayFixture(t *testing.T) {
 
 func loadFixtureEvents(t *testing.T, path string) []*tetragon.GetEventsResponse {
 	t.Helper()
-	source, err := OpenReplay(path)
+	records, err := readEvents(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer source.Close()
 	var events []*tetragon.GetEventsResponse
-	if err := source.Stream(context.Background(), func(resp *tetragon.GetEventsResponse) error {
-		events = append(events, resp)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	for _, record := range records {
+		event, err := decodeEvent(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
 	}
 	return events
 }
@@ -535,5 +565,84 @@ func TestProcessHandlerServesForest(t *testing.T) {
 	}
 	if _, ok := body["status"].(Status); !ok {
 		t.Fatalf("status = %T, want a process.Status", body["status"])
+	}
+}
+
+func TestWatcherDrainsBufferedEventsBeforeDisconnect(t *testing.T) {
+	gate := make(chan struct{})
+	old := cachedProc("old")
+	src := newFakeSource([]*tetragon.Process{old})
+	src.setGate(gate)
+	broken := errors.New("connection ended")
+	src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{
+		execEvent(cachedProc("first")), exitEvent(old), execEvent(cachedProc("last")),
+	}, err: broken}
+	watcher := newWatcher(context.Background(), src, time.Hour, nil)
+	defer watcher.Close()
+	waitFor(t, "stream to end during bootstrap", func() bool {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		return src.bootstrapN == 1 && src.delivered == 3 && src.active == 0
+	})
+	close(gate)
+	waitFor(t, "disconnect", func() bool {
+		_, status := watcher.Snapshot(false)
+		return status.Reconnects == 1
+	})
+	forest, status := watcher.Snapshot(false)
+	ids := execIDs(containerOf(forest, "abc123"))
+	if status.Connected || status.Error != broken.Error() || !ids["first"] || !ids["last"] || ids["old"] {
+		t.Fatalf("status=%+v, live=%v", status, ids)
+	}
+}
+
+func TestWatcherCancellationJoinsFullSubscription(t *testing.T) {
+	src := newFakeSource([]*tetragon.Process{})
+	src.setGate(make(chan struct{}))
+	events := make([]*tetragon.GetEventsResponse, eventBuffer+1)
+	event := execEvent(cachedProc("waiting"))
+	for i := range events {
+		events[i] = event
+	}
+	src.rounds <- fakeRound{events: events}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	watcher := newWatcher(ctx, src, time.Hour, nil)
+	waitFor(t, "full subscription during cache dump", func() bool {
+		return src.bootstrapCalls() == 1 && src.deliveredCount() == eventBuffer
+	})
+	cancel()
+	select {
+	case <-watcher.stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("watcher did not stop with a full queue")
+	}
+	watcher.Close()
+	watcher.Close()
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	if src.earlyBootstrap || src.active != 0 || src.closed != 1 {
+		t.Fatalf("bootstrap before subscription=%v, active=%d, closes=%d", src.earlyBootstrap, src.active, src.closed)
+	}
+}
+
+func TestCollectRetainsEventsOnCacheAndStreamFailures(t *testing.T) {
+	src := newFakeSource([]*tetragon.Process{})
+	defer src.Close()
+	cacheErr := errors.New("cache unavailable")
+	src.setBootstrapError(cacheErr)
+	broken := errors.New("connection ended")
+	old := cachedProc("old")
+	src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{
+		execEvent(old), exitEvent(old), execEvent(cachedProc("live")),
+	}, err: broken}
+	b := NewBuilder()
+	stats, err := Collect(t.Context(), src, b)
+	if !errors.Is(err, broken) || stats.BootstrapError != cacheErr.Error() || stats.Exec != 2 || stats.Exit != 1 {
+		t.Fatal(stats, err)
+	}
+	ids := execIDs(containerOf(b.Snapshot(Options{}), "abc123"))
+	if !ids["live"] || ids["old"] || src.earlyBootstrap {
+		t.Fatalf("live=%v, bootstrap before subscription=%v", ids, src.earlyBootstrap)
 	}
 }

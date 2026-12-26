@@ -8,8 +8,9 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"time"
+
+	"project-alpha/internal/fsutil"
 )
 
 // RunCLI collects the container process forest and writes it as JSON. It backs
@@ -55,38 +56,44 @@ func RunCLI(ctx context.Context, args []string) error {
 	}
 
 	live := eventsFile == ""
-	var src Source
-	var err error
-	if live {
-		src, err = Dial(socket)
-	} else {
-		src, err = OpenReplay(eventsFile)
-	}
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-
-	collectCtx := ctx
-	if live && duration > 0 {
-		var cancel context.CancelFunc
-		collectCtx, cancel = context.WithTimeout(ctx, duration)
-		defer cancel()
-	}
 	started := time.Now()
 	builder := NewBuilder()
-	stats, err := Collect(collectCtx, src, builder)
+	var stats Stats
+	var err error
+	if live {
+		stats, err = collectLive(ctx, socket, duration, builder)
+	} else {
+		stats, err = Replay(ctx, eventsFile, builder)
+	}
 	if err != nil {
 		return err
 	}
 	elapsed := time.Since(started)
 
 	forest := builder.Snapshot(Options{IncludeHost: includeHost, CapturedAt: started, Duration: elapsed, Bootstrapped: stats.BootstrapOK})
-	if err = writeJSON(output, forest); err != nil {
+	data, err := json.MarshalIndent(forest, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = fsutil.WritePrivate(output, append(data, '\n')); err != nil {
 		return err
 	}
 	report(output, forest, stats, elapsed, live)
 	return nil
+}
+
+func collectLive(ctx context.Context, socket string, duration time.Duration, builder *Builder) (Stats, error) {
+	source, err := Dial(socket)
+	if err != nil {
+		return Stats{}, err
+	}
+	defer source.Close()
+	if duration > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, duration)
+		defer cancel()
+	}
+	return Collect(ctx, source, builder)
 }
 
 func report(output string, forest *Forest, stats Stats, elapsed time.Duration, live bool) {
@@ -115,30 +122,4 @@ func report(output string, forest *Forest, stats Stats, elapsed time.Duration, l
 	if forest.Host != nil {
 		log.Printf("主机进程：%d 个（已写入输出）", forest.Host.ProcessCount)
 	}
-}
-
-func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	directory := filepath.Dir(path)
-	temp, err := os.CreateTemp(directory, ".process-forest-*")
-	if err != nil {
-		return err
-	}
-	name := temp.Name()
-	defer os.Remove(name)
-	if _, err = temp.Write(append(data, '\n')); err != nil {
-		temp.Close()
-		return err
-	}
-	if err = temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if err = temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
 }

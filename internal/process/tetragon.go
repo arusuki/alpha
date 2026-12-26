@@ -22,8 +22,15 @@ var ErrNoBootstrap = errors.New("source cannot list existing processes")
 // returns ErrNoBootstrap when the source cannot enumerate running processes.
 type Source interface {
 	Bootstrap(ctx context.Context) ([]*tetragon.Process, error)
-	Stream(ctx context.Context, handle func(*tetragon.GetEventsResponse) error) error
+	Subscribe(ctx context.Context) (<-chan StreamEvent, error)
 	Close() error
+}
+
+// StreamEvent carries one response or the terminal stream error. The source
+// closes the channel after the last delivery, including on cancellation.
+type StreamEvent struct {
+	Response *tetragon.GetEventsResponse
+	Err      error
 }
 
 // Tetragon is a live source backed by the Tetragon gRPC API.
@@ -73,28 +80,36 @@ func (t *Tetragon) Bootstrap(ctx context.Context) ([]*tetragon.Process, error) {
 	return out, nil
 }
 
-// Stream subscribes to process execution and exit events.
-func (t *Tetragon) Stream(ctx context.Context, handle func(*tetragon.GetEventsResponse) error) error {
+// Subscribe starts the RPC before returning so that a following cache dump
+// overlaps event collection. A full queue backpressures the gRPC reader.
+func (t *Tetragon) Subscribe(ctx context.Context) (<-chan StreamEvent, error) {
 	stream, err := t.client.GetEvents(ctx, &tetragon.GetEventsRequest{
 		AllowList: []*tetragon.Filter{{
 			EventSet: []tetragon.EventType{tetragon.EventType_PROCESS_EXEC, tetragon.EventType_PROCESS_EXIT},
 		}},
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for {
-		resp, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return nil
+	events := make(chan StreamEvent, eventBuffer)
+	go func() {
+		defer close(events)
+		for ctx.Err() == nil {
+			resp, err := stream.Recv()
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			select {
+			case events <- StreamEvent{Response: resp, Err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
 		}
-		if err != nil {
-			return err
-		}
-		if err := handle(resp); err != nil {
-			return err
-		}
-	}
+	}()
+	return events, nil
 }
 
 func (t *Tetragon) Close() error { return t.conn.Close() }
@@ -127,30 +142,32 @@ func bootstrapInto(ctx context.Context, src Source, builder *Builder) Stats {
 	return stats
 }
 
-// streamInto applies lifecycle events until the source ends the stream or
-// fails. The caller supplies how one event reaches the tree, so a resident
-// watcher can guard the builder while the CLI applies directly. A cancelled
-// context ends a live stream cleanly rather than as an error.
-func streamInto(ctx context.Context, src Source, apply func(*tetragon.GetEventsResponse), stats Stats) (Stats, error) {
-	err := src.Stream(ctx, func(resp *tetragon.GetEventsResponse) error {
-		if resp.GetProcessExec() != nil {
-			stats.Exec++
-		} else if resp.GetProcessExit() != nil {
-			stats.Exit++
+func (s *Stats) apply(builder *Builder, resp *tetragon.GetEventsResponse) {
+	if resp.GetProcessExec() != nil {
+		s.Exec++
+	} else if resp.GetProcessExit() != nil {
+		s.Exit++
+	}
+	builder.Apply(resp)
+}
+
+// Collect subscribes before reading the cache. An unavailable cache degrades
+// to event-only collection, and cancellation ends the collection window.
+func Collect(ctx context.Context, src Source, builder *Builder) (Stats, error) {
+	var stats Stats
+	events, err := src.Subscribe(ctx)
+	if err == nil {
+		stats = bootstrapInto(ctx, src, builder)
+		for event := range events {
+			if event.Err != nil {
+				err = event.Err
+				break
+			}
+			stats.apply(builder, event.Response)
 		}
-		apply(resp)
-		return nil
-	})
-	if err != nil && ctx.Err() == nil {
+	}
+	if ctx.Err() == nil {
 		return stats, err
 	}
 	return stats, nil
-}
-
-// Collect bootstraps the builder from existing processes when the source
-// supports it, then applies live lifecycle events. Cancelling ctx ends a live
-// stream cleanly; a bootstrap failure is recorded but not fatal.
-func Collect(ctx context.Context, src Source, builder *Builder) (Stats, error) {
-	stats := bootstrapInto(ctx, src, builder)
-	return streamInto(ctx, src, builder.Apply, stats)
 }

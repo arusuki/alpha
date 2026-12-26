@@ -2,12 +2,14 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"project-alpha/internal/platform"
+	"project-alpha/internal/updates"
 
 	"golang.org/x/net/websocket"
 )
@@ -173,5 +175,64 @@ func TestStableLinkRejectsOnlyIncompatibleBusinessRequests(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("missing stable protocol response")
 		}
+	}
+}
+
+func TestForwardReleaseRetriesOnlyUnacknowledgedNotice(t *testing.T) {
+	manager, err := updates.New(t.TempDir(), "registry", strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	for _, id := range []string{"first", "next"} {
+		if err := manager.Receive(updates.Release{Delivery: id, Repo: "arusuki/alpha", Tag: "v0.3.2", Published: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
+		for i, id := range []string{"first", "first", "next"} {
+			var req Request
+			if err := websocket.JSON.Receive(conn, &req); err != nil {
+				t.Error(err)
+				return
+			}
+			var notice updates.Release
+			if req.Action != "release.v1" || req.Protocol != Protocol || json.Unmarshal(req.Body, &notice) != nil || notice.Delivery != id {
+				t.Errorf("delivery %d: %+v", i, req)
+				return
+			}
+			response := Response{ID: req.ID, Status: 200}
+			if i == 0 {
+				response.Status = 503
+				response.Error = "busy"
+			}
+			if err := websocket.JSON.Send(conn, response); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	config, err := websocket.NewConfig("ws"+strings.TrimPrefix(server.URL, "http"), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := config.DialContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := peer{conn: conn, gate: make(chan struct{}, 1), done: make(chan struct{})}
+	defer p.close()
+	p.forwardRelease(manager)
+	if pending := manager.Pending(); pending == nil || pending.Delivery != "first" || manager.Health()["delivery_error"] == "" {
+		t.Fatal("delivery failure lost", pending, manager.Health())
+	}
+	p.forwardRelease(manager)
+	if pending := manager.Pending(); pending == nil || pending.Delivery != "next" || manager.Health()["delivery_error"] != "" {
+		t.Fatal("retry advanced the wrong notice", pending, manager.Health())
+	}
+	p.forwardRelease(manager)
+	if pending := manager.Pending(); pending != nil {
+		t.Fatal("acknowledged notice remained pending", pending)
 	}
 }

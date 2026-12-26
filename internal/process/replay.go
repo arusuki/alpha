@@ -12,59 +12,51 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-// Replay feeds a captured Tetragon event dump through the same builder the
-// live agent uses. It exists so the forest logic can be exercised, and
-// regressions reproduced, without a running agent.
-//
-// The dump is either newline-delimited JSON objects, which is what
-// `tetra getevents -o json` writes, or a single JSON array of those objects.
-// Field names follow protojson, so the agent's own output parses directly.
-type Replay struct {
-	data []byte
+// Replay applies a finite NDJSON or array dump without a live subscription.
+// "-" reads the output of tetra getevents from standard input.
+func Replay(ctx context.Context, path string, builder *Builder) (Stats, error) {
+	var stats Stats
+	records, err := readEvents(path)
+	if err != nil {
+		return stats, err
+	}
+	for i, record := range records {
+		select {
+		case <-ctx.Done():
+			return stats, nil
+		default:
+		}
+		event, err := decodeEvent(record)
+		if err != nil {
+			return stats, fmt.Errorf("event %d: %w", i+1, err)
+		}
+		stats.apply(builder, event)
+	}
+	return stats, nil
 }
 
-// OpenReplay reads a dump from a file, or from standard input when path is "-".
-func OpenReplay(path string) (*Replay, error) {
+func readEvents(path string) ([]json.RawMessage, error) {
+	var data []byte
+	var err error
 	if path == "-" {
-		data, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return nil, err
-		}
-		return &Replay{data: data}, nil
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(path)
 	}
-	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return &Replay{data: data}, nil
+	return splitEvents(data)
 }
 
-func (r *Replay) Bootstrap(context.Context) ([]*tetragon.Process, error) {
-	return nil, ErrNoBootstrap
-}
-
-func (r *Replay) Stream(ctx context.Context, handle func(*tetragon.GetEventsResponse) error) error {
-	records, err := splitEvents(r.data)
-	if err != nil {
-		return err
-	}
+func decodeEvent(record json.RawMessage) (*tetragon.GetEventsResponse, error) {
+	var event tetragon.GetEventsResponse
 	options := protojson.UnmarshalOptions{DiscardUnknown: true}
-	for i, record := range records {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var resp tetragon.GetEventsResponse
-		if err := options.Unmarshal(record, &resp); err != nil {
-			return fmt.Errorf("event %d: %w", i+1, err)
-		}
-		if err := handle(&resp); err != nil {
-			return err
-		}
+	if err := options.Unmarshal(record, &event); err != nil {
+		return nil, err
 	}
-	return nil
+	return &event, nil
 }
-
-func (r *Replay) Close() error { return nil }
 
 func splitEvents(data []byte) ([]json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(data)

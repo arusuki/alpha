@@ -243,6 +243,35 @@ func (p *peer) call(ctx context.Context, req Request) (json.RawMessage, error) {
 	return out.Body, nil
 }
 
+// Forward one queued notice after a successful ping. Keep it pending until
+// the control reply and the local acknowledgement have both succeeded.
+func (p *peer) forwardRelease(manager *updates.Manager) {
+	if manager == nil {
+		return
+	}
+	notice := manager.Pending()
+	if notice == nil {
+		return
+	}
+	body, err := json.Marshal(notice)
+	if err == nil {
+		_, err = p.call(context.Background(), Request{Action: "release.v1", Body: body})
+	}
+	if err != nil {
+		if e := manager.DeliveryFailed(err.Error()); e != nil {
+			log.Printf("persist delivery error: %v", e)
+		}
+		return
+	}
+	if err = manager.Forwarded(*notice); err != nil {
+		log.Printf("persist release delivery: %v", err)
+		return
+	}
+	if err = manager.Automatic(); err != nil {
+		log.Printf("registry update: %v", err)
+	}
+}
+
 type Hub struct {
 	Updates *updates.Manager
 	DB      *platform.Database
@@ -328,20 +357,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if _, err := p.call(context.Background(), Request{Action: "ping"}); err != nil {
 					return
 				}
-				if h.Updates != nil {
-					if notice := h.Updates.Pending(); notice != nil {
-						body, _ := json.Marshal(notice)
-						if _, err := p.call(context.Background(), Request{Action: "release.v1", Body: body}); err == nil {
-							if err = h.Updates.Forwarded(*notice); err != nil {
-								log.Printf("persist release delivery: %v", err)
-							} else if err = h.Updates.Automatic(); err != nil {
-								log.Printf("registry update: %v", err)
-							}
-						} else if e := h.Updates.DeliveryFailed(err.Error()); e != nil {
-							log.Printf("persist delivery error: %v", e)
-						}
-					}
-				}
+				p.forwardRelease(h.Updates)
 				select {
 				case <-p.done:
 					return

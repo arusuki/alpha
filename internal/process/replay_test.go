@@ -1,9 +1,12 @@
 package process
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,13 +62,8 @@ func TestReplayRebuildsForestFromJSONDump(t *testing.T) {
 		execEvent(host),
 	}, false)
 
-	source, err := OpenReplay(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
 	builder := NewBuilder()
-	stats, err := Collect(context.Background(), source, builder)
+	stats, err := Replay(context.Background(), path, builder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +95,8 @@ func TestReplayAcceptsJSONArray(t *testing.T) {
 		execEvent(proc("child", "parent", "/bin/sh", "-c sleep", "abc123", 200, time.Second)),
 	}, true)
 
-	source, err := OpenReplay(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
 	builder := NewBuilder()
-	if _, err = Collect(context.Background(), source, builder); err != nil {
+	if _, err := Replay(context.Background(), path, builder); err != nil {
 		t.Fatal(err)
 	}
 	if len(builder.Snapshot(Options{}).Containers) != 1 {
@@ -114,13 +107,8 @@ func TestReplayAcceptsJSONArray(t *testing.T) {
 // The committed fixture is what the README tells users to replay, so keep it
 // wired to the builder rather than letting it drift.
 func TestReplayCommittedFixture(t *testing.T) {
-	source, err := OpenReplay("../../tests/fixtures/tetragon-events.jsonl")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
 	builder := NewBuilder()
-	stats, err := Collect(context.Background(), source, builder)
+	stats, err := Replay(context.Background(), "../../tests/fixtures/tetragon-events.jsonl", builder)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,12 +133,7 @@ func TestReplayRejectsMalformedInput(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	source, err := OpenReplay(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer source.Close()
-	if _, err = Collect(context.Background(), source, NewBuilder()); err == nil {
+	if _, err := Replay(context.Background(), path, NewBuilder()); err == nil {
 		t.Fatal("expected a malformed event line to fail collection")
 	}
 	if _, err := splitEvents([]byte("[1,")); err == nil {
@@ -158,5 +141,32 @@ func TestReplayRejectsMalformedInput(t *testing.T) {
 	}
 	if records, err := splitEvents([]byte("  \n \n")); err != nil || len(records) != 0 {
 		t.Fatalf("blank input = %v, %v; want no records and no error", records, err)
+	}
+}
+
+func TestReplayCLIWritesPrivateSnapshotOnlyOnSuccess(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "forest.json")
+	if err := RunCLI(t.Context(), []string{"--events-file", "../../tests/fixtures/tetragon-events.jsonl", "--host", "--duration", "1ns", "-o", out}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(out)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal(info, err)
+	}
+	raw, err := os.ReadFile(out)
+	var forest Forest
+	if err != nil || !bytes.HasSuffix(raw, []byte("\n")) || json.Unmarshal(raw, &forest) != nil || forest.Bootstrapped || len(forest.Containers) != 2 || forest.Host == nil || forest.Host.ProcessCount != 2 {
+		t.Fatal("invalid replay output", forest, err)
+	}
+	broken := filepath.Join(dir, "bad.jsonl")
+	if err := os.WriteFile(broken, []byte("{}\n\ninvalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunCLI(t.Context(), []string{"--events-file", broken, "--output", out}); err == nil || !strings.Contains(err.Error(), "event 2:") {
+		t.Fatal("expected indexed event error", err)
+	}
+	if got, err := os.ReadFile(out); err != nil || !bytes.Equal(got, raw) {
+		t.Fatal("corrupt input replaced the last snapshot", err)
 	}
 }

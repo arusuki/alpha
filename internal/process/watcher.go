@@ -6,8 +6,6 @@ import (
 	"math"
 	"sync"
 	"time"
-
-	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
 )
 
 const (
@@ -73,7 +71,6 @@ type Watcher struct {
 	status        Status
 	cancel        context.CancelFunc
 	stopped       chan struct{}
-	closeOnce     sync.Once
 }
 
 // NewWatcher starts collecting from src in the background. Cancelling parent,
@@ -105,13 +102,15 @@ func newWatcher(parent context.Context, src Source, interval time.Duration, prob
 // loop runs sessions until ctx is cancelled, backing off between reconnects.
 func (w *Watcher) loop(ctx context.Context) {
 	defer close(w.stopped)
+	defer w.src.Close()
 	backoff := initialBackoff
 	for {
 		attempt := time.Now()
-		w.session(ctx)
+		err := w.session(ctx)
 		if ctx.Err() != nil {
 			return
 		}
+		w.disconnected(err)
 		if time.Since(attempt) >= maxBackoff {
 			backoff = initialBackoff
 		}
@@ -131,41 +130,30 @@ func (w *Watcher) loop(ctx context.Context) {
 
 // session subscribes before dumping the process cache, so the events that occur
 // in between are buffered instead of lost, then applies them on top of the dump.
-func (w *Watcher) session(ctx context.Context) {
-	events := make(chan *tetragon.GetEventsResponse, eventBuffer)
-	streamErr := make(chan error, 1)
-	// Subscribe first, but only enqueue here: the builder stays owned by this
-	// goroutine, since a concurrent Apply and ObserveAll would race.
-	go func() {
-		_, err := streamInto(ctx, w.src, func(resp *tetragon.GetEventsResponse) {
-			select {
-			case events <- resp:
-			case <-ctx.Done():
-			}
-		}, Stats{})
-		streamErr <- err
-	}()
-
+func (w *Watcher) session(ctx context.Context) error {
+	events, err := w.src.Subscribe(ctx)
+	if err != nil {
+		return err
+	}
 	builder := NewBuilder()
 	stats := bootstrapInto(ctx, w.src, builder)
-	if ctx.Err() != nil {
-		return
+	if ctx.Err() == nil {
+		w.publish(builder, stats)
 	}
-	w.publish(builder, stats)
 
 	ticker := time.NewTicker(w.alignInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			return
-		case err := <-streamErr:
-			w.disconnected(err)
-			return
-		case resp := <-events:
-			w.mu.Lock()
-			builder.Apply(resp)
-			w.mu.Unlock()
+		case event, ok := <-events:
+			if !ok || event.Err != nil {
+				return event.Err
+			}
+			if ctx.Err() == nil {
+				w.mu.Lock()
+				builder.Apply(event.Response)
+				w.mu.Unlock()
+			}
 		case <-ticker.C:
 			w.reconcile(ctx)
 		}
@@ -258,9 +246,6 @@ func (w *Watcher) Snapshot(includeHost bool) (*Forest, Status) {
 
 // Close stops the loop and releases the source. It is safe to call twice.
 func (w *Watcher) Close() {
-	w.closeOnce.Do(func() {
-		w.cancel()
-		<-w.stopped
-		_ = w.src.Close()
-	})
+	w.cancel()
+	<-w.stopped
 }
