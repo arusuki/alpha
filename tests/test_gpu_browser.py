@@ -260,6 +260,14 @@ with sync_playwright() as p:
               Math.abs(plot.getBoundingClientRect().x-ticks.x)<1);
         }''')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+        if width in (320, 390):
+            assert page.locator('.gpu-step').evaluate('''label => {
+                const text = document.createRange();
+                text.selectNodeContents(label.firstChild);
+                const box = text.getBoundingClientRect(), picker = label.querySelector('select').getBoundingClientRect();
+                return text.toString().trim()==='采样' && box.width>=22 && box.right<=picker.left &&
+                    box.left>=document.querySelector('.gpu-pan').getBoundingClientRect().right;
+            }'''), width
         assert page.locator('#gpuMean').is_visible()
         assert page.locator('.gpu-card,.gpu-summary').evaluate_all('els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)'),width
     assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop<charts[1].offsetTop')

@@ -248,8 +248,9 @@
   .gpu-segments button { min-width:30px; padding-inline:5px; flex:1; }
   .gpu-zoom button { padding-inline:5px; }
   .gpu-chart-controls { grid-template-columns:minmax(0,1fr) auto auto; gap:6px; }
-  .gpu-step { font-size:0; gap:0; }
-  .gpu-pan { min-width:0; }
+  .gpu-step { grid-column:2/-1; }
+  .gpu-step select { min-height:36px; }
+  .gpu-pan { grid-column:1; min-width:0; }
   .gpu-zoom { justify-self:end; }
 }
 @container(max-width:355px) {

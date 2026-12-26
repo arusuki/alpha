@@ -65,6 +65,9 @@ def check_columns(page):
         if count > 1:
             workers[1].update(online=False, inventory=None)
         slots = [dict(id=n['id'], name=n['name'], containers=containers[:1]) for n in workers if n['online']]
+        if count == 4:
+            workers[2]['inventory'] = dict(node['inventory'], docker_error='清单不全')
+            slots = slots[:1]
         data.update(nodes=workers, partial=count > 1, members=[
             dict(username='alice', registered=True, count=len(slots), nodes=slots),
             dict(username='bob', registered=True, count=0, nodes=[])])
@@ -74,6 +77,16 @@ def check_columns(page):
             page.locator('#allocationSearch').fill('')
             page.evaluate('ClusterUI.refresh()')
             expect(titles).to_have_count(min(count, size))
+            if count == 4:
+                key = page.locator('.site-key')
+                expect(key).to_contain_text('空白无匹配')
+                assert key.evaluate("el => el.lastElementChild.offsetTop === el.firstElementChild.offsetTop")
+                row = page.locator('details[data-owner="alice"]')
+                unknown = row.locator('.site-unknown')
+                expect(unknown).to_have_count(2)
+                for i, reason in enumerate(('不可用', '清单不全')):
+                    expect(unknown.nth(i)).to_have_attribute('aria-label', workers[i+1]['name']+' · '+reason+'，容器待确认')
+                expect(row.locator('.site-slot:empty')).to_have_count(1 if width == 1440 else 0)
             if width == 320:
                 expect(page.locator('.site-axis .tap-hint')).to_be_visible()
                 assert titles.first.locator('b').evaluate('''el => {

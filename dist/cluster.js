@@ -591,13 +591,20 @@ function allocationAxes(members){
   </nav>`:'';
   return {sites:candidates.slice(start,end),controls};
 }
+function siteNotice(n){
+  return !nodeAvailable(n)?'不可用':n.inventory.docker_error?'清单不全':'';
+}
 function siteHeading(n){
-  const notice=!nodeAvailable(n)?'不可用':n.inventory.docker_error?'清单不全':'';
+  const notice=siteNotice(n);
   return `<span class="site-title" title="${esc(n.name)}"><b>${esc(n.name)}</b>${notice?`<small>${notice}</small>`:''}</span>`;
 }
 function allocationSlot(member,site){
   const records=member.nodes.find(n=>n.id===site.id)?.containers;
-  if(!records?.length)return '<span class="site-slot"></span>';
+  if(!records?.length){
+    const notice=siteNotice(site);
+    const label=`${esc(site.name)} · ${notice}，容器待确认`;
+    return `<span class="site-slot">${notice?`<span class="site-unknown" role="img" aria-label="${label}" title="${label}">?</span>`:''}</span>`;
+  }
   const mode=records.every(c=>c.state===records[0].state)?records[0].state:'mixed';
   const label=`${esc(site.name)} · ${records.length} 个容器`;
   return `<span class="site-slot" data-site="${esc(site.id)}" title="${label}">
@@ -616,6 +623,7 @@ function allocationMap(members,previous,expand,visible){
       <span><i class="status-mark" data-state="running"></i>运行中</span>
       <span><i class="status-mark" data-state="exited"></i>已停止</span>
       <span><i class="status-mark"></i>其他或混合</span>
+      <span>空白无匹配</span>
     </div>`:''}`;
 }
 function allocationLabel(member,sites,status){
