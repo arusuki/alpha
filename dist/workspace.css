@@ -374,10 +374,10 @@ footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
   .managed-root,#managedContainerRows>.empty { grid-column:1/-1; margin:10px 0; }
   .managed-grid { min-height:76px; }
   .managed-container:nth-of-type(odd) .managed-grid,.managed-container:nth-of-type(odd) .managed-tap { flex-direction:row-reverse; text-align:right; }
-  .managed-container:nth-of-type(even) .managed-grid { border-left:1px solid var(--ray); }
-  .managed-container:last-of-type:nth-of-type(odd) .managed-grid { border-right:1px solid var(--ray); }
+  .managed-container:nth-of-type(even) { border-left:1px solid var(--ray); }
+  .managed-container:last-of-type:nth-of-type(odd):not(:only-of-type) { border-right:1px solid var(--ray); }
   .managed-container:only-of-type { grid-column:1/-1; }
-  .managed-container:only-of-type .managed-grid { flex-direction:row; justify-content:center; text-align:left; border:0; }
+  .managed-container:only-of-type .managed-grid { flex-direction:row; justify-content:center; text-align:left; }
   .managed-container:only-of-type .managed-tap::before { display:none; }
   .managed-container:not([open]) .fold-clip { display:none; }
 }

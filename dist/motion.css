@@ -10,7 +10,7 @@
 .cluster-nodes { align-content:start; }
 .container-directory details:has(>.fold-clip[inert])>summary { background:transparent; box-shadow:none; }
 @media (prefers-reduced-motion:no-preference) {
-  .node-toggle span,.gpu-tasks svg { transition:transform var(--motion-enter) var(--motion-curve); }
+  .node-toggle span { transition:transform var(--motion-enter) var(--motion-curve); }
   .container-directory summary,.node-summary,.directory-filter label,.gpu-cards .gpu-card {
     transition:background-color var(--motion-quick),box-shadow var(--motion-quick),color var(--motion-quick);
   }

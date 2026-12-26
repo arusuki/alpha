@@ -9,42 +9,43 @@ function view(snapshot,error=''){
 function create(root,{request,active,toolbar,initialCard,motion}){
 root.classList.add('gpu-view');
 root.innerHTML=`<div class="gpu-layout">
-  <div class="gpu-live">
-    <section class="gpu-monitor" aria-label="当前 GPU 用量">
+  <section class="gpu-monitor" aria-label="当前 GPU 与历史利用率">
       <header class="gpu-update">
         <p id="gpuStatus" role="status"></p>
         <button id="gpuRefresh" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/></svg>刷新 GPU</button>
       </header>
-      <div class="gpu-devices">
-        <div class="gpu-columns" aria-hidden="true">
-          <span>设备与状态</span><span>显存占用</span><span>利用率</span><span id="gpuTrendWindow" class="gpu-trend">负载趋势</span>
-          <span>温度</span><span>占用者</span><span>进程</span>
-        </div>
-        <div id="gpuCards" class="gpu-cards"></div>
+    <header><h2 id="gpuTrendWindow">负载趋势</h2><span id="gpuResolution" class="gpu-meta"></span></header>
+    <div class="gpu-chart-controls">
+      <div id="gpuRanges" class="gpu-segments" role="group" aria-label="时间范围">
+        <button data-gpu-hours="1">1h</button><button data-gpu-hours="6" aria-pressed="true">6h</button>
+        <button data-gpu-hours="24">24h</button><button data-gpu-hours="72">72h</button>
       </div>
-      <div id="gpuEmpty" class="gpu-empty" hidden><h2>尚未检测到 GPU</h2><p>节点检测到 NVIDIA GPU 后会自动显示设备和进程。</p></div>
-    </section>
-    <section id="gpuProcesses" class="gpu-panel" hidden>
-      <header>
-        <h2 id="gpuProcessTitle"></h2><span id="gpuProcessCount" class="gpu-count"></span>
-        <details id="gpuIdentity">
-          <summary>设备 ID</summary>
-          <div><code id="gpuUUID"></code><button id="gpuCopy" type="button">复制 ID</button><span role="status"></span></div>
-        </details>
-      </header>
-      <div class="gpu-table-wrap">
-        <table><thead><tr><th>使用者 / 容器</th><th>进程</th><th>PID</th><th>已用显存</th><th>运行时间</th></tr></thead><tbody id="gpuProcessRows"></tbody></table>
-      </div>
-    </section>
-  </div>
-  <div class="gpu-aside">
+      <div class="gpu-zoom"><button id="gpuZoomIn" aria-label="放大时间线">＋</button><button id="gpuZoomOut" aria-label="缩小时间线">−</button><span id="gpuWindow"></span></div>
+      <label class="gpu-step">采样
+        <select id="gpuStep">
+          <option value="0">自动</option><option value="15">15 秒</option><option value="60">1 分钟</option>
+          <option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600">1 小时</option>
+        </select>
+      </label>
+      <button id="gpuLive" aria-pressed="true">● <span>跟随</span>实时</button>
+      <div class="gpu-pan"><span>72h 前</span><div class="gpu-pan-track"><input id="gpuPan" type="range" min="0" max="66" step="0.25" value="66" aria-label="在最近 72 小时内平移时间窗口"></div><span>现在</span></div>
+    </div>
+    <div id="gpuEmpty" class="gpu-empty" hidden><h2>尚未检测到 GPU</h2><p>节点检测到 NVIDIA GPU 后会自动显示设备和进程。</p></div>
+    <div class="gpu-axis">
+      <span>当前显存</span><span id="gpuTicks"></span><span>当前负载</span>
+    </div>
+    <div id="gpuCards" class="gpu-cards"><div id="gpuCharts"></div><div class="gpu-ruler" hidden><span></span></div></div>
+    <p id="gpuReading" role="status"></p>
+    <div id="gpuLegend" class="gpu-legend"></div>
+    <p class="gpu-footnote">曲线表示整卡利用率，灰色段表示缺少采样。点按姓名突出占用色带，按左右键逐点比较。</p>
+  </section>
     <section class="gpu-summary" aria-label="节点概览">
       <div class="gpu-stat" title="存在活动进程的 GPU 数量 / 检测到的物理卡数量">
         <span>使用中 GPU</span>
         <div class="gpu-number"><b id="gpuBusy">—</b><small>/ <span id="gpuCount">—</span> 张</small></div>
       </div>
       <div class="gpu-stat" title="当前节点全部 GPU 的已用显存与总显存之和">
-        <span>已用显存</span>
+        <span>已用显存 <small>GiB</small></span>
         <div class="gpu-number"><b id="gpuMemory">—</b><small id="gpuCapacity"></small></div>
       </div>
       <div class="gpu-stat" title="所有物理 GPU 当前利用率的算术平均值，含空闲卡">
@@ -56,6 +57,20 @@ root.innerHTML=`<div class="gpu-layout">
         <div class="gpu-number"><b id="gpuUsers">—</b><small>个</small></div>
       </div>
     </section>
+
+  <aside class="gpu-inspector">
+    <section id="gpuProcesses" class="gpu-panel" tabindex="-1" hidden>
+      <header>
+        <h2 id="gpuProcessTitle"></h2><span id="gpuProcessCount" class="gpu-count"></span>
+        <details id="gpuIdentity">
+          <summary>设备 ID</summary>
+          <div><code id="gpuUUID"></code><button id="gpuCopy" type="button">复制 ID</button><span role="status"></span></div>
+        </details>
+      </header>
+      <div id="gpuDevice"></div>
+      <ul id="gpuProcessRows"></ul>
+      <button type="button" id="gpuBack">↑ 返回时间轴</button>
+    </section>
     <section class="gpu-panel gpu-hours">
       <header><h2>全节点占用时长</h2><span class="gpu-meta">最近 72 小时 · GPU 小时</span></header>
       <div id="gpuRanking" class="gpu-ranking"></div>
@@ -65,28 +80,8 @@ root.innerHTML=`<div class="gpu-layout">
         <p class="gpu-footnote">此榜固定统计最近 72 小时，不受单卡选择和历史图视窗影响。同一用户在同卡上的进程按时间去重，多卡累加。多人共享时各自计时。进程运行时间从启动时算起，GPU 占用时长按采样记录计算。</p>
       </details>
     </section>
-  </div>
-  <section class="gpu-panel gpu-history">
-    <header><h2>GPU 利用率历史</h2><span id="gpuResolution" class="gpu-meta"></span></header>
-    <div class="gpu-chart-controls">
-      <div id="gpuRanges" class="gpu-segments" role="group" aria-label="时间范围">
-        <button data-gpu-hours="1">1h</button><button data-gpu-hours="6" aria-pressed="true">6h</button>
-        <button data-gpu-hours="24">24h</button><button data-gpu-hours="72">72h</button>
-      </div>
-      <div class="gpu-zoom"><button id="gpuZoomIn" aria-label="放大时间线">＋</button><button id="gpuZoomOut" aria-label="缩小时间线">−</button><span id="gpuWindow"></span></div>
-      <label class="gpu-step">采样口径
-        <select id="gpuStep">
-          <option value="0">自动</option><option value="15">15 秒</option><option value="60">1 分钟</option>
-          <option value="300">5 分钟</option><option value="900">15 分钟</option><option value="3600">1 小时</option>
-        </select>
-      </label>
-      <button id="gpuLive" aria-pressed="true">● 跟随实时</button>
-    </div>
-    <div class="gpu-pan"><span>72h 前</span><div class="gpu-pan-track"><input id="gpuPan" type="range" min="0" max="66" step="0.25" value="66" aria-label="在最近 72 小时内平移时间窗口"></div><span>现在</span></div>
-    <div id="gpuLegend" class="gpu-legend"></div>
-    <div id="gpuCharts"></div>
-    <p class="gpu-footnote">曲线表示整卡利用率，下方色带表示每位用户的占用时间。灰色背景表示该段没有利用率采样。利用率为零时也可能有进程占用。</p>
-  </section>
+
+  </aside>
 </div>`;
 if(toolbar)toolbar.append(root.querySelector('.gpu-update'));
 const $=id=>root.querySelector('#'+id)||toolbar?.querySelector('#'+id);
@@ -142,37 +137,12 @@ function renderSummary(devices,stale,current,note){
  $('gpuMemory').textContent=memoryKnown?gib(used):'—';
  $('gpuMean').textContent=!stale&&devices.length&&devices.every(hasLoad)?
    value(devices.reduce((n,d)=>n+d.utilization,0)/devices.length,1)+'%':'—';
- $('gpuCapacity').textContent=memoryKnown?'/ '+gib(capacity)+' GiB':'';
+ replace('gpuCapacity',memoryKnown?'/ '+gib(capacity)+'<span> GiB</span>':'');
  $('gpuStatus').dataset.error=String(stale);
  const sampled=current?.at?new Date(current.at*1000).toLocaleTimeString('zh-CN',{hour12:false}):'';
  $('gpuStatus').textContent=stale?[note,sampled&&'上次采集 '+timestamp(current.at)].filter(Boolean).join(' · '):
    [note,'最近采集 '+sampled].filter(Boolean).join(' · ');
  $('gpuEmpty').hidden=devices.length>0||!current?.at||stale;
-}
-function meter(share){
- if(share==null)return '<i class="gpu-meter" data-unknown aria-hidden="true"></i>';
- return `<i class="gpu-meter" aria-hidden="true"><i style="width:${share}%"></i></i>`;
-}
-function trend(series,history){
- if(!series||!history)return '—';
- const span=history.to-history.from;
- if(!(span>0))return '—';
- const x=t=>Math.max(0,Math.min(120,(t-history.from)/span*120)).toFixed(2);
- let path='',end;
- for(const point of series.points){
-  if(!hasLoad(point))continue;
-  const y=(30-point.utilization*.28).toFixed(1);
-  if(end==null||Math.abs(point.at-end)>=1)path+=`M${x(point.at)} ${y}`;
-  else path+='V'+y;
-  end=point.at+history.step;
-  path+='H'+x(end);
- }
- return path?`<svg aria-hidden="true" viewBox="0 0 120 32" preserveAspectRatio="none"><path d="${path}"/></svg>`:'暂无数据';
-}
-function deviceOwners(d,stale){
- if(stale)return '<span class="gpu-none">状态未知</span>';
- if(!d.owners.length)return `<span class="gpu-none">${d.process_count?'归属待识别':'—'}</span>`;
- return d.owners.map(owner=>`<span class="gpu-owner">${dot(owner)}${esc(ownerLabel(owner))}</span>`).join('');
 }
 function deviceStatus(d,stale){
  if(stale||d.state==='unknown')return '状态未知';
@@ -180,43 +150,31 @@ function deviceStatus(d,stale){
  if(d.mig)return 'MIG 已启用';
  return d.state==='busy'?'使用中':'空闲';
 }
-function trendPeriod(history){
- return history?value((history.to-history.from)/3600,2)+'h':'';
+const loadLabel=d=>hasLoad(d)?value(d.utilization)+'%':'—';
+const heat=d=>Number.isFinite(d.temperature)?value(d.temperature)+' °C':'—';
+function memory(d){
+ if(!hasMemory(d))return '—';
+ const used=d.memory_used_mib;
+ return (used>0&&used<51.2?value(used)+' MiB':gib(used))+' / '+gib(d.memory_total_mib)+' GiB';
 }
-function previousSample(d){
- const values=[];
- if(hasLoad(d))values.push('利用率 '+value(d.utilization)+'%');
- if(hasMemory(d))values.push(`显存 ${gib(d.memory_used_mib)} / ${gib(d.memory_total_mib)} GiB`);
- if(Number.isFinite(d.temperature))values.push('温度 '+value(d.temperature)+' °C');
- return values.length?'上次采样 · '+values.join(' · '):'';
-}
-function deviceRow(d,stale,series){
- const status=deviceStatus(d,stale);
- const memory=!stale&&hasMemory(d);
- const used=memory?(d.memory_used_mib>0&&d.memory_used_mib<51.2?value(d.memory_used_mib)+' MiB':gib(d.memory_used_mib)):'—';
- const total=memory?`/ ${gib(d.memory_total_mib)} GiB`:'';
- const fraction=memory?d.memory_used_mib/d.memory_total_mib*100:null;
- const load=!stale&&hasLoad(d)?d.utilization:null;
- const heat=!stale&&Number.isFinite(d.temperature)?value(d.temperature)+' °C':'—';
- const count=stale?'—':d.process_count;
- const loadLabel=load==null?'—':value(load)+'%';
- const memoryLabel=memory?`显存 ${value(d.memory_used_mib)} / ${value(d.memory_total_mib)} MiB`:'显存未知';
- const previous=stale?previousSample(d):'';
- const description=stale?previous:d.owners.map(ownerLabel).join('、')||'无占用者';
- return `<button type="button" class="gpu-card gpu-occupancy" data-gpu-select="${esc(d.uuid)}"
-   data-state="${esc(d.state)}" aria-pressed="${state.selected===d.uuid}" aria-controls="gpuProcesses"
-   aria-label="${gpuName(d)} · ${esc(d.name)} · ${status} · ${memoryLabel} · 利用率 ${loadLabel} · ${heat} · ${esc(description)} · ${count} 个进程">
-   <span class="gpu-id" title="${esc(d.uuid)}"><b>${gpuName(d)}</b>
-     <span class="gpu-state">${status}</span><small>${esc(d.name).replace(/^NVIDIA /,'<span class="gpu-vendor">NVIDIA </span>')}</small>
+function current(d,stale){
+ const owners=stale?[]:d.owners;
+ const status=deviceStatus(d,stale),load=stale?'—':loadLabel(d);
+ const vram=stale?'—':memory(d),temp=stale?'—':heat(d);
+ const names=owners.map(ownerLabel).join('、')||(stale?'':d.process_count?'归属待识别':'无占用者');
+ const process=stale?'—':d.process_count;
+ const previous=stale?`上次采样 · 利用率 ${loadLabel(d)} · 显存 ${memory(d)} · ${heat(d)}`:'';
+ const label=[gpuName(d),d.name,status,'显存 '+vram,'利用率 '+load,temp,names,process+' 个进程',previous].filter(Boolean).join(' · ');
+ return `<button type="button" class="gpu-card gpu-occupancy" data-gpu-select="${esc(d.uuid)}" data-state="${esc(d.state)}"
+   aria-pressed="${state.selected===d.uuid}" aria-controls="gpuProcesses" aria-label="${esc(label)}">
+   <span class="gpu-now" title="${esc(label)}">
+     <span class="gpu-id"><b>${gpuName(d)}</b><span class="gpu-state">${status}</span></span>
+     <span class="gpu-vram">${esc(vram)}</span>
+     <span class="gpu-meter" ${stale||!hasMemory(d)?'data-unknown':''}>${!stale&&hasMemory(d)?`<i style="width:${100*d.memory_used_mib/d.memory_total_mib}%"></i>`:''}</span>
+     <span class="gpu-names">${owners.map(name=>`<span>${dot(name)}<span>${esc(ownerLabel(name))}</span></span>`).join('')}</span>
    </span>
-   <span class="gpu-vram" title="${memoryLabel}"><small>显存</small><b>${esc(used)}</b><em>${esc(total)}</em>${meter(fraction)}</span>
-   <span class="gpu-core"><small>利用率</small><b>${loadLabel}</b>${meter(load)}</span>
-   <span class="gpu-trend" title="${esc($('gpuTrendWindow').title)}"><small>${trendPeriod(state.data?.history)}</small>${trend(series,state.data?.history)}</span>
-   <span class="gpu-heat">${heat}</span>
-   <span class="gpu-names" title="${esc(description)}">${deviceOwners(d,stale)}</span>
-   <span class="gpu-tasks">${count}<small> 个进程</small><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></span>
-   ${previous?`<span class="gpu-previous">${esc(previous)}</span>`:''}
- </button>`;
+   <span class="gpu-core"><b>${load}</b><span class="gpu-heat">${temp}</span><span class="gpu-tasks">${process} 个进程</span></span>
+ </button>${previous?`<span class="gpu-previous">${esc(previous)}</span>`:''}`;
 }
 function renderProcesses(device,stale,at){
  $('gpuProcesses').hidden=!device;
@@ -226,51 +184,61 @@ function renderProcesses(device,stale,at){
    $('gpuCopy').nextElementSibling.textContent='';
    $('gpuUUID').textContent=uuid;
  }
- $('gpuProcessTitle').textContent=device?gpuName(device)+(stale?' · 上次采集的进程':' · 运行进程'):'';
+ $('gpuProcessTitle').textContent=device?gpuName(device)+(stale?' · 上次采集的进程':' · 当前进程'):'';
  $('gpuProcessCount').textContent=device?.process_count??'';
- if(!device){$('gpuProcessRows').replaceChildren();return;}
- const rows=device.processes.map(p=>`<tr>
-    <td><span class="gpu-owner">${dot(p.owner)}${esc(ownerLabel(p.owner))}</span>
-      <small title="${esc(p.container_id)}">${esc(p.container||(p.owner.startsWith('host:')?'宿主机':'归属待识别'))}</small></td>
-    <td>${esc(p.name)}<small>${esc(p.kind)}</small></td>
-    <td class="mono">${esc(p.pid)}</td><td>${p.memory_mib==null?'—':value(p.memory_mib)+' MiB'}</td>
-    <td>${duration(p.started_at==null?null:at-p.started_at)}</td>
-   </tr>`).join('');
- replace('gpuProcessRows',rows||'<tr><td colspan="5">当前没有观测到 GPU 进程</td></tr>');
+ if(!device){$('gpuProcessRows').replaceChildren();$('gpuDevice').replaceChildren();return;}
+ const bars=hasMemory(device)&&device.processes.every(p=>p.memory_mib!=null)&&
+   device.processes.reduce((sum,p)=>sum+p.memory_mib,0)<=device.memory_used_mib;
+ const segments=bars?device.processes.map(p=>
+   `<i style="width:${p.memory_mib/device.memory_total_mib*100}%;background:${color(p.owner)}" title="${esc(ownerLabel(p.owner))} · ${value(p.memory_mib)} MiB"></i>`).join(''):'';
+ const meter=hasMemory(device)?`<div class="gpu-graduation" aria-hidden="true" style="--used:${device.memory_used_mib/device.memory_total_mib*100}%">${segments}</div>`:'';
+ replace('gpuDevice',`<span>${esc(device.name)} · ${heat(device)}</span>
+   <div class="gpu-memory-label">显存 <b>${esc(memory(device))}</b></div>${meter}`);
+ const rows=device.processes.map(p=>`<li>
+   <div><span class="gpu-owner">${dot(p.owner)}${esc(ownerLabel(p.owner))}</span>
+     <b>${p.memory_mib==null?'—':value(p.memory_mib)+' MiB'}</b></div>
+   <span title="${esc(p.container_id)}">${esc(p.container||(p.owner.startsWith('host:')?'宿主机':'归属待识别'))}</span>
+   <code>${esc(p.name)} · ${esc(p.kind)}</code>
+   <small>PID ${esc(p.pid)} · 已运行 ${duration(p.started_at==null?null:at-p.started_at)}</small>
+ </li>`).join('');
+ replace('gpuProcessRows',rows||'<li class="gpu-no-data">当前没有观测到 GPU 进程</li>');
 }
 function render(){
  controls();
- const current=state.data?.current,{devices,unavailable:stale,note}=view(current,state.error);
- renderSummary(devices,stale,current,note);
+ const snapshot=state.data?.current,{devices,unavailable:stale,note}=view(snapshot,state.error);
+ renderSummary(devices,stale,snapshot,note);
  const selected=devices.find(d=>d.uuid===state.selected)||devices.find(d=>String(d.index)===initialCard)||
    devices.find(d=>d.state==='busy')||devices[0];
  state.selected=selected?.uuid||null;
- const focused=document.activeElement?.dataset?.gpuSelect;
- const history=state.data?.history;
- const series=new Map(history?.series.map(s=>[s.uuid,s]));
- $('gpuTrendWindow').textContent=history?`负载趋势 · ${trendPeriod(history)}`:'负载趋势';
- $('gpuTrendWindow').title=history?`${timestamp(history.from)} — ${timestamp(history.to)}`:'';
- replace('gpuCards',devices.map(d=>deviceRow(d,stale,series.get(d.uuid))).join(''));
- if(focused)Array.from($('gpuCards').children).find(b=>b.dataset.gpuSelect===focused)?.focus({preventScroll:true});
- renderProcesses(selected,stale,current?.at);
- renderHistory();
+ const {gpuSelect,trace}=document.activeElement?.dataset||{},previous=probe;
+ renderHistory(devices,stale);
+ if(gpuSelect||trace!=null)Array.from(root.querySelectorAll('[data-gpu-select],[data-trace]')).find(b=>
+   gpuSelect?b.dataset.gpuSelect===gpuSelect:b.dataset.trace===trace)?.focus({preventScroll:true});
+ motion?.select(board);
+ renderProcesses(selected,stale,snapshot?.at);
+ if(previous)showProbe(previous.uuid,previous.ratio);
 }
-function renderHistory(){
+function renderHistory(devices,stale){
  const h=state.data?.history;
  if(!h){
-  for(const id of ['gpuResolution','gpuLegend','gpuCharts','gpuRanking','gpuCoverage'])$(id).replaceChildren();
+  clearProbe();
+  for(const id of ['gpuResolution','gpuLegend','gpuCharts','gpuTicks','gpuRanking','gpuCoverage'])$(id).replaceChildren();
+  $('gpuTrendWindow').textContent='负载趋势';
   return;
  }
+ $('gpuTrendWindow').textContent='负载趋势 · '+value((h.to-h.from)/3600,2)+'h';
  $('gpuResolution').textContent=`${timestamp(h.from)} — ${timestamp(h.to)} · ${duration(h.step)} / 点`;
+ const byID=new Map(h.series.map(s=>[s.uuid,s]));
+ const charts=devices.map(d=>chart(byID.get(d.uuid)||{uuid:d.uuid,name:d.name,points:[]},h,d,stale));
+ h.series.filter(s=>!devices.some(d=>d.uuid===s.uuid)).forEach(s=>charts.push(chart(s,h)));
+ replace('gpuCharts',charts.join('')||'<p class="gpu-no-data">还没有 GPU 历史记录。</p>');
+ $('gpuTicks').classList.toggle('with-date',h.to-h.from>=86400);
+ const stamp=t=>h.to-h.from>=86400?timestamp(t):new Date(t*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+ replace('gpuTicks',Array.from({length:5},(_,i)=>`<time>${stamp(h.from+(h.to-h.from)*i/4)}</time>`).join(''));
  const legend=new Set(h.series.flatMap(s=>s.points.flatMap(p=>Object.keys(p.owners))));
- replace('gpuLegend',[...legend].sort().map(name=>`<span>${dot(name)}${esc(ownerLabel(name))}</span>`).join('')+
+ replace('gpuLegend',[...legend].sort().map(name=>`<button type="button" data-trace="${esc(name)}" title="突出此人的占用色带"><span>${dot(name)}${esc(ownerLabel(name))}</span></button>`).join('')+
    '<span><i style="background:#505760"></i>共享或归属不唯一</span>');
- const current=state.data.current.devices,byID=new Map(h.series.map(s=>[s.uuid,s]));
- const list=[...current.map(d=>byID.get(d.uuid)||{uuid:d.uuid,name:d.name,points:[]}),...h.series.filter(s=>!current.some(d=>d.uuid===s.uuid))];
- const charts=$('gpuCharts'),columns=list.length>1&&charts.clientWidth>=770?2:1;
- charts.style.setProperty('--columns',columns);
- const width=Math.max(240,(charts.clientWidth-(columns-1)*parseFloat(getComputedStyle(charts).columnGap))/columns);
- replace('gpuCharts',list.map(s=>chart(s,h,current,width)).join('')||'<p class="gpu-no-data">还没有 GPU 历史记录。</p>');
+ traceOwner(legend.has(traced)?traced:null);
  const max=h.users[0]?.seconds||1;
  replace('gpuRanking',h.users.map(u=>`<div class="gpu-rank-row">
    <span class="gpu-owner">${dot(u.owner)}${esc(ownerLabel(u.owner))}</span>
@@ -280,52 +248,139 @@ function renderHistory(){
    <strong>${value(u.seconds/3600,2)}</strong></div>`).join('')||'<p class="gpu-no-data">最近 72 小时尚无已记录的用户占用。</p>');
  $('gpuCoverage').textContent=h.since?`统计窗口 ${timestamp(state.data.now-72*3600)} — ${timestamp(state.data.now)} · 最早有效采样 ${timestamp(h.since)}`:'服务开始采集后逐步积累，采集空档不计时。';
 }
-function missingSamples(points,h,x){
- let start=h.from,svg='';
- function shade(end){
-  if(end-start<.01)return;
-  svg+=`<rect class="gpu-gap" x="${x(start)}" y="13" width="${x(end)-x(start)}" height="93"><title>${timestamp(start)} — ${timestamp(end)} · 缺少利用率采样</title></rect>`;
- }
- for(const point of points){
-  if(!hasLoad(point))continue;
-  shade(point.at);
-  start=Math.min(h.to,point.at+h.step);
- }
- shade(h.to);
- return svg;
+let traced=null;
+function traceOwner(name){
+ traced=name;
+ board.parentElement.toggleAttribute('data-tracing',name!=null);
+ $('gpuLegend').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.trace===name));
+ board.querySelectorAll('[data-lane]').forEach(lane=>lane.classList.toggle('gpu-traced',lane.dataset.lane===name));
 }
-function chart(s,h,current,width){
- const device=current.find(d=>d.uuid===s.uuid);
- const left=34,plot=width-left-10,span=h.to-h.from||1,x=t=>left+(t-h.from)/span*plot,y=v=>106-v*.93;
- let svg=missingSamples(s.points,h,x)+[0,50,100].map(v=>`<path class="gpu-grid" d="M${left} ${y(v)}H${width-10}"/><text x="0" y="${y(v)+4}">${v}%</text>`).join('');
- const days=span>=86400,ticks=days&&width<480?2:4;
- for(let i=0;i<=ticks;i++){
-  const t=h.from+span*i/ticks;
-  const label=days?timestamp(t):new Date(t*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
-  svg+=`<text x="${x(t)}" y="127" text-anchor="${i===0?'start':i===ticks?'end':'middle'}">${esc(label)}</text>`;
+$('gpuLegend').addEventListener('click',e=>{
+ const button=e.target.closest('button');
+ if(button)traceOwner(button.dataset.trace===traced?null:button.dataset.trace);
+});
+function signal(points,h){
+ const x=t=>Number((Math.min(1,Math.max(0,(t-h.from)/(h.to-h.from||1)))*1000).toFixed(3));
+ let end=h.from,line='',fill='',gaps='',lanes='',start=0,trace='',ink='',name='';
+ const occupancy=new Map();
+ function gap(t){
+  if(x(t)>x(end))gaps+=`<rect class="gpu-gap" x="${x(end)}" width="${x(t)-x(end)}" height="100"><title>${timestamp(end)} — ${timestamp(t)} · 缺少利用率采样</title></rect>`;
  }
- s.points.forEach((p,i)=>{
-  if(p.utilization==null)return;
-  const names=Object.keys(p.owners),stroke=names.length===1?color(names[0]):'#505760',end=Math.min(h.to,p.at+h.step),next=s.points[i+1];
-  const title=`${timestamp(p.at)} · ${value(p.utilization,1)}% · ${names.map(ownerLabel).join('、')||'未观测到用户进程'} · 有效采集 ${duration(p.observed_seconds)}`;
-  const contiguous=next&&Math.abs(next.at-end)<1&&next.utilization!=null;
-  svg+=`<path d="M${x(p.at)} 106V${y(p.utilization)}H${x(end)}V106Z" fill="${stroke}" opacity=".13"/>
-    <path class="gpu-line" d="M${x(p.at)} ${y(p.utilization)}H${x(end)}${contiguous?`V${y(next.utilization)}`:''}" stroke="${stroke}"><title>${esc(title)}</title></path>`;
+ function close(){
+  if(!trace)return;
+  fill+=`<path d="${trace} V100 H${start}Z" fill="${ink}" />`;
+  line+=`<path class="gpu-line" d="${trace}" stroke="${ink}"><title>${esc(name)}</title></path>`;
+  trace='';
+ }
+ for(const p of points){
+  const owners=Object.keys(p.owners),next=Math.min(h.to,p.at+h.step);
+  for(const owner of owners){
+   if(!(p.owners[owner]>0))continue;
+   if(!occupancy.has(owner))occupancy.set(owner,[]);
+   const runs=occupancy.get(owner),last=runs.at(-1);
+   if(last&&last.end===p.at&&last.seconds===p.owners[owner])last.end=next;
+   else runs.push({at:p.at,end:next,seconds:p.owners[owner]});
+  }
+  if(!hasLoad(p))continue;
+  const stroke=owners.length===1?color(owners[0]):'#505760';
+  const label=owners.map(ownerLabel).join('、')||'未观测到用户进程';
+  const y=Number((100-p.utilization).toFixed(2)),adjacent=Math.abs(p.at-end)<.001;
+  if(trace&&adjacent)trace+='V'+y;
+  if(!adjacent||ink!==stroke||label!==name)close();
+  if(!trace){
+   start=x(p.at);
+   trace=`M${start} ${y}`;
+   ink=stroke;
+   name=label;
+  }
+  gap(p.at);
+  end=next;
+  trace+='H'+x(end);
+ }
+ close();
+ gap(h.to);
+ for(const [owner,runs] of occupancy){
+  const label=esc(ownerLabel(owner));
+  lanes+=`<span class="gpu-lane" data-lane="${esc(owner)}"><span>${label}</span>
+   <svg viewBox="0 0 1000 5" preserveAspectRatio="none" role="img" aria-label="${label}的占用时间带" fill="${color(owner)}">
+   ${runs.map(r=>`<rect x="${x(r.at)}" width="${x(r.end)-x(r.at)}" height="5" opacity="${.5+.5*Math.min(1,r.seconds/h.step)}"/>`).join('')}
+   </svg></span>`;
+ }
+ const empty=line?'':`<span class="gpu-missing">${points.length?'设备未提供利用率':'此时间段暂无采集数据'}</span>`;
+ return `<svg class="gpu-plot" viewBox="0 0 1000 100" preserveAspectRatio="none" role="img" aria-label="${timestamp(h.from)} 至 ${timestamp(h.to)} 利用率">
+    ${gaps}<g class="gpu-area">${fill}</g>${line}</svg>
+    ${empty}<span class="gpu-lanes">${lanes}</span><span class="gpu-reading"></span>`;
+}
+function chart(s,h,d,stale){
+ const label=d?current(d,stale):`<span class="gpu-past" tabindex="0">历史设备<br>${esc(s.name)}</span>`;
+ return `<article class="gpu-chart" data-device="${esc(s.uuid)}">
+   ${label}<div class="gpu-trend">${signal(s.points,h)}</div>
+ </article>`;
+}
+const ruler=root.querySelector('.gpu-ruler'),board=$('gpuCards');
+let probe;
+function clearProbe(){
+ probe=null;
+ ruler.hidden=true;
+ ruler.firstElementChild.textContent='';
+ board.classList.remove('gpu-probing');
+ $('gpuReading').textContent='';
+}
+function sampleLabel(point){
+ if(!point)return '无采样';
+ const seconds=s=>value(s,1)+' 秒';
+ const names=Object.entries(point.owners).map(([owner,s])=>ownerLabel(owner)+' '+seconds(s));
+ const load=hasLoad(point)?'利用率 '+value(point.utilization,1)+'%':'利用率未知';
+ return [load,'有效采样 '+seconds(point.observed_seconds),names.join('、')||'未观测到用户进程'].join(' · ');
+}
+function showProbe(uuid,ratio){
+ const h=state.data?.history;
+ if(!h||!(h.to>h.from))return;
+ const at=h.from+Math.max(0,Math.min(h.to-h.from-.001,ratio*(h.to-h.from)));
+ const interval=Math.floor((at-h.from)/h.step),time=h.from+interval*h.step;
+ probe={uuid,interval,ratio};
+ ruler.hidden=false;
+ ruler.firstElementChild.textContent=timestamp(time);
+ board.classList.add('gpu-probing');
+ board.classList.toggle('gpu-backwards',ratio>.5);
+ board.style.setProperty('--probe',ratio*100+'%');
+ let detail='';
+ board.querySelectorAll('.gpu-chart').forEach(el=>{
+  const series=h.series.find(s=>s.uuid===el.dataset.device);
+  const point=series?.points.find(p=>Math.abs(p.at-time)<.001);
+  const owners=point?Object.keys(point.owners).map(ownerLabel):[];
+  const label=point?[hasLoad(point)?value(point.utilization,1)+'%':'—',...owners].join(' · '):'无采样';
+  const reading=el.querySelector('.gpu-reading');
+  if(reading.textContent!==label)reading.textContent=label;
+  if(el.dataset.device!==uuid)return;
+  const name=el.querySelector('.gpu-id b')?.textContent||series?.name;
+  detail=`${name} · ${timestamp(time)} — ${timestamp(Math.min(time+h.step,h.to))} · ${sampleLabel(point)}`;
  });
- if(!s.points.some(p=>p.utilization!=null))svg+=`<text x="${width/2}" y="60" text-anchor="middle">${s.points.length?'设备未提供利用率':'此时间段暂无采集数据'}</text>`;
- const names=[...new Set(s.points.flatMap(p=>Object.keys(p.owners)))].sort();
- const lanes=names.map(name=>`<div class="gpu-lane">
-   <span title="${esc(ownerLabel(name))}">${esc(ownerLabel(name))}</span>
-   <svg viewBox="0 0 ${width} 7" preserveAspectRatio="none" role="img" aria-label="${esc(ownerLabel(name))}的占用时间带">
-    ${s.points.filter(p=>p.owners[name]>0).map(p=>`<rect x="${x(p.at)}" y="0" width="${Math.min(h.step,h.to-p.at)/span*plot}" height="7" fill="${color(name)}" opacity="${.6+.4*Math.min(1,p.owners[name]/h.step)}">
-      <title>${esc(timestamp(p.at))} · ${esc(ownerLabel(name))} · 占用 ${duration(p.owners[name])}</title></rect>`).join('')}
-   </svg></div>`).join('');
- return `<article class="gpu-chart">
-    <h3>${device?gpuName(device):'历史设备'} · ${esc(s.name)}</h3>
-    <svg class="gpu-plot" viewBox="0 0 ${width} 134" role="img" aria-label="${esc(s.name)}利用率，${esc(timestamp(h.from))}至${esc(timestamp(h.to))}" tabindex="0">${svg}</svg>
-    <div class="gpu-lanes">${lanes}</div></article>`;
+ if(!detail)return clearProbe();
+ if($('gpuReading').textContent!==detail)$('gpuReading').textContent=detail;
 }
-function stop(){clearTimeout(state.timer);clearTimeout(resizeTimer);state.epoch++;state.controller?.abort();state.controller=null;$('gpuRefresh').disabled=false;}
+function pointProbe(e){
+ const row=e.target.closest('.gpu-chart'),plot=row?.querySelector('.gpu-trend');
+ if(!plot)return clearProbe();
+ const {left,width}=plot.getBoundingClientRect();
+ if(e.clientX<left||e.clientX>left+width)return clearProbe();
+ showProbe(row.dataset.device,(e.clientX-left)/width);
+}
+board.addEventListener('pointerdown',pointProbe);
+board.addEventListener('pointermove',pointProbe);
+board.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')clearProbe();});
+board.addEventListener('focusout',clearProbe);
+board.addEventListener('keydown',e=>{
+ if(e.key==='Escape')return clearProbe();
+ const h=state.data?.history;
+ if(!h||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;
+ e.preventDefault();
+ const last=Math.ceil((h.to-h.from)/h.step)-1;
+ const move=(probe?.interval??last)+(e.key==='ArrowLeft'?-1:1);
+ const index=e.key==='Home'?0:e.key==='End'?last:Math.max(0,Math.min(last,move));
+ showProbe(e.target.closest('.gpu-chart').dataset.device,Math.min(1,(index+.5)*h.step/(h.to-h.from)));
+});
+function stop(){clearTimeout(state.timer);state.epoch++;state.controller?.abort();state.controller=null;$('gpuRefresh').disabled=false;}
 async function load(){
  if(!active()||state.controller)return;
  clearTimeout(state.timer);const epoch=state.epoch,controller=new AbortController();state.controller=controller;$('gpuRefresh').disabled=true;
@@ -343,7 +398,7 @@ async function load(){
  catch(e){if(epoch===state.epoch){state.error=e.name==='AbortError'?'GPU 数据读取超时，稍后自动重试':e.message;render();}}
  finally{clearTimeout(timeout);if(epoch===state.epoch){state.controller=null;$('gpuRefresh').disabled=false;if(active())state.timer=setTimeout(load,15000);}}
 }
-function reload(){stop();controls();load();}
+function reload(){stop();clearProbe();controls();load();}
 function zoom(hours){state.hours=Math.max(.25,Math.min(72,hours));if(state.hours===72)state.end=null;reload();}
 $('gpuRefresh').addEventListener('click',load);
 $('gpuCopy').addEventListener('click',async()=>{
@@ -354,32 +409,43 @@ $('gpuCopy').addEventListener('click',async()=>{
  catch{if($('gpuUUID').textContent===uuid)feedback.textContent='复制失败，请手动复制。';}
 });
 $('gpuCards').addEventListener('click',event=>{
- const button=event.target.closest('[data-gpu-select]');
+ const button=event.target.closest('.gpu-chart')?.querySelector('[data-gpu-select]');
  if(!button)return;
  const current=state.data.current;
  const device=current.devices.find(d=>d.uuid===button.dataset.gpuSelect);
  if(!device)return;
  const changed=state.selected!==device.uuid;
  state.selected=device.uuid;
- for(const row of $('gpuCards').children)row.setAttribute('aria-pressed',row===button);
+ for(const row of board.querySelectorAll('[data-gpu-select]'))row.setAttribute('aria-pressed',row===button);
+ motion?.select(board);
  renderProcesses(device,current.stale||!!current.error||!!state.error,current.at);
  const panel=$('gpuProcesses');
  if(changed)motion?.arrive(panel);
- if(panel.getBoundingClientRect().top>window.innerHeight-80)panel.scrollIntoView({block:'nearest'});
+ const rect=panel.getBoundingClientRect();
+ if(rect.top>window.innerHeight-180||rect.bottom<100){
+  panel.focus({preventScroll:true});
+  panel.scrollIntoView({block:'nearest'});
+ }
 });
+$('gpuBack').onclick=()=>{
+ const selected=board.querySelector('[aria-pressed=true]');
+ selected?.focus({preventScroll:true});
+ selected?.scrollIntoView({block:'center'});
+};
 $('gpuRanges').addEventListener('click',e=>{const b=e.target.closest('[data-gpu-hours]');if(b)zoom(Number(b.dataset.gpuHours));});
 $('gpuZoomIn').addEventListener('click',()=>zoom(state.hours/2));$('gpuZoomOut').addEventListener('click',()=>zoom(state.hours*2));
 $('gpuStep').addEventListener('change',e=>{state.step=Number(e.target.value);reload();});
 $('gpuLive').addEventListener('click',()=>{state.end=null;reload();});
 $('gpuPan').addEventListener('input',e=>showWindow(e.target));
 $('gpuPan').addEventListener('change',e=>{const offset=Number(e.target.max)-Number(e.target.value);state.end=offset<=0?null:(state.data?.now||Date.now()/1000)-offset*3600;reload();});
-let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);if(active())resizeTimer=setTimeout(renderHistory,150);});
 return {
  open(){render();load();},
  close:stop,
  reset(){
   stop();
   Object.assign(state,{data:null,error:'',selected:null,hours:6,step:0,end:null});
+  clearProbe();
+  traceOwner(null);
   colors.clear();
   $('gpuStep').value='0';
   render();
