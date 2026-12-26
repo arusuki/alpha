@@ -24,6 +24,7 @@ const sandbox={console,$:element,window:{},document:{getElementById:element,quer
 }};
 sandbox.DiskCapacity={esc:sandbox.esc};
 vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync('dist/motion.js','utf8'),sandbox);
 vm.runInContext(fs.readFileSync('dist/app.js','utf8'),sandbox);
 vm.runInContext("let containerView='chart'; function renderContainers(){return 'storage';}",sandbox);vm.runInContext(fs.readFileSync('dist/containers.js','utf8'),sandbox);
 const run=code=>vm.runInContext(code,sandbox),flush=()=>new Promise(resolve=>setImmediate(resolve));

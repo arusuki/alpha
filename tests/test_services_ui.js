@@ -9,7 +9,7 @@ const sandbox={console,AbortSignal,document:{getElementById:element,activeElemen
   platform:{user:{role:'viewer'}},dateTime:n=>String(n),
   GPUUI:{view:()=>({devices:[],unavailable:false,note:''})}};
 vm.createContext(sandbox);
-for(const file of ['disk-capacity','app','cluster'])vm.runInContext(fs.readFileSync('dist/'+file+'.js','utf8'),sandbox);
+for(const file of ['disk-capacity','motion','app','cluster'])vm.runInContext(fs.readFileSync('dist/'+file+'.js','utf8'),sandbox);
 let data;
 sandbox.api=async()=>data;
 const worker={id:'a'.repeat(32),kind:'worker',name:'worker',url:'http://worker',online:true,inventory:{containers:[],filesystems:[{mount:'/',fs:'ext4',total:1024,used:256}],services:[

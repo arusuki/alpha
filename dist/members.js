@@ -2,7 +2,7 @@
 (()=>{
 const state={schema:null,busy:false,epoch:0,deleting:null,resetting:null,permissions:null,nodes:[],members:[]};
 const admin=()=>platform.user?.role==='admin';
-const pager=directoryPager('members',renderMembers);
+const pager=directoryPager('members',renderMembers,$('membersBody'));
 function invitationFields(form,prefix){
   form.prepend($('invitationFields').content.cloneNode(true));
   form.querySelector('input[type=checkbox]').id=prefix+'AllNodes';
@@ -85,7 +85,7 @@ function renderMembers(){
   const rows=state.members.filter(m=>!query||[m.username,m.id,...Object.values(m.profile),permissionSummary(m.node_permissions)].some(v=>String(v).toLowerCase().includes(query)));
   $('membersCount').textContent=(query?`${rows.length} / `:'')+state.members.length+' 人';
   const empty=query?'没有匹配的使用者，请尝试其他关键词。':'暂无使用者。发放邀请链接后，注册成功的使用者会显示在这里。';
-  $('membersBody').innerHTML=pager.slice(rows).map(m=>`<tr>
+  $('membersBody').innerHTML=pager.slice(rows).map(m=>`<tr data-flow="${esc(m.id)}">
     <td><strong>${esc(m.username)}</strong><small class="sub mono">${esc(m.id)}</small>
       <a class="sub" href="/status/${encodeURIComponent(m.username)}" target="_blank" rel="noopener">使用者状态页 ↗</a></td>
     <td data-label="登记信息">${m.schema.fields.filter(f=>Object.hasOwn(m.profile,f.key)).map(f=>`<span class="sub">${esc(f.label)}：${esc(m.profile[f.key])}</span>`).join('')||'—'}</td>

@@ -3,7 +3,7 @@
 const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',expandedNodes:new Set(),shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
 const admin=()=>platform.user?.role==='admin';
 const nodeAvailable=n=>n.online&&(n.kind==='registry'||!!n.inventory);
-const allocations=directoryPager('allocation',renderAllocations);
+const allocations=directoryPager('allocation',renderAllocations,$('allocationRows'));
 const menu=$('controlMenu');
 function collapseMenu(){menu.setAttribute('aria-expanded','false');}
 menu.addEventListener('click',()=>menu.setAttribute('aria-expanded',String(menu.getAttribute('aria-expanded')!=='true')));
@@ -181,7 +181,8 @@ function nodeTools(n){
 }
 function nodeDetails(n,info,services=''){
   const id=esc(n.id),name=esc(n.name);
-  return `<div class="node-extra" id="node-extra-${id}" ${state.expandedNodes.has(n.id)?'':'hidden'}>
+  return `<div class="fold-clip" id="node-extra-${id}" ${state.expandedNodes.has(n.id)?'':'hidden'}>
+    <div class="node-extra">
     <dl class="node-details"><div><dt>服务地址</dt><dd>${esc(n.url)}</dd></div>${info}</dl>
     ${services}
     ${admin()?`<div class="node-actions">
@@ -189,6 +190,7 @@ function nodeDetails(n,info,services=''){
       <button data-edit-node="${id}" aria-label="编辑节点 ${name}">编辑</button>
       <button class="danger" data-remove-node="${id}" aria-label="移除节点 ${name}">移除</button>
     </div>`:''}
+    </div>
   </div>`;
 }
 function workerNode(n){
@@ -202,7 +204,7 @@ function workerNode(n){
     <div><dt>未关联成员的容器</dt><dd>${v?v.containers.filter(c=>!c.owner).length:'—'}</dd></div>
     <div><dt>最近读取</dt><dd>${esc(observed)}</dd></div>
     ${disks.map(d=>`<div><dt>${esc(d.mount)}</dt><dd>${diskUsage(d)}</dd></div>`).join('')}`;
-  return `<article class="node-card ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
+  return `<article data-flow="${esc(n.id)}" class="node-card ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
     <div class="node-summary worker-grid">
       <div class="node-identity">
         <a class="node-open" data-open-node="${esc(n.id)}" href="/nodes/${esc(n.id)}/" aria-label="进入节点 ${esc(n.name)}">
@@ -225,7 +227,7 @@ function registryNode(n){
   const status=n.online?'已连接':({connecting:'连接中',reconnecting:'重连中',disconnected:'未连接'}[connection?.state]||'未连接');
   const details=`<div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div>
     <div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div>`;
-  return `<article class="node-card registry-node ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
+  return `<article data-flow="${esc(n.id)}" class="node-card registry-node ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
     <div class="node-summary registry-grid">
       <div class="node-identity"><h3>${esc(n.name)}</h3><span class="node-status">${state.refreshFailed?'状态未知':status}</span></div>
       <div class="registry-address"><span>注册入口 · REGISTRY</span><small>${esc(n.url)}</small></div>
@@ -245,8 +247,8 @@ function nodeDirectory(nodes){
     <span class="node-color-key">GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
     <span>磁盘已用</span><span>节点服务</span>
   </div>`;
-  return (workers.length?`<section class="node-directory" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
-    (registries.length?`<section class="node-directory" aria-label="注册入口">${registries.map(registryNode).join('')}</section>`:'');
+  return (workers.length?`<section class="node-directory" data-flow-group="worker" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
+    (registries.length?`<section class="node-directory" data-flow-group="registry" aria-label="注册入口">${registries.map(registryNode).join('')}</section>`:'');
 }
 function renderNodes(){
   const data=state.data;if(!data)return;
@@ -447,7 +449,7 @@ function allocationRow(member,previous,expand){
   const actions=admin()&&member.registered&&member.id;
   const records=member.nodes.flatMap(n=>n.containers);
   const commonName=records.length>1&&records.every(c=>c.name===records[0].name)?records[0].name:'';
-  return `<details class="allocation-user" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
+  return `<details class="allocation-user" data-flow="${esc(member.username)}" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
     <summary class="allocation-grid">
       <span class="allocation-identity">
         <span class="allocation-avatar" aria-hidden="true">${member.username?esc(Array.from(name)[0].toUpperCase()):'<svg class="ui-icon"><use href="#icon-storage"/></svg>'}</span>
@@ -458,7 +460,7 @@ function allocationRow(member,previous,expand){
       <span class="allocation-run">${allocationState(member)}</span>
       <span class="directory-chevron" aria-hidden="true">›</span>
     </summary>
-    <div class="allocation-content">
+    <div class="fold-clip"><div class="allocation-content">
       ${member.nodes.length?`<table aria-label="${esc(name)}的节点明细">
         ${commonName?`<caption>容器名 <code>${esc(commonName)}</code></caption>`:''}
         <thead><tr><th scope="col">节点</th><th scope="col">${commonName?'容器 ID':'容器名与 ID'}</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
@@ -468,7 +470,7 @@ function allocationRow(member,previous,expand){
         <button data-reset-member="${esc(member.id)}">重置密码</button>
         <button class="danger" data-delete-member="${esc(member.id)}">删除使用者</button>
       </div>`:''}
-    </div></details>`;
+    </div></div></details>`;
 }
 function allocationFocus(list){
   const active=document.activeElement;
@@ -499,7 +501,7 @@ function renderAllocations(){
   if(container.dataset.scope===scope){
     for(const el of container.querySelectorAll('details[data-owner]')){
       const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
-      previous.set(el.dataset.owner,{open:el.open,pages});
+      previous.set(el.dataset.owner,{open:el.open&&!el.lastElementChild.inert,pages});
     }
   }
   container.dataset.scope=scope;
@@ -626,8 +628,13 @@ $('allocationRows').addEventListener('click',event=>{
   window.MembersUI.confirmDelete(member.id,member.username,async()=>{if(state.pending)await state.pending;await refresh();});
 });
 $('clusterRefresh').addEventListener('click',refresh);$('allocationsRefresh').addEventListener('click',refresh);
-$('clusterSearch').addEventListener('input',renderNodes);
-document.querySelectorAll('[data-node-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.nodeFilter;renderNodes();}));
+function filterNodes(){
+  Motion.reflow($('clusterNodes'),renderNodes);
+  Motion.select($('page-cluster').querySelector('.cluster-filters'));
+}
+Motion.select($('page-cluster').querySelector('.cluster-filters'));
+$('clusterSearch').addEventListener('input',filterNodes);
+document.querySelectorAll('[data-node-filter]').forEach(button=>button.addEventListener('click',()=>{state.filter=button.dataset.nodeFilter;filterNodes();}));
 $('clusterAdd').addEventListener('click',()=>edit());
 $('nodeKind').addEventListener('change',nodeKindControls);
 $('nodeCancel').addEventListener('click',()=>$('nodeDialog').close());
@@ -637,13 +644,16 @@ $('clusterNodes').addEventListener('click',e=>{
   const toggle=e.target.closest('[data-toggle-node]');
   if(toggle){
     const id=toggle.dataset.toggleNode;
-    if(state.expandedNodes.has(id))state.expandedNodes.delete(id);
-    else state.expandedNodes.add(id);
-    renderNodes();
+    const open=!state.expandedNodes.has(id);
+    if(open)state.expandedNodes.add(id);
+    else state.expandedNodes.delete(id);
+    toggle.setAttribute('aria-expanded',String(open));
+    Motion.fold($(toggle.getAttribute('aria-controls')),open);
+    state.nodesHTML='';
     return;
   }
   if(e.target.closest('[data-add-node]')){edit();return;}
-  if(e.target.closest('[data-clear-nodes]')){state.filter='all';$('clusterSearch').value='';renderNodes();$('clusterSearch').focus();return;}
+  if(e.target.closest('[data-clear-nodes]')){state.filter='all';$('clusterSearch').value='';filterNodes();$('clusterSearch').focus();return;}
   const share=e.target.closest('[data-share-registry]');if(share){shareRegistry(share.dataset.shareRegistry);return;}
   const reconnect=e.target.closest('[data-reconnect-node]');if(reconnect){reconnectNode(reconnect.dataset.reconnectNode);return;}
   const editButton=e.target.closest('[data-edit-node]');if(editButton){edit(editButton.dataset.editNode);return;}

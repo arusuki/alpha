@@ -38,6 +38,7 @@ function showPage(page,navigate=true) {
   document.title=`project alpha · ${headings[page][1]}`;
   document.querySelectorAll('.platform-page').forEach(el=>el.hidden=el.id!==`page-${page}`);
   document.querySelectorAll('.platform-nav [data-page]').forEach(el=>{const active=el.dataset.page===(storage?'overview':page);el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});
+  Motion.select($('platformNav'));
   $('dashboardRefresh').hidden=page!=='dashboard';
   if(navigate && changed){window.history?.pushState(null,'','#'+page);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
   if(changed && ['overview','dashboard'].includes(page) && platform.poll)syncState().catch(e=>message(e.message));

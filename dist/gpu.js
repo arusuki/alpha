@@ -6,7 +6,7 @@ function view(snapshot,error=''){
  const note=error||snapshot?.error||(!snapshot?.at?'GPU 状态待获取':snapshot.stale?'GPU 数据已过期':snapshot.warning);
  return {unavailable,note,devices:unavailable?devices.map(d=>({...d,state:'unknown'})):devices};
 }
-function create(root,{request,active,toolbar,initialCard}){
+function create(root,{request,active,toolbar,initialCard,motion}){
 root.classList.add('gpu-view');
 root.innerHTML=`<div class="gpu-layout">
   <div class="gpu-live">
@@ -108,6 +108,7 @@ const dot=name=>`<i style="background:${color(name)}"></i>`;
 function replace(id,html){const el=$(id);if(el.innerHTML!==html)el.innerHTML=html;}
 function controls(){
  root.querySelectorAll('[data-gpu-hours]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.gpuHours)===state.hours));
+ motion?.select($('gpuRanges'));
  $('gpuWindow').textContent=[1,6,24,72].includes(state.hours)?'':`${value(state.hours,2)}h`;$('gpuLive').setAttribute('aria-pressed',state.end===null);
  $('gpuZoomIn').disabled=state.hours<=.25;$('gpuZoomOut').disabled=state.hours>=72;
  const max=72-state.hours,now=state.data?.now||Date.now()/1000,offset=state.end===null?0:Math.max(0,(now-state.end)/3600);
@@ -358,10 +359,12 @@ $('gpuCards').addEventListener('click',event=>{
  const current=state.data.current;
  const device=current.devices.find(d=>d.uuid===button.dataset.gpuSelect);
  if(!device)return;
+ const changed=state.selected!==device.uuid;
  state.selected=device.uuid;
  for(const row of $('gpuCards').children)row.setAttribute('aria-pressed',row===button);
  renderProcesses(device,current.stale||!!current.error||!!state.error,current.at);
  const panel=$('gpuProcesses');
+ if(changed)motion?.arrive(panel);
  if(panel.getBoundingClientRect().top>window.innerHeight-80)panel.scrollIntoView({block:'nearest'});
 });
 $('gpuRanges').addEventListener('click',e=>{const b=e.target.closest('[data-gpu-hours]');if(b)zoom(Number(b.dataset.gpuHours));});
@@ -386,7 +389,7 @@ return {
 window.GPUUI={create,view,ownerLabel};
 const root=document.getElementById('page-gpus');
 if(root)Object.assign(window.GPUUI,create(root,{
- toolbar:document.getElementById('gpuTools'),
+ toolbar:document.getElementById('gpuTools'),motion:Motion,
  initialCard:new URLSearchParams(window.location.search).get('gpu'),
  request:(...args)=>api(...args),active:()=>!!platform.user&&platform.page==='gpus'
 }));

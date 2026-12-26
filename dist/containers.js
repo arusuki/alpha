@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
 const containerView={busy:false,data:null,action:null,sequence:0,permissions:null,permissionAction:null};
-const pager=directoryPager('container',renderContainers);
+const pager=directoryPager('container',renderContainers,$('managedContainerRows'));
 function containerControls(){
   document.querySelectorAll('.container-heading button, #page-containers button:not([data-prev],[data-next]), #page-containers form input, #page-containers select, #containerActionDialog button, #containerActionDialog input, #containerPermissionDialog button, #containerPermissionDialog input')
     .forEach(el=>el.disabled=containerView.busy);
@@ -64,7 +64,7 @@ function managedRow(c,open){
   const {controls,maintenance}=managedActions(c);
   const owner=c.owner||'未指定使用者';
   const origin=c.origin==='adopt'?'命令行导入':'平台创建';
-  return `<details class="managed-container" data-id="${esc(c.id)}" ${open?'open':''}>
+  return `<details class="managed-container" data-flow="${esc(c.id)}" data-id="${esc(c.id)}" ${open?'open':''}>
     <summary class="managed-grid">
       <span class="managed-identity">
         <strong>${esc(owner)}</strong>
@@ -78,7 +78,7 @@ function managedRow(c,open){
       <span class="managed-port"><span>SSH </span>${esc(port)}</span>
       <span aria-hidden="true" class="directory-chevron">›</span>
     </summary>
-    <div class="managed-details">
+    <div class="fold-clip"><div class="managed-details">
       ${repeated?'<p class="managed-offline">仅显示已保存的配置，当前无法确认容器状态。</p>':c.error?`<p class="error-text">${esc(c.error)}</p>`:''}
       <div class="managed-access">
         <span>SSH</span><code>${esc(sshCommand(port))}</code>
@@ -86,19 +86,18 @@ function managedRow(c,open){
       </div>
       ${controls}
       <dl>
-        <dt class="managed-hardware">配置</dt><dd class="managed-hardware">${hardware}</dd>
         <dt>镜像</dt><dd><code>${esc(image)}</code></dd>
         <dt>容器名</dt><dd><code>${esc(c.name)}</code><span class="resource-tag">${origin}</span></dd>
         <dt>容器 ID</dt><dd>${containerIdentifier(c.id)}</dd>
       </dl>
       ${maintenance}
-    </div>
+    </div></div>
   </details>`;
 }
 function renderContainers(){
   const data=containerView.data;if(!data)return;
   const list=$('managedContainerRows');
-  const expanded=new Set([...list.querySelectorAll('details[open]')].map(el=>el.dataset.id));
+  const expanded=new Set([...list.querySelectorAll('details[open]:not(:has(> [inert]))')].map(el=>el.dataset.id));
   const query=$('containerSearch').value.trim().toLowerCase(),filter=pager.filter;
   const counts={running:0,exited:0,other:0};
   const rows=data.managed.filter(c=>{

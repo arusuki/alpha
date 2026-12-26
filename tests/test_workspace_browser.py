@@ -179,7 +179,19 @@ try:
         page.set_viewport_size(dict(width=320, height=740))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'container mobile overflow'
         assert rows.first.evaluate('(el) => el.scrollWidth <= el.clientWidth'), 'container detail clipped'
-        expect(rows.first.locator('dt.managed-hardware')).to_be_visible()
+        summary = rows.first.locator('summary')
+        hardware = summary.locator('.managed-spec small')
+        expect(hardware).to_be_visible()
+        expect(hardware).to_have_text('bridge · GPU 全部')
+        original = summary.bounding_box()['height']
+        for opened in (False, True):
+            summary.press('Enter')
+            page.wait_for_function("!document.getAnimations().some(a=>a.id==='alpha-fold')")
+            assert rows.first.evaluate('el=>el.open') == opened
+            expect(summary).to_be_focused()
+            expect(hardware).to_be_visible()
+            assert abs(summary.bounding_box()['height'] - original) < 1, 'container summary jumped'
+        assert rows.first.inner_text().count('bridge · GPU 全部') == 1
         expect(rows.first.locator('dl')).to_contain_text(managed[-1]['spec']['image'])
         expect(rows.first.locator('summary')).to_contain_text(managed[-1]['owner'])
         page.set_viewport_size(dict(width=1440, height=1080))

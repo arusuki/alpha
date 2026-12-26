@@ -20,6 +20,41 @@ role = 'admin'
 failure = False
 
 
+def check_motion(page, toggle):
+    page.emulate_media(reduced_motion='no-preference')
+    toggle.focus()
+    result = toggle.evaluate("""button => {
+        const row = button.closest('[data-flow]');
+        const panel = row.querySelector('.fold-clip');
+        const height = () => panel.getBoundingClientRect().height;
+        function reverse() {
+            button.click();
+            const a = panel.getAnimations().find(a => a.id === 'alpha-fold');
+            a.pause();
+            a.currentTime = 0;
+            return a;
+        }
+        const top = button.getBoundingClientRect().top;
+        const entering = reverse();
+        entering.currentTime = entering.effect.getTiming().duration / 4;
+        const full = panel.firstElementChild.getBoundingClientRect().height, opened = height();
+        const leaving = reverse(), start = height();
+        leaving.currentTime = leaving.effect.getTiming().duration / 4;
+        const closed = height(), inert = panel.inert;
+        reverse();
+        return {full, opened, start, closed, inert, current:height(),
+                shift:button.getBoundingClientRect().top - top};
+    }""")
+    assert 0 < result['closed'] < result['opened'] < result['full'], result
+    assert abs(result['opened'] - result['start']) < 1 and abs(result['closed'] - result['current']) < 1, result
+    assert result['inert'] and abs(result['shift']) < 1, result
+    expect(toggle).to_be_focused()
+    page.emulate_media(reduced_motion='reduce')
+    page.wait_for_function("!document.getAnimations().some(a => a.id === 'alpha-fold')")
+    toggle.press('Enter')
+    assert toggle.evaluate("e=>!e.closest('[data-flow]').querySelector('.fold-clip').getAnimations().length")
+
+
 class Handler(BrowserHandler):
     def do_GET(self):
         if self.path == '/api/session':
@@ -47,6 +82,7 @@ try:
         toggle = page.locator('.node-toggle')
         expect(page.locator('.node-extra')).to_be_hidden()
         expect(page.locator('[data-remove-node]')).to_be_hidden()
+        check_motion(page, toggle)
         toggle.press('Enter')
         expect(page.locator('.node-details')).to_be_visible()
         expect(page.locator('.node-details')).to_contain_text('未关联成员的容器18')
@@ -147,6 +183,7 @@ try:
         expect(alice.locator('summary')).to_contain_text('运行中')
         expect(alice.locator('summary')).to_contain_text('GPU 01')
         expect(alice.locator('summary button')).to_have_count(0)
+        check_motion(page, alice.locator('summary'))
         alice.locator('summary').press('Enter')
         expect(alice.locator('[data-delete-member]')).to_be_visible()
         page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
@@ -232,7 +269,25 @@ try:
         expect(page.locator('#clusterNodeCount')).to_have_text('0 / 2')
         page.locator('[data-clear-nodes]').click()
         expect(page.locator('#clusterNodeCount')).to_have_text('2')
-        page.locator('[data-node-filter="offline"]').click()
+        page.emulate_media(reduced_motion='no-preference')
+        positions = page.locator('[data-node-filter="offline"]').evaluate("""button=>{
+            const old = document.querySelector('.node-offline').getBoundingClientRect().top;
+            button.click();
+            const row = document.querySelector('.node-offline'), top=()=>row.getBoundingClientRect().top;
+            const animation = row.getAnimations().find(a=>a.id==='alpha-flow');
+            animation.pause();
+            animation.currentTime=0;
+            const start = top();
+            animation.currentTime=animation.effect.getTiming().duration/3;
+            const middle = top();
+            animation.finish();
+            return [old,start,middle,top()];
+        }""")
+        assert abs(positions[0] - positions[1]) < 1 and positions[1] > positions[2] > positions[3], positions
+        page.wait_for_function("!document.getAnimations().some(a => a.id==='alpha-flow' && a.playState==='running')")
+        page.evaluate('ClusterUI.refresh()')
+        assert not page.evaluate("document.getAnimations().some(a => a.id==='alpha-flow' && a.playState==='running')")
+        page.emulate_media(reduced_motion='reduce')
         expect(page.locator('#clusterNodeCount')).to_have_text('1 / 2')
         expect(page.locator('.node-card')).to_have_count(1)
         expect(page.locator('.node-status')).to_have_text('详情不可用')

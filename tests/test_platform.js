@@ -15,7 +15,7 @@ const sandbox=vm.createContext({document,window,setTimeout:()=>1,clearTimeout(){
   calls.push(path);
   return {ok:true,json:async()=>({filesystems:[]})};
 }});
-for(const file of ['disk-capacity','app','navigation','platform','dashboard'])vm.runInContext(fs.readFileSync('dist/'+file+'.js','utf8'),sandbox);
+for(const file of ['disk-capacity','motion','app','navigation','platform','dashboard'])vm.runInContext(fs.readFileSync('dist/'+file+'.js','utf8'),sandbox);
 (async()=>{
   await sandbox.enter({user:{role:'admin',username:'test'},csrf:'token'});
   assert.equal(element('console').dataset.page,'overview');

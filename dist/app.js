@@ -8,25 +8,29 @@ function directoryPage(rows,requested){
   const page=Math.max(0,Math.min(requested,pages-1));
   return {page,pages,items:rows.slice(page*size,(page+1)*size)};
 }
-function directoryPager(prefix,render) {
+function directoryPager(prefix,render,list) {
   const search=$(prefix+'Search'),pager=$(prefix+'Pager');
   const filter=$(prefix+'Filter');
   const previous=pager.querySelector('[data-prev]'),next=pager.querySelector('[data-next]');
   let page=0;
   function change(delta){
     page+=delta;
-    render();
+    Motion.reflow(list,render);
     search.scrollIntoView({block:'nearest'});
   }
   previous.addEventListener('click',()=>change(-1));
   next.addEventListener('click',()=>change(1));
-  function first(){page=0;render();}
+  function first(){page=0;Motion.reflow(list,render);}
   search.addEventListener('input',first);
-  filter?.addEventListener('change',first);
+  if(filter){
+    list.addEventListener('click',Motion.toggle);
+    filter.addEventListener('change',()=>{first();Motion.select(filter);});
+    Motion.select(filter);
+  }
   return {
     reset(){
       search.value='';page=0;pager.hidden=true;
-      if(filter)filter.querySelector('input').checked=true;
+      if(filter){filter.querySelector('input').checked=true;Motion.select(filter);}
     },
     get filter(){return filter?.querySelector(':checked')?.value||'all';},
     slice(rows){
