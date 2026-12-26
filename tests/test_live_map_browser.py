@@ -115,6 +115,98 @@ def check_chart_updates(page):
     assert frame['grouped'] and frame['focused']=='5 B',frame
 
 
+def check_pressure(page):
+    colors=page.evaluate("""() => {
+        const meter=document.createElement('aside');
+        meter.className='online-disks';
+        document.querySelector('.online-browser').append(meter);
+        meter.innerHTML=DiskCapacity.cards([7994,7995,7996,8000,8994,8995,8996,9000].map(
+          used=>({mount:'/',fs:'ext4',used,total:10000,available:300})));
+        const result=[...meter.children].map(row=>[
+          row.dataset.pressure,row.querySelector('b').textContent,getComputedStyle(row.querySelector('i')).backgroundColor]);
+        meter.remove();
+        return result;
+    }""")
+    assert [c[0] for c in colors]==['normal','elevated','elevated','elevated','elevated','high','high','high']
+    assert [c[1] for c in colors]==['79.9% 已用','80% 已用','80% 已用','80% 已用','89.9% 已用','90% 已用','90% 已用','90% 已用']
+    assert len({c[2] for c in colors})==3
+    nav=page.locator('[data-part="0"]')
+    root=overview['disks'][0]
+    root.update(used=8996,available=900,difference=8996)
+    expect(nav).to_have_attribute('data-pressure','high')
+    expect(nav).to_contain_text('90% 已用')
+    expect(nav).to_contain_text('保留 104 B')
+    assert nav.locator('u').evaluate('e=>getComputedStyle(e).backgroundColor')==colors[-1][2]
+    assert nav.locator('u').evaluate('e=>Math.abs(parseFloat(e.style.width)-89.96)<.001')
+    root.update(volume,difference=volume['used'])
+    expect(nav).to_have_attribute('data-pressure','normal')
+
+
+def check_source_branches(page,disk):
+    page.set_viewport_size(dict(width=1280,height=940))
+    page.mouse.move(1,1)
+    keys=page.locator('.usage-key')
+    center=page.locator('.usage-focus')
+    host=keys.filter(has_text='Host')
+    expect(page.locator('[data-branch]')).to_have_count(4)
+    host.focus()
+    check_guide(page)
+    expect(center.locator('strong')).to_have_text('600 B')
+    expect(center.locator('span')).to_have_text('60%')
+    page.keyboard.press('ArrowRight')
+    expect(center.locator('small')).to_have_text('镜像与卷')
+    expect(center.locator('span')).to_have_text('组内 83.3%')
+    expect(page.locator('.usage-spoken')).to_contain_text('镜像与卷 · 500 B')
+    # Keep the actual source, not the angular slot, when fresh measurements change the order.
+    lines=disk['groups'][0]['lines']
+    lines[0]['allocated'],lines[2]['allocated']=545,50
+    expect(center.locator('strong')).to_have_text('50 B')
+    expect(center.locator('small')).to_have_text('镜像与卷')
+    expect(center.locator('span')).to_have_text('组内 8.3%')
+    expect(host).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(page.locator('[data-slot=heading]')).to_have_text('Host · 用量明细')
+    source=keys.filter(has_text='镜像与卷')
+    expect(source).to_be_focused()
+    expect(source.locator('strong')).to_have_text('50 B')
+    lines[0]['allocated'],lines[2]['allocated']=95,500
+    expect(source.locator('strong')).to_have_text('500 B')
+    expect(center.locator('strong')).to_have_text('500 B')
+    expect(center.locator('small')).to_have_text('镜像与卷')
+    check_guide(page)
+    page.locator('[data-action=all]').click()
+    expect(host).to_contain_text('600 B')
+    host.focus()
+    page.keyboard.press('ArrowLeft')
+    expect(center.locator('small')).to_have_text('应用交换文件')
+    page.keyboard.press('Escape')
+    expect(center.locator('small')).to_have_text('Host')
+    expect(center.locator('strong')).to_have_text('600 B')
+
+
+def check_touch_source(browser,url):
+    page=browser.new_page(viewport=dict(width=390,height=844),has_touch=True,is_mobile=True,reduced_motion='reduce')
+    try:
+        page.goto(url)
+        branch=page.locator('[data-branch][data-name="旧系统交换文件"]')
+        expect(branch).to_have_count(1)
+        page.locator('.usage-ring').scroll_into_view_if_needed()
+        point=branch.evaluate("""el=>{
+            const offset=-parseFloat(el.getAttribute('stroke-dashoffset'));
+            const width=parseFloat(el.getAttribute('stroke-dasharray'));
+            const p=el.getPointAtLength(el.getTotalLength()*(offset+width/2)/100).matrixTransform(el.getScreenCTM());
+            return [p.x,p.y,document.elementFromPoint(p.x,p.y)===el];
+        }""")
+        assert point[2],point
+        page.touchscreen.tap(point[0],point[1])
+        expect(page.locator('[data-slot=heading]')).to_have_text('Host · 用量明细')
+        expect(page.locator('.usage-key').filter(has_text='旧系统交换文件')).to_be_focused()
+        expect(page.locator('.usage-focus strong')).to_have_text('95 B')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    finally:
+        page.close()
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -128,6 +220,7 @@ try:
         expect(page.locator('[data-slot=browser]')).to_be_hidden()
         assert not any(q['action']=='list' for q in calls)
         expect(page.locator('[data-slot=gapValue]')).to_have_text('6.64 KiB')
+        check_pressure(page)
         page.locator('.usage-difference summary').click()
         expect(page.locator('.usage-difference')).to_contain_text('采样时差')
         page.locator('.usage-difference summary').click()
@@ -360,6 +453,8 @@ try:
         disk.update(gap_reasons={},gaps=0,unavailable=[],vanished_directories=0)
         expect(limits).not_to_contain_text('无法完整核验')
         expect(notes).not_to_contain_text('已消失')
+        check_source_branches(page,disk)
+        check_touch_source(browser,page.url)
         page.set_viewport_size(dict(width=390,height=844))
         rank_mode.click()
         expect(page.locator('.rank-tools [role=status]')).to_contain_text('含差额 100 B')

@@ -77,8 +77,7 @@ function knownDisk(d){
   return Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
 }
 function diskPressure(d){
-  const ratio=knownDisk(d)?d.used/d.total:0;
-  return ratio>=.9?2:ratio>=.8?1:0;
+  return knownDisk(d)?DiskCapacity.pressure(d):'normal';
 }
 function availableDisk(d){
   return Number.isFinite(d.available)&&d.available>=0&&d.available<=d.total?`可用 ${fmt(d.available)}`:'';
@@ -90,24 +89,25 @@ function diskUsage(d){
 function nodeDisk(d){
   const mount=esc(d.mount);
   if(!knownDisk(d))return `<span class="node-disk"><code>${mount}</code><small>容量未知</small></span>`;
-  const percent=(100*d.used/d.total).toFixed(1),pressure=diskPressure(d);
+  const percent=DiskCapacity.roundedPercent(d.used,d.total).toFixed(1),pressure=diskPressure(d);
   const available=availableDisk(d);
   const usage=diskUsage(d);
-  return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${['normal','elevated','high'][pressure]}">
+  return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${pressure}">
     <code>${mount}</code>
     <span class="node-disk-track" role="meter" aria-label="${mount} 磁盘占用"
       aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}">
-      <i style="width:${percent}%"></i>
+      <i style="width:${DiskCapacity.percent(d.used,d.total)}%"></i>
     </span>
-    <b>${pressure===2?'! ':''}${percent}%</b>
-    ${pressure&&available?`<small class="node-free">${available}</small>`:''}
+    <b>${pressure==='high'?'! ':''}${percent}%</b>
+    ${pressure!=='normal'&&available?`<small class="node-free">${available}</small>`:''}
   </span>`;
 }
 function renderNodeDisks(n,disks){
   if(!disks.length)return '<span class="node-missing">分区未知</span>';
-  const primary=disks.filter(d=>!/^\/boot(?:\/|$)/.test(d.mount)||diskPressure(d));
+  const primary=disks.filter(d=>!/^\/boot(?:\/|$)/.test(d.mount)||diskPressure(d)!=='normal');
   const shown=primary.length?primary:[...disks];
-  shown.sort((a,b)=>diskPressure(b)-diskPressure(a));
+  const priority={normal:0,elevated:1,high:2};
+  shown.sort((a,b)=>priority[diskPressure(b)]-priority[diskPressure(a)]);
   const rows=shown.slice(0,3).map(nodeDisk).join('');
   const more=shown.length>3?`<small>另有 ${disks.length-3} 个分区</small>`:'';
   return `<section class="node-disks" aria-label="当前磁盘占用">

@@ -83,7 +83,7 @@
 }
 .node-gpu-icons:empty { display:none; }
 .node-gpu-icons:before { content:''; position:absolute; top:5px; bottom:5px; width:5px; left:-7px; border:1px solid #9fa293; border-radius:2px 0 0 2px; background:repeating-linear-gradient(to bottom,#cacbbc 0 2px,transparent 2px 4px); }
-.node-gpu-cell { min-width:0; }
+.node-gpu-cell { position:relative; min-width:0; }
 .node-gpu-icon {
   display:grid; grid-template-columns:18px minmax(10px,1fr) 39px 6px; align-items:center; gap:8px; color:var(--gpu-state-color);
   border:1px solid #c4c6b9; background:var(--bg); padding:0 7px 0 3px; height:25px; margin:1px 0; border-radius:2px;
@@ -95,16 +95,17 @@
 .port-meter[data-unknown=true] { background:repeating-linear-gradient(120deg,#8e9185 0 1px,transparent 1px 3px); }
 .port-led { width:6px; height:6px; border-radius:50%; background:var(--gpu-state-color); }
 .node-gpu-icon:is(:hover,:focus-visible) { border-color:var(--gpu-state-color); background:var(--gpu-state-bg); }
-.node-gpu-info { display:none; position:absolute; z-index:4; top:0; left:100%; width:275px; padding:14px; border:1px solid var(--line); border-radius:5px; background:var(--paper); box-shadow:0 4px 20px #23261f14; font-size:.8rem; }
+.node-gpu-info { display:none; position:absolute; z-index:4; top:50%; left:100%; transform:translateY(-50%); width:min(344px,40cqi); padding:14px; border:1px solid var(--line); border-radius:5px; background:var(--paper); box-shadow:0 4px 20px #23261f14; font-size:.8rem; }
 .node-gpu-cell:focus-within .node-gpu-info { display:grid; gap:5px; }
-.node-gpu-info a { min-height:32px; display:flex; align-items:center; font-size:.8rem; color:#943b20; font-weight:550; }
-@media(hover:hover) { .node-gpu-cell:hover .node-gpu-info { display:grid; gap:5px; z-index:5; } }
+.node-gpu-info a { grid-area:1/2/4/3; align-self:center; justify-self:center; width:max-content; min-height:32px; display:flex; align-items:center; font-size:.8rem; color:#943b20; font-weight:550; }
+@media(hover:hover) and (min-width:851px) { .node-gpu-cell:hover .node-gpu-info { display:grid; gap:5px; z-index:5; } }
 .flow-canvas { position:absolute; left:var(--entry); top:0; width:calc(var(--exit) - var(--entry)); height:100%; pointer-events:none; }
 .flow-canvas g>path { stroke:var(--bg); stroke-width:6px; }
 .flow-canvas .wire { stroke:var(--gpu-state-color); stroke-width:2px; opacity:.8; }
 .flow-canvas [data-state=unknown] .wire { stroke-dasharray:4 3; }
 .flow-canvas .linked .wire { stroke-width:3px; opacity:1; }
 .flow-targets { position:absolute; left:var(--exit); top:0; bottom:0; right:0; display:flex; flex-direction:column; gap:22px; justify-content:center; }
+.hardware:has(.node-card:only-of-type) .flow-targets { bottom:auto; min-height:inherit; gap:8px; }
 .flow-total {
   display:grid; grid-template-columns:auto 1fr; align-content:center; align-items:center; min-height:61px;
   height:clamp(61px,calc(var(--cards)*14px),225px); gap:1px 10px; text-align:left;
@@ -131,12 +132,9 @@
 .node-disk small { grid-column:2/-1; text-align:right; }
 .node-disk b { text-align:right; font-weight:550; }
 .node-disk-track { height:4px; background:#e5e7df; border-radius:3px; overflow:hidden; }
-.node-disk-track i { display:block; height:100%; background:#68906f; border-radius:inherit; }
-.node-disk[data-pressure=elevated] { color:#815019; }
-.node-disk[data-pressure=elevated] i { background:#b9812f; }
+.node-disk-track i { display:block; height:100%; background:var(--capacity-bar); border-radius:inherit; }
+.node-disk[data-pressure] { color:var(--capacity-ink); }
 .node-disk .node-free { white-space:nowrap; grid-column:4; font-size:.72rem; color:inherit; }
-.node-disk[data-pressure=high] { color:#9b3d1c; }
-.node-disk[data-pressure=high] i { background:#b95124; }
 .node-disks a:hover code { text-decoration:underline; }
 .node-missing { grid-column:1/4; color:var(--muted); }
 .node-unavailable { padding:8px 12px; background:var(--apricot); color:#914623; font-size:.8rem; width:var(--entry); }
@@ -205,8 +203,9 @@
  .flow-total span { font-size:.72rem; white-space:nowrap; }
  .flow-total span span { display:none; }
  .flow-total small { display:none; }
- .node-gpu-info { top:100%; left:auto; right:-15cqi; width:min(240px,80cqi); }
- .node-gpu-info a { min-height:42px; }
+ .node-gpu-cell { position:static; }
+ .node-gpu-info { top:100%; left:auto; right:-15cqi; width:min(240px,80cqi); transform:none; }
+ .node-gpu-info a { grid-area:auto; min-height:42px; }
  .node-disk { gap:2px 5px; }
  .node-disk .node-free { grid-column:1/-1; }
  .node-card .node-tools .node-toggle { width:27px; }
@@ -225,14 +224,14 @@
  .hardware:has(.node-card:only-of-type) { --entry:76%; }
  .hardware:has(.node-card:only-of-type) .flow-canvas { display:none; }
  .hardware:has(.node-card:only-of-type) .flow-total { min-height:45px; height:64px; }
- .hardware:has(.node-card:only-of-type) .flow-targets { gap:8px; }
  .node-card:only-of-type .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 57%; grid-template-rows:auto auto auto auto; align-content:center; row-gap:2px; padding-block:4px; }
  .node-card:only-of-type .node-gpu-icons { grid-template-columns:repeat(auto-fit,minmax(46px,1fr)); gap:2px; }
  .node-card:only-of-type .node-gpu-icon { display:flex; flex-direction:column; justify-content:center; gap:6px; height:104px; padding:4px 0; }
  .node-card:only-of-type .port-meter { width:10px; height:48px; display:grid; align-items:end; }
  .node-card:only-of-type .port-meter i { height:var(--free); width:100%; }
  .node-card:only-of-type .port-led { display:none; }
- .node-card:only-of-type .node-gpu-info { top:100%; left:0; }
+ .node-card:only-of-type .node-gpu-info { top:100%; left:50%; transform:translateX(-50%); width:275px; }
+ .node-card:only-of-type .node-gpu-info a { grid-area:auto; }
 }
 .hardware:not(:has(.node-gpu-icon)) { --entry:100%; }
 .hardware:not(:has(.node-gpu-icon)) .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 0; }
@@ -241,10 +240,10 @@
  .hardware:not(:has(.node-gpu-icon)) .node-disks { grid-area:1/4/5/5; align-self:center; padding-left:32px; }
 }
 @container(max-width:600px) {
- .hardware:has(.node-toggle[aria-expanded=true]) .flow-targets { position:static; flex-direction:row; width:100%; gap:10px; order:2; }
- .hardware:has(.node-toggle[aria-expanded=true]) .flow-total { min-height:48px; height:52px; flex:1; flex-direction:row; align-items:center; gap:6px; }
- .hardware:has(.node-toggle[aria-expanded=true]) .flow-total span { align-self:center; }
- .hardware:has(.node-toggle[aria-expanded=true]) .flow-canvas { display:none; }
+ .hardware:has(.node-card+.node-card):has([aria-expanded=true]) .flow-targets { position:static; flex-direction:row; width:100%; gap:10px; order:2; }
+ .hardware:has(.node-card+.node-card):has([aria-expanded=true]) .flow-total { min-height:48px; height:52px; flex:1; flex-direction:row; align-items:center; gap:6px; }
+ .hardware:has(.node-card+.node-card):has([aria-expanded=true]) .flow-total span { align-self:center; }
+ .hardware:has(.node-card+.node-card):has([aria-expanded=true]) .flow-canvas { display:none; }
 }
 @media(prefers-reduced-motion:no-preference) {
  .map-arrival .flow-canvas { animation:connect-gpus 340ms var(--motion-curve) backwards; }

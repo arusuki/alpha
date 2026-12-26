@@ -67,14 +67,47 @@ const Usage = (() => {
       return row;
     });
   }
+  function sources(figure,items){
+    const ring=figure.querySelector('.usage-ring');
+    const bits=[];
+    items.forEach((group,i)=>{
+      let offset=group.offset;
+      group.sources?.forEach((row,j)=>{
+        if(row.allocated<=0)return;
+        const width=group.width*row.allocated/group.allocated;
+        bits.push({row,i,j,group,width,offset});
+        offset+=width;
+      });
+    });
+    ring.classList.toggle('usage-orbits',bits.length>0);
+    sync(ring.querySelector('.usage-branches'),bits,arc,(el,{row,i,j,group,width,offset})=>{
+      el.dataset.branch=i;
+      el.dataset.sourceIndex=j;
+      el.dataset.name=row.name;
+      el.dataset.amount=amount(row);
+      el.dataset.share='组内 '+percentLabel(row.allocated,group.allocated);
+      action(el,group);
+      el.setAttribute('r','48');
+      el.setAttribute('stroke',`color-mix(in srgb,${group.color} ${74-j%3*14}%,#f6f5f1)`);
+      el.setAttribute('stroke-dasharray',Math.max(0,width-Math.min(.18,width*.1))+' 100');
+      el.setAttribute('stroke-dashoffset',-offset);
+    },b=>JSON.stringify([identity(b.group),identity(b.row)]));
+    return bits.length>0;
+  }
   function drawChart(figure,usage){
     const items=chart(usage);
     if(!figure.querySelector('.usage-ring')){
       figure.innerHTML=`<div class="usage-ring"><svg viewBox="0 0 120 120" aria-hidden="true" fill="none" stroke-width="13">
-        <circle cx="60" cy="60" r="50" stroke="#eeeae1"/><g></g></svg>
+        <circle class="usage-track" cx="60" cy="60" r="50" stroke="#e8e6dd"/>
+        <g class="usage-arcs"></g>
+        <circle class="usage-seam" cx="60" cy="60" r="41" />
+        <g class="usage-branches"></g>
+        <circle class="usage-ticks" cx="60" cy="60" r="58" pathLength="100" />
+        <circle class="usage-ticks major" cx="60" cy="60" r="58.3" pathLength="100" /></svg>
         <div class="usage-total"><small></small><strong></strong></div>
         <div class="usage-focus" aria-hidden="true"><small></small><strong></strong><span></span></div></div>
-        <div class="usage-keys"></div><span class="usage-empty">目录为空</span>
+        <div class="usage-keys"></div><span class="usage-empty"></span>
+        <span class="usage-spoken" role="status"></span>
         <svg class="usage-guide" aria-hidden="true"><path/><circle r="3.5"/></svg>`;
     }
     const caption=usage.caption||(usage.gaps?'最近统计':usage.pending||usage.errors?'已索引占用':'目录占用');
@@ -82,13 +115,19 @@ const Usage = (() => {
     text(figure.querySelector('.usage-total strong'),usage.items?amount(usage):fmt(usage.allocated));
     const keys=figure.querySelector('.usage-keys');
     keys.hidden=!items.length;
-    figure.querySelector('.usage-empty').hidden=!!items.length;
+    const empty=figure.querySelector('.usage-empty');
+    empty.hidden=!!items.length;
+    if(!items.length)text(empty,usage.items?'暂无归属记录':'目录为空');
     // Balance the first and last rows around the far side of the ring.
-    const slices=figure.querySelector('.usage-ring g');
+    const slices=figure.querySelector('.usage-arcs');
     const balance=items.length?items[0].width-items.at(-1).width:0;
     slices.style.transform=`rotate(${180-balance*1.8}deg)`;
+    figure.querySelector('.usage-branches').style.transform=slices.style.transform;
+    const branch=figure.querySelector('[data-branch].linked');
+    const hasSources=sources(figure,items);
     sync(slices,items,arc,(el,item,i)=>{
       el.dataset.arc=i;
+      el.setAttribute('r',hasSources?41:50);
       el.classList.remove('linked');
       action(el,item);
       el.setAttribute('stroke',item.color);
@@ -105,8 +144,13 @@ const Usage = (() => {
       text(key.querySelector('small'),item.share);
     });
     const active=keys.querySelector('.linked');
-    if(active)showFocus(figure,active);
-    else figure.querySelector('.usage-guide').classList.remove('active');
+    const same=branch&&figure.contains(branch)&&branch.dataset.branch===active?.dataset.item;
+    if(!same)branch?.classList.remove('linked');
+    if(active)showFocus(figure,active,same?branch:null);
+    else{
+      figure.querySelector('.usage-guide').classList.remove('active');
+      text(figure.querySelector('.usage-spoken'),'');
+    }
   }
   // Work in ring-centred coordinates, with positive x towards the legend.
   function guidePath(angle,r,x,y,stacked){
@@ -133,7 +177,7 @@ const Usage = (() => {
     return {path,start};
   }
   function positionGuide(figure){
-    const guide=figure.querySelector('.usage-guide'),arc=figure.querySelector('[data-arc].linked');
+    const guide=figure.querySelector('.usage-guide'),arc=figure.querySelector('[data-branch].linked')||figure.querySelector('[data-arc].linked');
     const marker=figure.querySelector('.usage-key.linked i');
     if(!guide||!marker||!arc)return;
     if(arc.getAnimations().length||arc.parentNode.getAnimations().length)scheduleGuide(figure);
@@ -167,25 +211,42 @@ const Usage = (() => {
       positionGuide(figure);
     });
   }
-  function showFocus(figure,key){
+  function showFocus(figure,key,branch){
     const center=figure.querySelector('.usage-focus');
-    text(center.querySelector('small'),key.querySelector('span').textContent);
-    text(center.querySelector('strong'),key.querySelector('strong').textContent);
-    text(center.querySelector('span'),key.querySelector('small').textContent);
+    text(center.querySelector('small'),branch?.dataset.name||key.querySelector('span').textContent);
+    text(center.querySelector('strong'),branch?.dataset.amount||key.querySelector('strong').textContent);
+    text(center.querySelector('span'),branch?.dataset.share||key.querySelector('small').textContent);
+    branch?.classList.add('linked');
+    figure.querySelectorAll('[data-branch]').forEach(el=>el.classList.toggle('related',!branch&&el.dataset.branch===key.dataset.item));
+    const spoken=branch&&document.activeElement===key?[branch.dataset.name,branch.dataset.amount,branch.dataset.share].join(' · '):'';
+    text(figure.querySelector('.usage-spoken'),spoken);
     figure.querySelector(`[data-arc="${key.dataset.item}"]`)?.classList.add('linked');
     key.classList.add('linked');
     scheduleGuide(figure);
   }
   function interactions(root){
     function highlight(el,fallback){
-      const hit=el?.closest?.('[data-arc],[data-item]')||fallback?.closest?.('[data-item]');
-      if(hit?.classList.contains('linked'))return;
-      root.querySelectorAll('.usage-figure .linked,.usage-guide.active').forEach(e=>e.classList.remove('linked','active'));
+      const hit=el?.closest?.('[data-arc],[data-branch],[data-item]')||fallback?.closest?.('[data-item]');
+      const source=root.querySelector('[data-branch].linked');
+      if(hit?.classList.contains('linked')&&(!source||source===hit))return;
+      root.querySelectorAll('.usage-figure .linked,.usage-figure .related,.usage-guide.active').forEach(e=>e.classList.remove('linked','related','active'));
+      root.querySelectorAll('.usage-spoken').forEach(e=>text(e,''));
       if(!hit||!root.contains(hit))return;
-      const figure=hit.closest('.usage-figure'),id=hit.dataset.arc??hit.dataset.item;
+      const figure=hit.closest('.usage-figure'),id=hit.dataset.arc??hit.dataset.branch??hit.dataset.item;
       const key=figure.querySelector(`[data-item="${id}"]`);
-      if(key)showFocus(figure,key);
+      if(key)showFocus(figure,key,hit.dataset.branch!=null?hit:null);
     }
+    root.addEventListener('keydown',e=>{
+      const key=e.target.closest('.usage-key');
+      if(!key||!['ArrowLeft','ArrowRight','Escape'].includes(e.key))return;
+      const figure=key.closest('.usage-figure');
+      const rows=[key,...figure.querySelectorAll(`[data-branch="${key.dataset.item}"]`)];
+      if(rows.length===1)return;
+      e.preventDefault();
+      const index=Math.max(0,rows.indexOf(figure.querySelector('[data-branch].linked')));
+      const next=(index+(e.key==='ArrowLeft'?-1:1)+rows.length)%rows.length;
+      highlight(e.key==='Escape'?key:rows[next]);
+    });
     root.addEventListener('focusin',e=>highlight(e.target));
     root.addEventListener('pointerover',e=>highlight(e.target,document.activeElement));
     root.addEventListener('pointerout',e=>highlight(e.relatedTarget,document.activeElement));

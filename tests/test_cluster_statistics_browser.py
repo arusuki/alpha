@@ -101,7 +101,28 @@ def check_columns(page):
                 expect(row.locator('tbody:visible')).to_have_attribute('data-node', workers[0]['id'])
 
 
+def follow_gpu_link(page, index):
+    slot = page.locator('.node-gpu-icon').nth(index)
+    link = page.locator('.node-gpu-info').nth(index).locator('a')
+    slot.hover()
+    expect(link).to_be_visible()
+    box = link.bounding_box()
+    page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2, steps=18)
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute('href', slot.get_attribute('href'))
+    assert link.evaluate("a=>a.matches(':hover')"), 'moving from the slot changed the GPU target'
+    page.mouse.move(0, 0)
+
+
 def check_gpu_map(page):
+    toggle = page.locator('.node-toggle')
+    summary = page.locator('.flow-total').first
+    top = summary.bounding_box()['y']
+    toggle.click()
+    assert abs(summary.bounding_box()['y'] - top) < 1, 'GPU totals shifted into the expanded details'
+    follow_gpu_link(page, 5)
+    toggle.click()
+
     extra = copy.deepcopy(node)
     extra.update(id='f'*32, name='GPU 02')
     extra['inventory'].update(containers=[], filesystems=[])
@@ -109,6 +130,7 @@ def check_gpu_map(page):
     data['nodes'].append(extra)
     data['online'] = 2
     page.evaluate('ClusterUI.refresh()')
+    follow_gpu_link(page, 0)
     idle = page.locator('[data-highlight="idle"]')
     expect(idle.locator('strong')).to_have_text('2')
     expect(page.locator('[data-highlight="busy"] strong')).to_have_text('8')
@@ -238,6 +260,11 @@ try:
         expect(page.locator('.node-gpu-icon').nth(1)).to_be_focused()
         expect(card).to_contain_text('显存 未知')
         expect(card).not_to_contain_text('alice')
+        node['inventory']['filesystems'][0].update(used=8995,total=10000,available=905)
+        page.evaluate('ClusterUI.refresh()')
+        near_full=page.locator('.node-disk[data-pressure=high]').filter(has_text='可用 905 B')
+        expect(near_full).to_contain_text('90.0%')
+        assert near_full.locator('i').evaluate('e=>Math.abs(parseFloat(e.style.width)-89.95)<.001')
         gpu.update(stale=True, error='采集失败')
         page.locator('#clusterRefresh').click()
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)

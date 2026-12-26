@@ -178,7 +178,7 @@ const OnlineDisk = (() => {
   }
   function partition(){
     const el=document.createElement('button');
-    el.innerHTML='<strong></strong><small></small><span></span><i><u></u></i><small></small>';
+    el.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 15 6 4h12l3 11M3 15h18v5H3ZM6 17.5h.2M9 17.5h.2"/></svg><strong></strong><small></small><span></span><i><u></u><b></b></i><small></small>';
     return el;
   }
   function chartRows(rows,levels){
@@ -190,6 +190,22 @@ const OnlineDisk = (() => {
       levels.pop();
     }
     return rows;
+  }
+  function chartItems(rows){
+    if(rows.length<=chartLimit)return {items:rows,rest:[]};
+    const rest=rows.slice(chartLimit-1);
+    const name='其余 '+rest.length+' 项合计'+(rest.some(r=>r.kind==='unknown')?'（含未识别差额）':'');
+    const group={...subtotal(rest),name,color:'#8c98a2',pick:'more'};
+    return {items:[...rows.slice(0,chartLimit-1),group],rest};
+  }
+  function sourceRows(group){
+    const ids=new Set(group.lines.map(l=>l.container).filter(Boolean));
+    return group.lines.slice().sort(sourceOrder).map(line=>ids.size>1&&line.container?
+      {...line,name:short(line.container)+' · '+line.name}:line);
+  }
+  function splitSources(group){
+    if(group.pick==null||!group.lines?.length||group.allocated!==subtotal(group.lines).allocated)return group;
+    return {...group,sources:chartItems(sourceRows(group)).items};
   }
   function coverageIssues({pending,gaps,gap_reasons,missing,unavailable}){
     const labels={mount:'挂载不可用',access:'权限不足',path:'路径或类型变化',read:'读取失败',changed:'挂载待更新'};
@@ -241,19 +257,19 @@ const OnlineDisk = (() => {
       Usage.sync(nav,data.disks,partition,(el,d,i)=>{
         el.dataset.part=i;
         el.setAttribute('aria-pressed',d===disk);
-        const ratio=d.total>0?d.used/d.total:0;
-        el.dataset.pressure=ratio>=.9?'high':ratio>=.8?'elevated':'normal';
-        const reserved=Math.max(0,d.total-d.used-d.available);
+        el.dataset.pressure=DiskCapacity.pressure(d);
+        const reserved=DiskCapacity.reserve(d);
         el.title=`${d.mount} · 已用 ${fmt(d.used)} / ${fmt(d.total)} · 可用 ${fmt(d.available)}`+(reserved?' · 保留 '+fmt(reserved):'');
-        Usage.text(el.firstElementChild,d.mount);
+        Usage.text(el.querySelector('strong'),d.mount);
         Usage.text(el.querySelector('small'),d.fs);
         Usage.text(el.querySelector('span'),percentLabel(d.used,d.total)+' 已用');
         el.querySelector('u').style.width=DiskCapacity.percent(d.used,d.total)+'%';
-        Usage.text(el.lastElementChild,'可用 '+fmt(d.available)+' · 共 '+fmt(d.total));
+        el.querySelector('b').style.width=DiskCapacity.percent(reserved,d.total)+'%';
+        Usage.text(el.lastElementChild,'可用 '+fmt(d.available)+' · 共 '+fmt(d.total)+(reserved?' · 保留 '+fmt(reserved):''));
       },d=>d.mount);
-      const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#385969':g.kind==='shared'?'#c08a3d':null}));
+      const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#485e5b':g.kind==='shared'?'#b98740':null}));
       if(disk.difference>0)groups.push({
-        name:'未识别差额',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
+        name:'未识别差额',allocated:disk.difference,kind:'unknown',color:'#949284',lines:[]
       });
       groups.sort((a,b)=>b.allocated-a.allocated||a.name.localeCompare(b.name));
       const group=groups.find(g=>canOpen(g)&&view.group===g.kind+'/'+g.name);
@@ -268,7 +284,8 @@ const OnlineDisk = (() => {
       const {used,difference,vanished_directories:gone}=disk;
       const measured=used-difference;
       metric('measures').hidden=metric('selected').hidden=false;
-      Usage.text(metric('selected'),`${disk.mount} · ${disk.fs} · 共 ${fmt(disk.total)} · 可用 ${fmt(disk.available)}`);
+      const reserved=DiskCapacity.reserve(disk);
+      Usage.text(metric('selected'),`${disk.mount} · ${disk.fs} · 共 ${fmt(disk.total)} · 可用 ${fmt(disk.available)}`+(reserved?' · 保留 '+fmt(reserved):''));
       Usage.text(metric('measured'),fmt(measured));
       Usage.text(metric('fraction'),used>0&&difference>=0?`占已用 ${percentLabel(measured,used)}`:'');
       Usage.text(metric('gapLabel'),difference<0?'已识别量超出当前已用':'未识别差额');
@@ -308,13 +325,9 @@ const OnlineDisk = (() => {
       ranks.clear();
       const sum=nested||view.group?subtotal(visible):{allocated:total};
       share.textContent=nested?'占'+(view.group?'该归属':title)+' '+percentLabel(sum.allocated,total):'';
-      const top=visible.length>chartLimit?visible.slice(0,chartLimit-1):visible;
-      remainder=visible.slice(top.length);
-      if(remainder.length){
-        const label='其余 '+remainder.length+' 项合计'+(remainder.some(r=>r.kind==='unknown')?'（含未识别差额）':'');
-        top.push({...subtotal(remainder),name:label,color:'#8c98a2',pick:'more'});
-      }
-      Usage.drawChart(chart,{...sum,items:top,caption:nested?'本组合计':title});
+      const {items,rest}=chartItems(visible);
+      remainder=rest;
+      Usage.drawChart(chart,{...sum,items:items.map(splitSources),caption:nested?'本组合计':title});
     }
     function summary(groups,disk){
       picks=groups.map(g=>canOpen(g)?()=>{
@@ -324,20 +337,20 @@ const OnlineDisk = (() => {
         if(matchingLines(g,query).length)view.rank={query:parent.rank.query,page:0};
         update(data);
       }:null);
-      const colors=['#bb5734','#5b866e','#6c6b94','#b78578','#74885b','#87647f','#b69d5a'];
+      const colors=['#bc5532','#6a8159','#936d62','#81968a','#aa804f','#87647f','#b69d5a'];
       let index=0;
       const rows=groups.map((g,i)=>({...g,pick:picks[i]?i:null,color:g.color||colors[index++%colors.length]}));
       const total=Math.max(disk.used,disk.used-disk.difference);
-      const tip=admin?(view.rank?'选择归属查看来源。':'点击扇区或名称查看明细。'):'点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
+      let tip='点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
+      if(admin)tip=view.rank?'选择归属查看来源。':groups.some(g=>g.lines?.length)?
+        '内圈按归属，外圈按来源。聚焦名称后可按左右键查看来源。':'点按归属查看明细。';
       render('',disk.difference<0?'已识别合计':'分区已用',total,rows,tip+'同一份数据只计一次。统计归属不授予访问权。');
     }
     function detail(group){
       picks=[];
-      const ids=new Set(group.lines.map(l=>l.container).filter(Boolean));
-      const rows=group.lines.slice().sort(sourceOrder).map(line=>{
-        const name=(ids.size>1&&line.container?short(line.container)+' · ':'')+line.name;
+      const rows=sourceRows(group).map(line=>{
         const pick=line.source>=0&&line.container?picks.push(()=>showSource(line.container,line.source))-1:null;
-        return {...line,name,pick};
+        return {...line,pick};
       });
       const tips={
         host:'Host 包括 Docker 镜像与基础层，以及节点明确配置的系统来源。仅显示用量。',
@@ -364,7 +377,16 @@ const OnlineDisk = (() => {
         update(data);
         back.focus({preventScroll:true});
         back.scrollIntoView({block:'nearest'});
-      }else if(key.pick!=null)picks[Number(key.pick)]?.();
+      }else if(key.pick!=null){
+        const active=chart.querySelector('[data-branch].linked');
+        const source=key.sourceIndex??(active?.dataset.pick===key.pick?active.dataset.sourceIndex:null);
+        picks[Number(key.pick)]?.();
+        if(source!=null&&view.group){
+          const row=chart.querySelector(`[data-item="${source}"]`);
+          row?.focus({preventScroll:true});
+          row?.scrollIntoView({block:'nearest'});
+        }
+      }
     }
     back.onclick=()=>{
       if(!view.rank&&view.levels.length)view.levels.pop();
