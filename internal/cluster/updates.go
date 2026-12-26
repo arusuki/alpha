@@ -15,7 +15,7 @@ import (
 )
 
 // updateDispatch is intentionally outside all business-protocol gates.
-func (h *Control) updateDispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
+func (h *nodeFleet) updateDispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "更新设置需要管理员权限")
 	}
@@ -86,7 +86,7 @@ func (h *Control) updateDispatch(w http.ResponseWriter, r *http.Request, user pl
 
 // A sender reads the current credential only after the previous request to
 // this node finishes. A slow worker cannot hold up rotations on other nodes.
-func (h *Control) syncGitHubToken(ctx context.Context, n Node) error {
+func (h *nodeFleet) syncGitHubToken(ctx context.Context, n Node) error {
 	done := make(chan struct{})
 	for {
 		prior, busy := h.tokenFlights.LoadOrStore(n.ID, done)
@@ -130,7 +130,7 @@ func (h *Control) syncGitHubToken(ctx context.Context, n Node) error {
 	return nil
 }
 
-func (h *Control) pushGitHubTokens(ctx context.Context) []string {
+func (h *nodeFleet) pushGitHubTokens(ctx context.Context) []string {
 	nodes, err := h.nodes("")
 	if err != nil {
 		return []string{"无法读取节点列表"}
@@ -163,7 +163,7 @@ func (h *Control) pushGitHubTokens(ctx context.Context) []string {
 	return pending
 }
 
-func (h *Control) releaseNotice(ctx context.Context, raw json.RawMessage) (any, error) {
+func (h *nodeFleet) releaseNotice(ctx context.Context, raw json.RawMessage) (any, error) {
 	if h.Updates == nil {
 		return nil, httpapi.NewError(503, "更新服务未就绪")
 	}
@@ -197,7 +197,7 @@ func (h *Control) releaseNotice(ctx context.Context, raw json.RawMessage) (any, 
 	return map[string]bool{"accepted": true}, nil
 }
 
-func (h *Control) syncUpdateNode(ctx context.Context, n Node) {
+func (h *nodeFleet) syncUpdateNode(ctx context.Context, n Node) {
 	if err := h.syncGitHubToken(ctx, n); err != nil {
 		return
 	}
@@ -216,7 +216,7 @@ func (h *Control) syncUpdateNode(ctx context.Context, n Node) {
 	}
 }
 
-func (h *Control) syncUpdateNodes(ctx context.Context, nodes []Node) {
+func (h *nodeFleet) syncUpdateNodes(ctx context.Context, nodes []Node) {
 	// Each node has its own timeout. A batch deadline would repeatedly starve
 	// later nodes when earlier slots are occupied by offline workers.
 	var wg sync.WaitGroup
@@ -235,7 +235,7 @@ func (h *Control) syncUpdateNodes(ctx context.Context, nodes []Node) {
 	wg.Wait()
 }
 
-func (h *Control) syncUpdateDeliveries(ctx context.Context) {
+func (h *nodeFleet) syncUpdateDeliveries(ctx context.Context) {
 	if h.Updates == nil {
 		return
 	}
@@ -249,7 +249,7 @@ func (h *Control) syncUpdateDeliveries(ctx context.Context) {
 
 // Delivery work is woken by durable receipts and the existing registry
 // heartbeat. It has no independent polling or health-check timer.
-func (h *Control) initReleaseDelivery() {
+func (h *nodeFleet) initReleaseDelivery() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.releaseCancel = cancel
 	h.releaseWake = make(chan struct{}, 1)
@@ -268,7 +268,7 @@ func (h *Control) initReleaseDelivery() {
 	h.wakeReleaseDelivery()
 }
 
-func (h *Control) wakeReleaseDelivery() {
+func (h *nodeFleet) wakeReleaseDelivery() {
 	select {
 	case h.releaseWake <- struct{}{}:
 	default:

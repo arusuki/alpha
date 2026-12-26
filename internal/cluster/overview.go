@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 )
@@ -90,17 +91,14 @@ func (h *Control) overview(r *http.Request, user platform.User) (int, any, error
 	wg.Wait()
 	// Import names and Docker labels are ownership hints, not member identities.
 	// Resolve against the central directory for every role, without loading profiles.
-	list, err := platform.Rows(h.DB.SQL, "SELECT id,username FROM members")
+	registered, err := members.IDsByUsername(h.DB.SQL)
 	if err != nil {
 		return 0, nil, err
 	}
-	registered := map[string]string{}
 	summary := map[string]*MemberSummary{}
-	for _, m := range list {
-		id, username := m["id"].(string), m["username"].(string)
-		registered[username] = id
-		// Only admins can see unused members and their management IDs.
-		if user.Role == "admin" {
+	// Only admins can see unused members and their management IDs.
+	if user.Role == "admin" {
+		for username, id := range registered {
 			summary[username] = &MemberSummary{ID: id, Username: username, Registered: true, Nodes: []MemberNode{}}
 		}
 	}

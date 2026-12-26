@@ -76,7 +76,7 @@ func TestInterconnectAcknowledgementRequiresExactPersistedConfig(t *testing.T) {
 			if force {
 				applied = old.Revision
 			}
-			f.control.linkMu.Lock()
+			f.control.links.mu.Lock()
 			err = f.db.Transaction(func(tx *sql.Tx) error {
 				if _, err := tx.Exec("INSERT INTO link_nodes(node,subnet,desired,applied,error) VALUES(?,?,?,?,'需要重试')", id, old.Subnet.String(), old.Revision, applied); err != nil {
 					return err
@@ -87,17 +87,17 @@ func TestInterconnectAcknowledgementRequiresExactPersistedConfig(t *testing.T) {
 				_, err := tx.Exec("UPDATE link_settings SET revision=?", old.Revision)
 				return err
 			})
-			f.control.linkMu.Unlock()
+			f.control.links.mu.Unlock()
 			if err != nil {
 				t.Fatal(err)
 			}
-			v, err := f.control.linkView()
+			v, err := f.control.links.linkView()
 			if err != nil {
 				t.Fatal(err)
 			}
 			n := v.Nodes[0]
 			var apiErr *httpapi.Error
-			err = f.control.deliverLink(context.Background(), n, v.config(n))
+			err = f.control.links.deliverLink(context.Background(), n, v.config(n))
 			if !errors.As(err, &apiErr) || apiErr.Status != 409 || !strings.Contains(err.Error(), "相同版本内容不一致") {
 				t.Fatal("different policy at the same version was acknowledged", err)
 			}

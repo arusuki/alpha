@@ -20,7 +20,7 @@ type nodeChoices struct {
 	Error      string               `json:"error,omitempty"`
 }
 
-func (h *Control) containerCandidates(ctx context.Context, node Node, username string) ([]containerCandidate, error) {
+func (h *memberWorkers) containerCandidates(ctx context.Context, node Node, username string) ([]containerCandidate, error) {
 	var result struct {
 		Containers []containerCandidate `json:"containers"`
 		Error      string               `json:"error"`
@@ -28,17 +28,14 @@ func (h *Control) containerCandidates(ctx context.Context, node Node, username s
 	if err := h.call(ctx, node, "GET", "/api/containers/candidates", nil, platform.User{ID: h.identity, Username: "provisioner", Role: "admin"}, &result); err != nil {
 		return nil, err
 	}
-	owners, err := platform.Rows(h.DB.SQL, "SELECT username FROM members WHERE username<>?", username)
+	registered, err := members.IDsByUsername(h.DB.SQL)
 	if err != nil {
 		return nil, err
 	}
-	registered := map[string]bool{}
-	for _, row := range owners {
-		registered[row["username"].(string)] = true
-	}
+	delete(registered, username)
 	for i := range result.Containers {
 		c := &result.Containers[i]
-		c.Claimed = c.MemberID != "" || registered[c.Owner]
+		c.Claimed = c.MemberID != "" || registered[c.Owner] != ""
 		if c.Claimed && c.ClaimedBy == "" {
 			c.ClaimedBy = c.Owner
 		}
@@ -52,7 +49,7 @@ func (h *Control) containerCandidates(ctx context.Context, node Node, username s
 	return result.Containers, nil
 }
 
-func (h *Control) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
+func (h *memberWorkers) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
 	nodes, err := h.nodes("worker")
 	if err != nil {
 		return nil, err
@@ -93,7 +90,7 @@ func (h *Control) registrationOptions(ctx context.Context, username string, perm
 	return map[string]any{"nodes": out}, nil
 }
 
-func (h *Control) checkAdoption(ctx context.Context, node Node, username, memberID, target string) (string, error) {
+func (h *memberWorkers) checkAdoption(ctx context.Context, node Node, username, memberID, target string) (string, error) {
 	candidates, err := h.containerCandidates(ctx, node, username)
 	if err != nil {
 		return "", err

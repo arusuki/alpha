@@ -33,18 +33,17 @@ func initializeProvision(tx *sql.Tx) error {
 	return err
 }
 
-func (h *Control) reserveRegistration(tx *sql.Tx, m members.Member) error {
+func (h *memberWorkers) reserveRegistration(tx *sql.Tx, m members.Member) error {
 	if err := h.Bastion.Reserve(tx, m); err != nil {
 		return err
 	}
-	nodes, err := platform.Rows(tx, "SELECT id FROM cluster_nodes WHERE kind='worker'")
+	nodes, err := workerNames(tx)
 	if err != nil {
 		return err
 	}
 	allowed := map[string]bool{}
 	count := 0
-	for _, n := range nodes {
-		id := n["id"].(string)
+	for id := range nodes {
 		allowed[id] = m.NodePermissions.Allows(id)
 		if allowed[id] {
 			count++
@@ -78,14 +77,25 @@ func resumeProvision(tx *sql.Tx) error {
 	if err := bastion.RecoverInvites(tx); err != nil {
 		return err
 	}
-	rows, err := platform.Rows(tx, `SELECT member_id FROM member_node_resources WHERE state IN ('pending','running','deleting')
- UNION SELECT k.member_id FROM member_key_sync k JOIN members m ON m.id=k.member_id
- WHERE k.state='pending' AND m.status='active'`)
+	rows, err := platform.Rows(tx, `SELECT member_id, MAX(node_work) AS node_work FROM (
+ SELECT member_id, 1 AS node_work FROM member_node_resources WHERE state IN ('pending','running','deleting')
+ UNION ALL SELECT member_id, 0 FROM member_key_sync WHERE state='pending'
+ ) GROUP BY member_id`)
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if _, err := queueMemberWork(tx, row["member_id"].(string)); err != nil {
+		id := row["member_id"].(string)
+		if row["node_work"] == int64(0) {
+			member, err := members.Lookup(tx, id)
+			if err != nil {
+				return err
+			}
+			if member.Status != "active" {
+				continue
+			}
+		}
+		if _, err := queueMemberWork(tx, id); err != nil {
 			return err
 		}
 	}
@@ -114,24 +124,37 @@ func queueMemberWork(tx *sql.Tx, id string) (bool, error) {
 }
 
 // A failed database write must not strand a pending node or key delivery.
-func finishMemberWork(db *platform.Database, id string) error {
+func finishMemberWork(db *platform.Database, id string, removing bool) error {
 	_, err := db.SQL.Exec(`UPDATE member_work SET pending=0 WHERE member_id=? AND pending=1
  AND NOT EXISTS (SELECT 1 FROM member_node_resources WHERE member_id=? AND state IN ('pending','running','deleting'))
- AND NOT EXISTS (SELECT 1 FROM member_key_sync k JOIN members m ON m.id=k.member_id WHERE k.member_id=? AND m.status='active' AND k.state='pending')`, id, id, id)
+ AND (? OR NOT EXISTS (SELECT 1 FROM member_key_sync WHERE member_id=? AND state='pending'))`, id, id, removing, id)
 	return err
 }
 
-func (h *Control) provisionMember(ctx context.Context, id string) error {
-	var name, key, status string
-	if err := h.DB.SQL.QueryRow(`SELECT m.username,m.ssh_public_key,m.status FROM members m
- JOIN member_work w ON m.id=w.member_id WHERE m.id=? AND w.pending=1`, id).Scan(&name, &key, &status); err != nil {
-		if err == sql.ErrNoRows {
-			// A queue snapshot may outlive a synchronous administrator deletion.
-			return nil
-		}
+func (h *memberWorkers) pendingMember(id string) (*members.Identity, error) {
+	tx, err := h.DB.SQL.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var pending bool
+	if err = tx.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err == sql.ErrNoRows || err == nil && !pending {
+		// A queue snapshot may outlive a synchronous administrator deletion.
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m, err := members.Lookup(tx, id)
+	return &m, err
+}
+
+func (h *memberWorkers) provisionMember(ctx context.Context, id string) error {
+	m, err := h.pendingMember(id)
+	if err != nil || m == nil {
 		return err
 	}
-	removing := status == "deleting"
+	name, key, removing := m.Username, m.SSHKey, m.Status == "deleting"
 	accessErr := h.Bastion.Apply(ctx, id, removing)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -179,7 +202,7 @@ func (h *Control) provisionMember(ctx context.Context, id string) error {
 			return errors.Join(err, syncErr)
 		}
 	}
-	return errors.Join(err, finishMemberWork(h.DB, id))
+	return errors.Join(err, finishMemberWork(h.DB, id, removing))
 }
 
 func deleteMemberRecords(db *platform.Database, id, name string) error {
@@ -204,7 +227,7 @@ func deleteMemberRecords(db *platform.Database, id, name string) error {
 }
 
 // applyMemberNode runs under exclusive member ownership and persists the result before returning.
-func (h *Control) applyMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) error {
+func (h *memberWorkers) applyMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) error {
 	if !removing {
 		if err := h.requireMemberNode(id, nodeID); err != nil {
 			persistErr := nodeTransition(h.DB.SQL.Exec("UPDATE member_node_resources SET state='failed',error=?,updated_at=? WHERE member_id=? AND node_id=? AND state IN ('pending','running')", err.Error(), platform.Now(), id, nodeID))
@@ -223,7 +246,7 @@ func (h *Control) applyMemberNode(ctx context.Context, id, nodeID, name, key str
 	if err := nodeTransition(result, err); err != nil {
 		return err
 	}
-	out, callErr := requestMemberNode(ctx, h, id, nodeID, name, key, removing)
+	out, callErr := h.requestMemberNode(ctx, id, nodeID, name, key, removing)
 	if workerBusy(callErr) {
 		return callErr
 	}
@@ -266,7 +289,7 @@ type memberNodeResult struct {
 	OK   bool   `json:"ok"`
 }
 
-func requestMemberNode(ctx context.Context, h *Control, id, nodeID, name, key string, removing bool) (memberNodeResult, error) {
+func (h *memberWorkers) requestMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) (memberNodeResult, error) {
 	method := "PUT"
 	if removing {
 		method = "DELETE"
@@ -283,7 +306,7 @@ func requestMemberNode(ctx context.Context, h *Control, id, nodeID, name, key st
 		}
 	}
 	if e == nil && !removing {
-		payload["password"], e = (&members.Store{Database: h.DB}).InitialPassword(id)
+		payload["password"], e = h.store.InitialPassword(id)
 	}
 	if e == nil {
 		callCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
@@ -299,7 +322,7 @@ func requestMemberNode(ctx context.Context, h *Control, id, nodeID, name, key st
 	return out, e
 }
 
-func (h *Control) memberResources(id string) (*memberResourceView, error) {
+func (h *memberWorkers) memberResources(id string) (*memberResourceView, error) {
 	v, err := h.readMemberResources(id)
 	if err != nil {
 		return nil, err
@@ -316,12 +339,12 @@ func (h *Control) memberResources(id string) (*memberResourceView, error) {
 
 // Keep all node metadata until the caller can determine visibility. Status
 // queries also discover administrator-assigned containers through inventory.
-func (h *Control) readMemberResources(id string) (*memberResourceView, error) {
-	status, err := memberStatus(h.DB, id)
+func (h *memberWorkers) readMemberResources(id string) (*memberResourceView, error) {
+	member, err := members.ReadIdentity(h.DB.SQL, id)
 	if err != nil {
 		return nil, err
 	}
-	permissions, err := members.ReadNodePermissions(h.DB.SQL, id)
+	permissions, err := h.store.NodePermissions(id)
 	if err != nil {
 		return nil, err
 	}
@@ -334,7 +357,7 @@ func (h *Control) readMemberResources(id string) (*memberResourceView, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	v := &memberResourceView{MemberID: id, Status: status, Access: a, Control: memberControlAccess{StatusURL: memberStatusURL(a)}, Nodes: []memberNodeResource{}}
+	v := &memberResourceView{sshKey: member.SSHKey, MemberID: id, Status: member.Status, Access: a, Control: memberControlAccess{StatusURL: memberStatusURL(a)}, Nodes: []memberNodeResource{}}
 	for rows.Next() {
 		var n memberNodeResource
 		if err = rows.Scan(&n.NodeID, &n.NodeName, &n.State, &n.ContainerID, &n.Name, &n.Port, &n.InternalIP, &n.Error, &n.Mode, &n.TargetID, &n.KeyState, &n.KeyError); err != nil {
@@ -346,7 +369,7 @@ func (h *Control) readMemberResources(id string) (*memberResourceView, error) {
 	return v, rows.Err()
 }
 
-func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request, id, action string, admin bool, actor string) (int, any, error) {
+func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.Request, id, action string, admin bool, actor string) (int, any, error) {
 	if action == "resources" && r.Method == "GET" {
 		v, e := h.memberResources(id)
 		return 200, v, e
@@ -366,7 +389,7 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 		defer h.wakeProvision()
 	}
 	defer h.endMember(id)
-	status, err := memberStatus(h.DB, id)
+	member, err := members.ReadIdentity(h.DB.SQL, id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -376,7 +399,7 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 		}
 		return 200, map[string]bool{"ok": true}, nil
 	}
-	if status != "active" {
+	if member.Status != "active" {
 		return 0, nil, httpapi.NewError(409, "使用者正在删除，不能分配新资源")
 	}
 	switch {
@@ -400,7 +423,7 @@ func (h *Control) dispatchMemberResource(w http.ResponseWriter, r *http.Request,
 	return code, v, err
 }
 
-func retryMember(h *Control, id, actor string) error {
+func (h *memberWorkers) retryMember(id, actor string) error {
 	return h.DB.Transaction(func(tx *sql.Tx) error {
 		if err := reserveNode(tx, id, members.ContainerChoice{}); err != nil {
 			return err
@@ -412,10 +435,14 @@ func retryMember(h *Control, id, actor string) error {
 	})
 }
 
-func deleteMember(ctx context.Context, h *Control, id, actor string) error {
+func (h *memberWorkers) deleteMember(ctx context.Context, id, actor string) error {
 	err := h.DB.Transaction(func(tx *sql.Tx) error {
+		member, err := members.Lookup(tx, id)
+		if err != nil {
+			return err
+		}
 		var linked bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM link_endpoints WHERE owner=(SELECT username FROM members WHERE id=?))", id).Scan(&linked); err != nil {
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM link_endpoints WHERE owner=?)", member.Username).Scan(&linked); err != nil {
 			return err
 		}
 		if linked {
@@ -429,12 +456,12 @@ func deleteMember(ctx context.Context, h *Control, id, actor string) error {
 		}
 		// Include every worker: manually created/imported containers may have
 		// this owner without a member provisioning slot on that worker.
-		nodes, err := platform.Rows(tx, "SELECT id FROM cluster_nodes WHERE kind='worker'")
+		nodes, err := workerNames(tx)
 		if err != nil {
 			return err
 		}
-		for _, node := range nodes {
-			if err = reserveNode(tx, id, members.ContainerChoice{NodeID: node["id"].(string), Mode: "create"}); err != nil {
+		for nodeID := range nodes {
+			if err = reserveNode(tx, id, members.ContainerChoice{NodeID: nodeID, Mode: "create"}); err != nil {
 				return err
 			}
 		}
@@ -451,16 +478,7 @@ func deleteMember(ctx context.Context, h *Control, id, actor string) error {
 	return nil
 }
 
-func memberStatus(db *platform.Database, id string) (string, error) {
-	var status string
-	err := db.SQL.QueryRow("SELECT status FROM members WHERE id=?", id).Scan(&status)
-	if err == sql.ErrNoRows {
-		return "", httpapi.NewError(404, "使用者不存在")
-	}
-	return status, err
-}
-
-func checkContainerChoice(ctx context.Context, h *Control, id string, req members.ContainerChoice) (bool, error) {
+func (h *memberWorkers) checkContainerChoice(ctx context.Context, id string, req members.ContainerChoice) (bool, error) {
 	if err := h.requireMemberNode(id, req.NodeID); err != nil {
 		return false, err
 	}
@@ -492,8 +510,8 @@ func checkContainerChoice(ctx context.Context, h *Control, id string, req member
 	return false, err
 }
 
-func assignMemberContainer(ctx context.Context, h *Control, id, actor string, req members.ContainerChoice) error {
-	ready, err := checkContainerChoice(ctx, h, id, req)
+func (h *memberWorkers) assignMemberContainer(ctx context.Context, id, actor string, req members.ContainerChoice) error {
+	ready, err := h.checkContainerChoice(ctx, id, req)
 	if err != nil || ready {
 		return err
 	}
@@ -503,9 +521,14 @@ func assignMemberContainer(ctx context.Context, h *Control, id, actor string, re
 	var name, key string
 	var newWork bool
 	err = h.DB.Transaction(func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT username,ssh_public_key FROM members WHERE id=? AND status='active'", id).Scan(&name, &key); err != nil {
+		m, err := members.Lookup(tx, id)
+		if err != nil {
 			return err
 		}
+		if m.Status != "active" {
+			return httpapi.NewError(409, "使用者正在删除，不能分配新资源")
+		}
+		name, key = m.Username, m.SSHKey
 		if err := reserveNode(tx, id, req); err != nil {
 			return err
 		}
@@ -522,12 +545,12 @@ func assignMemberContainer(ctx context.Context, h *Control, id, actor string, re
 	err = h.applyMemberNode(ctx, id, req.NodeID, name, key, false)
 	// Do not acknowledge unrelated work that was already pending.
 	if newWork && ctx.Err() == nil {
-		err = errors.Join(err, finishMemberWork(h.DB, id))
+		err = errors.Join(err, finishMemberWork(h.DB, id, false))
 	}
 	return err
 }
 
-func (h *Control) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
+func (h *memberProvision) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		return 0, nil, httpapi.NewError(401, "请提供本人资源令牌")

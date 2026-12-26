@@ -12,17 +12,21 @@ import (
 
 // RegistryDispatch is a narrow capability boundary: no admin or arbitrary proxy API.
 func (h *Control) RegistryDispatch(ctx context.Context, req registry.Request) (any, error) {
-	switch req.Action {
-	case "release.v1":
+	if req.Action == "release.v1" {
 		return h.releaseNotice(ctx, req.Body)
+	}
+	return h.accounts.registryRequest(ctx, req)
+}
+
+func (h *memberProvision) registryRequest(ctx context.Context, req registry.Request) (any, error) {
+	switch req.Action {
 	case "validate":
-		store := &members.Store{Database: h.DB}
-		if err := store.CheckInvitation(req.Invitation); err != nil {
+		if _, err := h.store.InvitationPermissions(req.Invitation); err != nil {
 			return nil, err
 		}
-		return store.Schema()
+		return h.store.Schema()
 	case "options":
-		permissions, err := (&members.Store{Database: h.DB}).InvitationPermissions(req.Invitation)
+		permissions, err := h.store.InvitationPermissions(req.Invitation)
 		if err != nil {
 			return nil, err
 		}
@@ -32,7 +36,7 @@ func (h *Control) RegistryDispatch(ctx context.Context, req registry.Request) (a
 		if err := json.Unmarshal(req.Body, &input); err != nil {
 			return nil, httpapi.NewError(400, "使用者标识无效")
 		}
-		return h.registrationOptions(ctx, input.Username, permissions)
+		return h.Members.Options(ctx, input.Username, permissions)
 	case "register":
 		var registration members.Registration
 		decoder := json.NewDecoder(bytes.NewReader(req.Body))

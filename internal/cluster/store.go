@@ -83,7 +83,7 @@ func (v *nodeInput) validate() error {
 	return nil
 }
 
-func (h *Control) nodes(kind string) ([]Node, error) {
+func (h *nodeFleet) nodes(kind string) ([]Node, error) {
 	rows, err := h.DB.SQL.Query("SELECT id,name,url,token,created_at,kind,internal_ip FROM cluster_nodes WHERE (?='' OR kind=?) ORDER BY created_at,id", kind, kind)
 	if err != nil {
 		return nil, err
@@ -100,7 +100,7 @@ func (h *Control) nodes(kind string) ([]Node, error) {
 	return out, rows.Err()
 }
 
-func (h *Control) node(id string) (Node, error) {
+func (h *nodeFleet) node(id string) (Node, error) {
 	var n Node
 	err := h.DB.SQL.QueryRow("SELECT id,name,url,token,created_at,kind,internal_ip FROM cluster_nodes WHERE id=?", id).Scan(&n.ID, &n.Name, &n.URL, &n.Token, &n.CreatedAt, &n.Kind, &n.InternalIP)
 	if err == sql.ErrNoRows {

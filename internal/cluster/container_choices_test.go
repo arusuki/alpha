@@ -39,7 +39,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	add(t, f, a, as, "Adopt node")
 	b, bs := worker(t, strings.Repeat("2", 32), Inventory{}, module)
 	add(t, f, b, bs, "Create node")
-	options, err := f.control.registrationOptions(context.Background(), "alice", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	options, err := f.control.accounts.registrationOptions(context.Background(), "alice", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	// Missing, duplicate, or unknown node choices must not consume the invitation.
 	for _, choices := range [][]members.ContainerChoice{nil, {{NodeID: a.ID, Mode: "create"}, {NodeID: a.ID, Mode: "create"}}, {{NodeID: a.ID, Mode: "create"}, {NodeID: strings.Repeat("3", 32), Mode: "create"}}} {
 		req.Containers = choices
-		if _, err = store.RegisterWith(req, f.control.reserveRegistration); err == nil {
+		if _, err = store.RegisterWith(req, f.control.accounts.reserveRegistration); err == nil {
 			t.Fatal("accepted invalid choices")
 		}
 	}
@@ -76,7 +76,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	}
 	req.Containers = []members.ContainerChoice{{NodeID: a.ID, Mode: "adopt", ContainerID: target}, {NodeID: b.ID, Mode: "create"}}
 	token := strings.Repeat("4", 64)
-	m, err := f.control.Members.RegisterRegistry(t.Context(), req, token)
+	m, err := f.control.accounts.Members.RegisterRegistry(t.Context(), req, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +98,14 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	if !modes["create"] || !modes["adopt"] {
 		t.Fatal("choices not forwarded")
 	}
-	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err != nil {
+	if _, err = f.control.accounts.Members.RegisterRegistry(t.Context(), req, token); err != nil {
 		t.Fatalf("same registration retry: %v", err)
 	}
 	req.Containers[0].ContainerID = occupied
-	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err == nil {
+	if _, err = f.control.accounts.Members.RegisterRegistry(t.Context(), req, token); err == nil {
 		t.Fatal("retry changed saved choice")
 	}
-	if _, err = f.control.checkAdoption(context.Background(), Node{ID: a.ID, URL: as.URL, Token: a.Token}, "alice", m.ID, occupied); err == nil {
+	if _, err = f.control.accounts.checkAdoption(context.Background(), Node{ID: a.ID, URL: as.URL, Token: a.Token}, "alice", m.ID, occupied); err == nil {
 		t.Fatal("adopted claimed candidate")
 	}
 	// Retry API must not silently change a persisted selection.

@@ -34,6 +34,7 @@ type memberNodeResource struct {
 }
 
 type memberResourceView struct {
+	sshKey   string
 	MemberID string               `json:"member_id"`
 	Status   string               `json:"status"`
 	Access   bastion.Access       `json:"access"`
@@ -61,7 +62,7 @@ var statusAPIRoute = regexp.MustCompile(`^/api/status/([a-z][a-z0-9_-]{2,31})(/c
 
 // statusPublic binds the username in both reads and applications to the login session's member.
 // The HTML shell is public; a username alone never grants access to resources.
-func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
+func (h *memberProvision) statusPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	parts := statusAPIRoute.FindStringSubmatch(r.URL.Path)
 	if parts == nil {
 		return 0, nil, httpapi.NewError(404, "接口不存在")
@@ -77,7 +78,7 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 		token, err := h.Members.Login(w, r, parts[1])
 		return 200, map[string]string{"session_token": token}, err
 	}
-	store := &members.Store{Database: h.DB}
+	store := h.store
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !bearer {
 		return 0, nil, httpapi.NewError(401, "请使用注册时设置的密码登录")
@@ -120,13 +121,9 @@ func (h *Control) statusPublic(w http.ResponseWriter, r *http.Request) (int, any
 	return h.memberStatus(r.Context(), id)
 }
 
-func (h *Control) memberStatus(ctx context.Context, id string) (int, any, error) {
+func (h *memberProvision) memberStatus(ctx context.Context, id string) (int, any, error) {
 	resources, err := h.readMemberResources(id)
 	if err != nil {
-		return 0, nil, err
-	}
-	var keys string
-	if err := h.DB.SQL.QueryRow("SELECT ssh_public_key FROM members WHERE id=?", id).Scan(&keys); err != nil {
 		return 0, nil, err
 	}
 	nodes, err := h.nodes("worker")
@@ -209,7 +206,7 @@ func (h *Control) memberStatus(ctx context.Context, id string) (int, any, error)
 			visible = append(visible, n)
 		}
 	}
-	return 200, map[string]any{"member_id": id, "username": resources.Access.Username, "ssh_public_key": keys, "control": resources.Control, "access": resources.Access, "nodes": visible, "checked_at": platform.Now()}, nil
+	return 200, map[string]any{"member_id": id, "username": resources.Access.Username, "ssh_public_key": resources.sshKey, "control": resources.Control, "access": resources.Access, "nodes": visible, "checked_at": platform.Now()}, nil
 }
 
 func memberStatusURL(a bastion.Access) string {

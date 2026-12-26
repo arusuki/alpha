@@ -184,10 +184,10 @@ func TestReleaseBlocksOnlyMatchingAttachment(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("release did not reach worker")
 	}
-	if !f.control.linkMu.TryLock() {
+	if !f.control.links.mu.TryLock() {
 		t.Fatal("proxy held interconnect lock")
 	}
-	f.control.linkMu.Unlock()
+	f.control.links.mu.Unlock()
 	requireStatus(t, f.request(t, "POST", path, map[string]string{}), 409)
 	requireStatus(t, f.request(t, "POST", link.ControlPath, linkChange{Action: "attach", Endpoint: d.ref}), 409)
 	unblock()

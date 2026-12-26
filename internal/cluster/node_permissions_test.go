@@ -31,7 +31,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	add(t, f, a, as, "Allowed")
 	b, bs := worker(t, strings.Repeat("b", 32), Inventory{}, module)
 	add(t, f, b, bs, "Forbidden")
-	store := &members.Store{Database: f.db}
+	store := f.control.accounts.store
 	p := members.NodePermissions{NodeIDs: []string{a.ID}}
 	invite, err := store.CreateInvitation("limited", 2, "admin", p)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 			choice.ContainerID = strings.Repeat("d", 64)
 		}
 		req.Containers = []members.ContainerChoice{choice}
-		if _, err = store.RegisterWith(req, f.control.reserveRegistration); err == nil {
+		if _, err = store.RegisterWith(req, f.control.accounts.reserveRegistration); err == nil {
 			t.Fatal("registered unauthorized node", mode)
 		}
 	}
@@ -67,7 +67,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	}
 	req.Containers = []members.ContainerChoice{{NodeID: a.ID, Mode: "skip"}}
 	token := strings.Repeat("e", 64)
-	m, err := f.control.Members.RegisterRegistry(t.Context(), req, token)
+	m, err := f.control.accounts.Members.RegisterRegistry(t.Context(), req, token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,11 +75,11 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	if allocations.Load() != 0 {
 		t.Fatal("skip allocated a container")
 	}
-	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err != nil {
+	if _, err = f.control.accounts.Members.RegisterRegistry(t.Context(), req, token); err != nil {
 		t.Fatal("idempotent skip registration", err)
 	}
 	req.Containers[0].Mode = "create"
-	if _, err = f.control.Members.RegisterRegistry(t.Context(), req, token); err == nil {
+	if _, err = f.control.accounts.Members.RegisterRegistry(t.Context(), req, token); err == nil {
 		t.Fatal("retry changed registration")
 	}
 	awaitIdle(t, f, m.ID)
@@ -100,9 +100,19 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	}
 	path := "/api/members/" + m.ID + "/node-permissions"
 	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{NodeIDs: []string{strings.Repeat("9", 32)}}), 400)
+	if _, err = f.db.SQL.Exec("CREATE TRIGGER reject_permission_audit BEFORE INSERT ON audit WHEN NEW.action='member.node_permissions' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{NodeIDs: []string{}}), 500)
+	if err := f.control.accounts.requireMemberNode(m.ID, a.ID); err != nil {
+		t.Fatal("rolled-back permission write took effect", err)
+	}
+	if _, err = f.db.SQL.Exec("DROP TRIGGER reject_permission_audit"); err != nil {
+		t.Fatal(err)
+	}
 	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{NodeIDs: []string{}}), 200)
 	requireStatus(t, selfCall(f, "POST", "/api/members/me/containers", token, map[string]string{"node_id": a.ID, "mode": "create"}), 403)
-	resources, err := f.control.memberResources(m.ID)
+	resources, err := f.control.accounts.memberResources(m.ID)
 	if err != nil || len(resources.Nodes) != 1 || resources.Nodes[0].Allowed || resources.Nodes[0].ContainerID == "" {
 		t.Fatal("revocation lost existing container", resources, err)
 	}
@@ -112,11 +122,11 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	if _, err = f.db.SQL.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,?,'pending',?)", m.ID, b.ID, platform.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.control.beginMember(t.Context(), m.ID); err != nil {
+	if _, err := f.control.accounts.beginMember(t.Context(), m.ID); err != nil {
 		t.Fatal(err)
 	}
-	err = f.control.applyMemberNode(context.Background(), m.ID, b.ID, "alice", resourceTestKey, false)
-	f.control.endMember(m.ID)
+	err = f.control.accounts.applyMemberNode(context.Background(), m.ID, b.ID, "alice", resourceTestKey, false)
+	f.control.accounts.endMember(m.ID)
 	if err == nil || allocations.Load() != 1 {
 		t.Fatal("revoked queued allocation reached worker", err)
 	}
@@ -125,26 +135,26 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 		t.Fatal("revoked work was not marked failed", err)
 	}
 	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{AllNodes: true, NodeIDs: []string{}}), 200)
-	if err = f.control.requireMemberNode(m.ID, b.ID); err != nil {
+	if err = f.control.accounts.requireMemberNode(m.ID, b.ID); err != nil {
 		t.Fatal("grant did not take effect", err)
 	}
 	// Invitation permissions are copied at registration, independently of later edits or deletion.
 	if err = store.DeleteInvitation(invite.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.control.requireMemberNode(m.ID, b.ID); err != nil {
+	if err = f.control.accounts.requireMemberNode(m.ID, b.ID); err != nil {
 		t.Fatal("invitation deletion removed member permissions", err)
 	}
 }
 
 func TestRegistrationWithNoAuthorizedNodes(t *testing.T) {
 	f := setup(t)
-	store := &members.Store{Database: f.db}
+	store := f.control.accounts.store
 	i, err := store.CreateInvitation("no containers", 1, "admin", members.NodePermissions{NodeIDs: []string{}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := f.control.Members.RegisterRegistry(t.Context(), members.Registration{Username: "alice", Password: "Member-password-123", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}, Containers: []members.ContainerChoice{}}, strings.Repeat("a", 64))
+	m, err := f.control.accounts.Members.RegisterRegistry(t.Context(), members.Registration{Username: "alice", Password: "Member-password-123", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}, Containers: []members.ContainerChoice{}}, strings.Repeat("a", 64))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +233,40 @@ func TestRevokedManualContainerPreservesNodeMetadata(t *testing.T) {
 	}
 	if len(resources.Nodes) != 0 {
 		t.Fatal("resource response exposed unauthorized unallocated nodes", resources.Nodes)
+	}
+}
+
+func TestPermissionDirectoryRejectsRegistryAndShowsRemovedWorker(t *testing.T) {
+	f := setup(t)
+	w, s := worker(t, strings.Repeat("a", 32), Inventory{}, nil)
+	add(t, f, w, s, "permitted-worker")
+	registryID := strings.Repeat("b", 32)
+	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,'unused',0,'registry','')", registryID, "never-a-worker", "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	store := f.control.accounts.store
+	if _, err := store.CreateInvitation("invalid", 1, "admin", members.NodePermissions{NodeIDs: []string{registryID}}); err == nil {
+		t.Fatal("granted a registry as worker")
+	}
+	rows, err := store.Invitations()
+	if err != nil || len(rows) != 0 {
+		t.Fatal("failed grant persisted", rows, err)
+	}
+	if _, err = store.CreateInvitation("valid", 1, "admin", members.NodePermissions{NodeIDs: []string{w.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		view := f.request(t, "GET", "/admin/member-invitations", nil)
+		requireStatus(t, view, http.StatusOK)
+		if !strings.Contains(view.Body.String(), want) || strings.Contains(view.Body.String(), w.Token) {
+			t.Fatal("invalid invitation node list", want)
+		}
+	}
+	check("permitted-worker")
+	requireStatus(t, f.request(t, "DELETE", "/api/cluster/nodes/"+w.ID, nil), http.StatusOK)
+	check("已移除节点")
+	if _, err = store.CreateInvitation("stale", 1, "admin", members.NodePermissions{NodeIDs: []string{w.ID}}); err == nil {
+		t.Fatal("removed worker granted by stale invitation view")
 	}
 }

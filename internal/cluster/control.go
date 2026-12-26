@@ -5,12 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -21,40 +18,23 @@ import (
 	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
-	"project-alpha/internal/registry"
 	"project-alpha/internal/updates"
 
 	link "project-alpha/internal/interconnect"
 )
 
 type Control struct {
-	closeOnce     sync.Once
-	linkMutations sync.Map        // link.Ref being deleted, released or reassigned
-	linkRetries   map[string]bool // protected by linkMu
-	linkWake      chan struct{}
-	linkMu        sync.Mutex
-	linkCancel    context.CancelFunc
-	linkDone      chan struct{}
+	*nodeFleet
+	accounts      *memberProvision
+	links         *linkController
 	Mihomo        *mihomo.Control
 	mihomoLocal   *mihomo.Manager
-	Updates       *updates.Manager
-	tokenFlights  sync.Map
-	failedTokens  sync.Map
-	releaseWake   chan struct{}
-	releaseCancel context.CancelFunc
-	releaseDone   chan struct{}
-	identity      string
+	closeOnce     sync.Once
+	lockfile      *os.File
 	nodeMu        sync.Mutex
 	nodesClosed   bool
 	registryMu    sync.Mutex
 	registryLinks map[string]*registryLink
-	Bastion       *bastion.Handler
-	memberProvision
-	lockfile  *os.File
-	DB        *platform.Database
-	Members   *members.Handler
-	client    *http.Client
-	transport *http.Transport
 }
 
 func NewControl(db *platform.Database) (*Control, error) {
@@ -78,11 +58,14 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	h := &Control{identity: identity, Updates: updateManager, DB: db, lockfile: lock, transport: transport, client: &http.Client{
+	fleet := &nodeFleet{identity: identity, Updates: updateManager, DB: db, transport: transport, client: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
-	if err := h.initProvision(); err != nil {
+	h := &Control{nodeFleet: fleet, lockfile: lock}
+	h.accounts, err = newMemberProvision(fleet)
+	if err != nil {
+		updateManager.Close()
 		transport.CloseIdleConnections()
 		lock.Close()
 		return nil, err
@@ -111,22 +94,16 @@ func NewControl(db *platform.Database) (*Control, error) {
 		}
 		return h.call(ctx, n, method, path, body, platform.User{ID: h.identity, Username: "mihomo-control", Role: "admin"}, out)
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	h.linkCancel = cancel
-	h.linkDone = make(chan struct{})
-	h.linkRetries = make(map[string]bool)
-	h.linkWake = make(chan struct{}, 1)
-	go h.linkRecovery(ctx)
+	h.links = newLinkController(fleet)
 	return h, nil
 }
 
 func (h *Control) Close() { h.closeOnce.Do(h.shutdown) }
 
 func (h *Control) shutdown() {
-	h.stopProvision()
-	if h.linkCancel != nil {
-		h.linkCancel()
-		<-h.linkDone
+	h.accounts.stopProvision()
+	if h.links != nil {
+		h.links.close()
 	}
 	if h.Mihomo != nil {
 		h.Mihomo.Close()
@@ -146,51 +123,18 @@ func (h *Control) shutdown() {
 	h.lockfile.Close()
 }
 
-func authenticate(r *http.Request, n Node, user platform.User) {
-	r.Header.Set("Authorization", "Bearer "+n.Token)
-	r.Header.Set("X-Alpha-Node", n.ID)
-	raw, _ := json.Marshal(user)
-	r.Header.Set("X-Alpha-User", string(raw))
-}
-
-func (h *Control) probe(ctx context.Context, n Node) (Info, error) {
-	info, err := h.nodeInfo(ctx, n)
-	if err == nil && n.ID != "" && info.ID == n.ID && info.ManagementProtocol == updates.Protocol {
-		_, pending := h.failedTokens.Load(n.ID)
-		if pending || len(h.Updates.PendingForNode(n.ID)) > 0 {
-			h.wakeReleaseDelivery()
-		}
-	}
-	return info, err
-}
-
-func (h *Control) nodeInfo(ctx context.Context, n Node) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var info Info
-	path, protocol := "/api/worker/info", Protocol
-	if n.Kind == "registry" {
-		path, protocol = registry.InfoPath, registry.Protocol
-	}
-	err := h.call(ctx, n, "GET", path, nil, platform.User{}, &info)
-	if err == nil && (info.Mode != n.Kind || (info.Protocol != protocol && info.ManagementProtocol != updates.Protocol) || !identifier.MatchString(info.ID)) {
-		err = httpapi.NewError(409, "目标不是支持当前协议的 "+n.Kind)
-	}
-	return info, err
-}
-
 func (h *Control) ShareEntrance(host, port string) (bool, error) {
 	return bastion.ShareEntrance(h.DB.SQL, host, port)
 }
 
 func (h *Control) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	if strings.HasPrefix(r.URL.Path, "/api/status/") {
-		return h.statusPublic(w, r)
+		return h.accounts.statusPublic(w, r)
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/members/me/") {
-		return h.memberPublic(w, r)
+		return h.accounts.memberPublic(w, r)
 	}
-	return h.Members.DispatchPublic(w, r)
+	return h.accounts.Members.DispatchPublic(w, r)
 }
 
 func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -204,28 +148,28 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		return h.updateDispatch(w, r, user)
 	}
 	if bastion.IsRoute(r.URL.Path) {
-		return h.Bastion.Dispatch(w, r, user)
+		return h.accounts.Bastion.Dispatch(w, r, user)
 	}
 	if id, action, ok := memberAdminRoute(r.URL.Path); ok {
 		if user.Role != "admin" {
 			return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 		}
 		if action == "node-permissions" {
-			return h.memberNodePermissions(w, r, id, user.Username)
+			return h.accounts.memberNodePermissions(w, r, id, user.Username)
 		}
 		if action == "password" {
-			return h.resetMemberPassword(w, r, id, user)
+			return h.accounts.resetMemberPassword(w, r, id, user)
 		}
-		return h.dispatchMemberResource(w, r, id, action, true, user.Username)
+		return h.accounts.dispatchMemberResource(w, r, id, action, true, user.Username)
 	}
 	if members.IsRoute(r.URL.Path) {
-		return h.Members.Dispatch(w, r, user)
+		return h.accounts.Members.Dispatch(w, r, user)
 	}
 	if r.Method != "GET" && user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
 	if r.URL.Path == link.ControlPath {
-		return h.linkDispatch(w, r, user)
+		return h.links.dispatch(w, r, user)
 	}
 	if r.URL.Path == "/api/cluster/overview" && r.Method == "GET" {
 		return h.overview(r, user)
@@ -339,23 +283,21 @@ func proxyOperation(h *Control, w http.ResponseWriter, r *http.Request, user pla
 	}
 	if container != "" {
 		ref := link.Ref{Node: n.ID, Container: container}
-		if _, busy := h.linkMutations.LoadOrStore(ref, true); busy {
+		if _, busy := h.links.mutations.LoadOrStore(ref, true); busy {
 			return httpapi.NewError(409, "容器正在修改，请稍后重试")
 		}
-		defer h.linkMutations.Delete(ref)
-		h.linkMu.Lock()
-		err = h.checkLinkEndpoint(n.ID, container)
-		h.linkMu.Unlock()
+		defer h.links.mutations.Delete(ref)
+		err = h.links.checkLinkEndpoint(n.ID, container)
 		if err != nil {
 			return err
 		}
 	}
 	if owner != "" {
-		member, ctx, err := h.validateOwner(r.Context(), owner, n.ID)
+		member, ctx, err := h.accounts.validateOwner(r.Context(), owner, n.ID)
 		if err != nil {
 			return err
 		}
-		defer h.endMember(member)
+		defer h.accounts.endMember(member)
 		r = r.WithContext(ctx)
 	}
 	h.proxy(w, r, n, path, user)
@@ -498,95 +440,4 @@ func proxyOwner(w http.ResponseWriter, r *http.Request, path string) (owner, con
 		return "", "", httpapi.NewError(400, "请选择总控已登记的所属用户")
 	}
 	return owner, "", nil
-}
-
-func (h *Control) validateOwner(ctx context.Context, owner, nodeID string) (string, context.Context, error) {
-	var id string
-	err := h.DB.SQL.QueryRow("SELECT id FROM members WHERE username=? AND status='active'", owner).Scan(&id)
-	if err == sql.ErrNoRows {
-		return "", nil, httpapi.NewError(400, "所属用户必须是总控已登记的使用者标识")
-	}
-	if err != nil {
-		return "", nil, err
-	}
-	ctx, err = h.beginMember(ctx, id)
-	if err != nil {
-		return "", nil, err
-	}
-	status, err := memberStatus(h.DB, id)
-	if err == nil && status != "active" {
-		err = httpapi.NewError(409, "使用者正在删除")
-	}
-	if err == nil {
-		err = h.requireMemberNode(id, nodeID)
-	}
-	if err != nil {
-		h.endMember(id)
-		return "", nil, err
-	}
-	return id, ctx, nil
-}
-
-func (h *Control) proxy(w http.ResponseWriter, r *http.Request, n Node, path string, user platform.User) {
-	target, _ := url.Parse(n.URL)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	// Revoke long-running operations when the session or node changes.
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				session, err := h.DB.Session(httpapi.SessionToken(r))
-				current, nodeErr := h.node(n.ID)
-				if err != nil || session.User != user || nodeErr != nil || current.URL != n.URL || current.Token != n.Token {
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	transport := h.transport
-	if strings.HasPrefix(path, "/api/containers/services/") && r.Method != "GET" {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
-		transport = h.transport.Clone()
-		transport.ResponseHeaderTimeout = 5*time.Minute + 10*time.Second
-		defer transport.CloseIdleConnections()
-	}
-	proxy := httputil.ReverseProxy{
-		Transport: transport,
-		Rewrite: func(p *httputil.ProxyRequest) {
-			p.Out.URL.Scheme = target.Scheme
-			p.Out.URL.Host = target.Host
-			p.Out.URL.Path = path
-			p.Out.URL.RawPath = ""
-			p.Out.Host = target.Host
-			// Only operational headers cross the trust boundary.
-			p.Out.Header = make(http.Header)
-			for _, key := range []string{"Content-Type", "Accept"} {
-				if v := p.In.Header.Get(key); v != "" {
-					p.Out.Header.Set(key, v)
-				}
-			}
-			authenticate(p.Out, n, user)
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			resp.Header.Del("Set-Cookie")
-			if resp.StatusCode == http.StatusUnauthorized {
-				return fmt.Errorf("worker authentication rejected")
-			}
-			resp.Header.Del("Location")
-			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				return fmt.Errorf("worker redirect rejected")
-			}
-			return nil
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			writeError(w, httpapi.NewError(502, "节点请求失败，请检查节点连接；修改操作请刷新核实结果后再重试"))
-		},
-	}
-	proxy.ServeHTTP(w, r.WithContext(ctx))
 }

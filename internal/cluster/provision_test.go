@@ -186,7 +186,7 @@ func TestMemberSelfServiceRetryIsolationAndUnassign(t *testing.T) {
 		}
 	}
 	requireStatus(t, f.request(t, "GET", "/api/members/"+alice+"/resources", nil), 404)
-	if err := f.control.provisionMember(context.Background(), alice); err != nil {
+	if err := f.control.accounts.provisionMember(context.Background(), alice); err != nil {
 		t.Fatalf("stale queue entry failed after deletion: %v", err)
 	}
 	response = selfCall(f, "GET", "/api/members/me/resources", bobToken, nil)
@@ -203,7 +203,7 @@ func TestRegistrationReservesResourcesAtomically(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.reserveRegistration)
+	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.reserveRegistration)
 	if e == nil {
 		t.Fatal("expected failure")
 	}
@@ -247,12 +247,12 @@ func TestMemberDeletionIncludesWorkersWithoutProvisioningSlots(t *testing.T) {
 
 func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	f := setup(t)
-	f.control.stopProvision()
+	f.control.accounts.stopProvision()
 	// An interrupted pending item must survive close/reopen. No external resources
 	// are needed to verify that failures become explicit and the unique slot stays.
 	store := &members.Store{Database: f.db}
 	invite, _ := store.CreateInvitation("restart", 1, "admin", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
-	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.reserveRegistration)
+	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.reserveRegistration)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -267,7 +267,7 @@ func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	defer next.Close()
 	f.control = next
 	awaitIdle(t, f, m.ID)
-	a, e := next.Bastion.Access(m.ID)
+	a, e := next.accounts.Bastion.Access(m.ID)
 	if e != nil || a.InviteState != "unknown" {
 		t.Fatalf("%+v %v", a, e)
 	}
@@ -315,14 +315,14 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	f := setup(t)
 	id, _ := registerResource(t, f, "alice")
 	awaitIdle(t, f, id)
-	f.control.stopProvision()
+	f.control.accounts.stopProvision()
 	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES('node','node','http://localhost','token',0,'worker','10.0.0.1'); INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Transaction(resumeProvision); err == nil {
 		t.Fatal("failed queue write accepted")
 	}
-	a, err := f.control.Bastion.Access(id)
+	a, err := f.control.accounts.Bastion.Access(id)
 	if err != nil || a.InviteState != "creating" {
 		t.Fatal("partial recovery", a, err)
 	}
@@ -338,7 +338,7 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	if err = f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || pending != 1 {
 		t.Fatal(pending, err)
 	}
-	a, err = f.control.Bastion.Access(id)
+	a, err = f.control.accounts.Bastion.Access(id)
 	if err != nil || a.InviteState != "unknown" {
 		t.Fatal(a, err)
 	}
@@ -355,7 +355,7 @@ func TestSharedRegistrationWriter(t *testing.T) {
 	req := members.Registration{Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}
 	token := platform.RandomHex(32)
 	register := func(ctx context.Context) (members.Member, error) {
-		return f.control.Members.RegisterRegistry(ctx, req, token)
+		return f.control.accounts.Members.RegisterRegistry(ctx, req, token)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -441,7 +441,7 @@ func TestBackgroundRetryIsolatesMembers(t *testing.T) {
 	if _, err := f.control.RegistryDispatch(t.Context(), registry.Request{Action: "retry", Token: token}); !errors.As(err, &conflict) || conflict.Status != 409 {
 		t.Fatal("registry bypassed active member", err)
 	}
-	f.control.wakeProvision()
+	f.control.accounts.wakeProvision()
 	requireStatus(t, f.request(t, "DELETE", "/api/members/"+id, map[string]string{}), 409)
 	requireStatus(t, f.request(t, "PUT", "/api/members/"+id+"/node-permissions", members.NodePermissions{NodeIDs: []string{}}), 409)
 	bob, _ := registerResource(t, f, "bob")
@@ -471,16 +471,16 @@ func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
 		return 404, nil, nil
 	}))
 	add(t, f, w, s, "node")
-	ctx, err := f.control.beginMember(t.Context(), id)
+	ctx, err := f.control.accounts.beginMember(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	func() {
-		defer f.control.endMember(id)
+		defer f.control.accounts.endMember(id)
 		if _, err := f.db.SQL.Exec("INSERT INTO member_key_sync VALUES(?,?,'pending',''); UPDATE member_work SET pending=1 WHERE member_id=?", id, w.ID, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.control.submit(ctx, memberJob{id: id, actor: id, action: assignContainer, choice: members.ContainerChoice{NodeID: w.ID, Mode: "create"}}); err != nil {
+		if err := f.control.accounts.submit(ctx, memberJob{id: id, actor: id, action: assignContainer, choice: members.ContainerChoice{NodeID: w.ID, Mode: "create"}}); err != nil {
 			t.Fatal(err)
 		}
 		var pending bool
@@ -488,7 +488,7 @@ func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
 			t.Fatal("assignment consumed pending work", pending, err)
 		}
 	}()
-	f.control.wakeProvision()
+	f.control.accounts.wakeProvision()
 	awaitIdle(t, f, id)
 	if puts.Load() != 1 || patches.Load() != 1 {
 		t.Fatal(puts.Load(), patches.Load())
@@ -631,7 +631,7 @@ func TestAssignmentWriteFailureKeepsWorkRecoverable(t *testing.T) {
 	if _, err := f.db.SQL.Exec("DROP TRIGGER fail_ready"); err != nil {
 		t.Fatal(err)
 	}
-	f.control.wakeProvision()
+	f.control.accounts.wakeProvision()
 	awaitIdle(t, f, id)
 	awaitResource(t, f, id, w.ID, "ready")
 	before := calls.Load()
@@ -664,7 +664,7 @@ func TestBusyWorkerKeepsAllocationQueued(t *testing.T) {
 		t.Fatal("no attempt")
 	}
 	busy.Store(false)
-	f.control.wakeProvision()
+	f.control.accounts.wakeProvision()
 	awaitResource(t, f, id, w.ID, "ready")
 	awaitIdle(t, f, id)
 }

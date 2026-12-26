@@ -25,7 +25,7 @@ import (
 type object = map[string]any
 
 func testMemberHandler(s *Store) *Handler {
-	return NewHandler(s.Database, func(ctx context.Context, req Registration, token string) (Member, error) {
+	return NewHandler(s, func(ctx context.Context, req Registration, token string) (Member, error) {
 		if err := ctx.Err(); err != nil {
 			return Member{}, err
 		}
@@ -40,7 +40,7 @@ func testStore(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.SQL.Close() })
-	return &Store{db}
+	return &Store{Database: db}
 }
 
 func rawProfile(v object) map[string]json.RawMessage {
@@ -144,7 +144,7 @@ func TestRegistrationQuotaValidationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.SQL.Close()
-	other := &Store{db}
+	other := &Store{Database: db}
 	members, err := other.Members()
 	if err != nil || len(members) != 2 || len(members[0].Schema.Fields) != 3 || members[0].Schema.Fields[0].Label != "姓名" {
 		t.Fatalf("lost registration snapshot: %+v %v", members, err)
@@ -178,7 +178,7 @@ func TestInvitationCodeEncryptionAndAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.SQL.Close()
-	code, err := (&Store{db}).InvitationCode(i.ID)
+	code, err := (&Store{Database: db}).InvitationCode(i.ID)
 	if err != nil || code != i.Code {
 		t.Fatalf("cannot recover code after reopening: %v", err)
 	}
@@ -404,7 +404,8 @@ func TestInvitationDeletion(t *testing.T) {
 			}
 			_, err = s.InvitationCode(i.ID)
 			expectError(t, err, 400)
-			expectError(t, s.CheckInvitation(i.Code), 400)
+			_, err = s.InvitationPermissions(i.Code)
+			expectError(t, err, 400)
 			expectError(t, s.DeleteInvitation(i.ID, "editor"), 404)
 			_, err = s.RegisterWith(req, nil)
 			expectError(t, err, 400)
@@ -438,7 +439,7 @@ func TestInvitationDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer db.SQL.Close()
-			after, err = (&Store{db}).Members()
+			after, err = (&Store{Database: db}).Members()
 			if err != nil || httpapi.JSONText(before) != httpapi.JSONText(after) {
 				t.Fatalf("lost members after reopening: %+v %v", after, err)
 			}
@@ -502,7 +503,7 @@ func TestConcurrentQuotaAndTransactionalRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer second.SQL.Close()
-	stores := []*Store{s, {second}}
+	stores := []*Store{s, {Database: second}}
 	i, err := s.CreateInvitation("concurrent", 3, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
 	if err != nil {
 		t.Fatal(err)

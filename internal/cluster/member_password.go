@@ -18,7 +18,7 @@ type memberPasswordNodeResult struct {
 	containers.PasswordResetResult
 }
 
-func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
+func (h *memberProvision) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "不支持该方法")
 	}
@@ -34,14 +34,14 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 	if err != nil {
 		return 0, nil, err
 	}
-	store := &members.Store{Database: h.DB}
+	store := h.store
 	// Save first: sessions are revoked atomically and future provisioning uses the
 	// new password. Existing container failures are returned explicitly for retry.
 	if err := store.ResetPassword(id, req.Password, user.Username); err != nil {
 		return 0, nil, err
 	}
-	var username string
-	if err := h.DB.SQL.QueryRow("SELECT username FROM members WHERE id=?", id).Scan(&username); err != nil {
+	member, err := members.ReadIdentity(h.DB.SQL, id)
+	if err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 55*time.Second)
@@ -60,7 +60,7 @@ func (h *Control) resetMemberPassword(w http.ResponseWriter, r *http.Request, id
 				result.Errors = append(result.Errors, "节点密码重置超时，结果未确认，请使用相同密码重试")
 				return
 			}
-			err := h.call(ctx, node, "POST", httpapi.MemberContainerPrefix+id+"/password", map[string]string{"username": username, "password": req.Password}, user, &result.PasswordResetResult)
+			err := h.call(ctx, node, "POST", httpapi.MemberContainerPrefix+id+"/password", map[string]string{"username": member.Username, "password": req.Password}, user, &result.PasswordResetResult)
 			if err != nil {
 				result.OK = false
 				result.Errors = append(result.Errors, err.Error())

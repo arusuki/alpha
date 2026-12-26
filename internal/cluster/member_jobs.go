@@ -15,7 +15,15 @@ import (
 	"project-alpha/internal/platform"
 )
 
+type memberWorkers struct {
+	*nodeFleet
+	store   *members.Store
+	Bastion *bastion.Handler
+}
+
 type memberProvision struct {
+	memberWorkers
+	Members         *members.Handler
 	mu              sync.Mutex
 	active          map[string]context.CancelFunc
 	running         sync.WaitGroup
@@ -73,14 +81,17 @@ func (p *memberProvision) endMember(id string) {
 	p.running.Done()
 }
 
-func (h *Control) initProvision() error {
-	h.Bastion = bastion.NewHandler(h.DB)
-	h.Members = members.NewHandler(h.DB, h.registerMember)
+func newMemberProvision(fleet *nodeFleet) (*memberProvision, error) {
+	h := &memberProvision{memberWorkers: memberWorkers{
+		nodeFleet: fleet, store: &members.Store{Database: fleet.DB, Workers: workerNames},
+		Bastion: bastion.NewHandler(fleet.DB),
+	}}
+	h.Members = members.NewHandler(h.store, h.registerMember)
 	h.Members.Options = h.registrationOptions
 	h.provisionWake = make(chan struct{}, 1)
 	h.active = make(map[string]context.CancelFunc)
 	if err := h.DB.Transaction(resumeProvision); err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.provisionCancel = cancel
@@ -92,7 +103,7 @@ func (h *Control) initProvision() error {
 		go h.serveMemberJobs(ctx)
 	}
 	go h.provisionLoop(ctx, h.DB.SQL)
-	return nil
+	return h, nil
 }
 
 func (p *memberProvision) wakeProvision() {
@@ -156,7 +167,7 @@ func (p *memberProvision) submit(ctx context.Context, job memberJob) error {
 	return <-job.result
 }
 
-func (h *Control) serveMemberJobs(ctx context.Context) {
+func (h *memberProvision) serveMemberJobs(ctx context.Context) {
 	defer h.running.Done()
 	for {
 		select {
@@ -173,7 +184,7 @@ func (h *Control) serveMemberJobs(ctx context.Context) {
 	}
 }
 
-func (job memberJob) apply(h *Control) error {
+func (job memberJob) apply(h *memberProvision) error {
 	if err := job.ctx.Err(); err != nil {
 		return err
 	}
@@ -188,7 +199,7 @@ func (job memberJob) apply(h *Control) error {
 		return h.provisionMember(ctx, job.id)
 	case registerAccount:
 		reg := job.registration
-		store := members.Store{Database: h.DB}
+		store := h.store
 		var err error
 		if reg.token == "" {
 			reg.member, err = store.RegisterWith(reg.request, h.reserveRegistration)
@@ -197,13 +208,13 @@ func (job memberJob) apply(h *Control) error {
 		}
 		return err
 	case retryResources:
-		return retryMember(h, job.id, job.actor)
+		return h.retryMember(job.id, job.actor)
 	case assignContainer:
-		return assignMemberContainer(job.ctx, h, job.id, job.actor, job.choice)
+		return h.assignMemberContainer(job.ctx, job.id, job.actor, job.choice)
 	case removeMember:
-		return deleteMember(job.ctx, h, job.id, job.actor)
+		return h.deleteMember(job.ctx, job.id, job.actor)
 	case changeKeys:
-		return updateMemberKeys(h, job.id, job.keys)
+		return h.updateMemberKeys(job.id, job.keys)
 	default:
 		return errors.New("无效的使用者资源操作")
 	}

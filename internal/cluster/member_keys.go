@@ -11,7 +11,7 @@ import (
 	"project-alpha/internal/platform"
 )
 
-func (h *Control) changeMemberKeys(w http.ResponseWriter, r *http.Request, id string) (int, any, error) {
+func (h *memberProvision) changeMemberKeys(w http.ResponseWriter, r *http.Request, id string) (int, any, error) {
 	var req struct {
 		SSHKey string `json:"ssh_public_key"`
 	}
@@ -27,7 +27,7 @@ func (h *Control) changeMemberKeys(w http.ResponseWriter, r *http.Request, id st
 	return 202, map[string]bool{"ok": true}, nil
 }
 
-func updateMemberKeys(h *Control, id, keys string) error {
+func (h *memberWorkers) updateMemberKeys(id, keys string) error {
 	return h.Bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
 		// Include administrator-assigned containers on workers without a provisioning slot.
 		if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state)
@@ -44,7 +44,7 @@ func updateMemberKeys(h *Control, id, keys string) error {
 
 // Persist definitive worker failures for manual retry. Return only unfinished
 // deliveries so the member stays queued when a worker is busy or SQLite fails.
-func (h *Control) syncMemberKeys(ctx context.Context, id, username, keys string) error {
+func (h *memberWorkers) syncMemberKeys(ctx context.Context, id, username, keys string) error {
 	rows, err := platform.Rows(h.DB.SQL, "SELECT node_id FROM member_key_sync WHERE member_id=? AND state<>'ready'", id)
 	if err != nil {
 		return err

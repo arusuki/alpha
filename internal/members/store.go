@@ -33,7 +33,10 @@ func Initialize(tx *sql.Tx) error {
 }
 
 type (
-	Store struct{ *platform.Database }
+	Store struct {
+		*platform.Database
+		Workers func(*sql.Tx) (map[string]string, error)
+	}
 	Field struct {
 		Key      string   `json:"key"`
 		Label    string   `json:"label"`
@@ -73,19 +76,26 @@ type Invitation struct {
 	CreatedAt       float64         `json:"created_at"`
 	Code            string          `json:"code,omitempty"`
 }
-type queryRower interface{ QueryRow(string, ...any) *sql.Row }
 
-func readSchema(q queryRower) (Schema, error) {
+func readSchema(tx *sql.Tx) (Schema, error) {
 	var s Schema
 	var raw string
-	err := q.QueryRow("SELECT revision,fields FROM member_registration_schema WHERE id=1").Scan(&s.Revision, &raw)
+	err := tx.QueryRow("SELECT revision,fields FROM member_registration_schema WHERE id=1").Scan(&s.Revision, &raw)
 	if err != nil {
 		return s, err
 	}
 	err = json.Unmarshal([]byte(raw), &s.Fields)
 	return s, err
 }
-func (s *Store) Schema() (Schema, error) { return readSchema(s.SQL) }
+
+func (s *Store) Schema() (Schema, error) {
+	tx, err := s.SQL.Begin()
+	if err != nil {
+		return Schema{}, err
+	}
+	defer tx.Rollback()
+	return readSchema(tx)
+}
 
 var (
 	fieldKey    = regexp.MustCompile(`^[a-z][a-z0-9_]{0,47}$`)
@@ -178,19 +188,6 @@ func (s *Store) InvitationCode(id string) (string, error) {
 	return code, nil
 }
 
-// CheckInvitation never consumes a slot; RegisterWith rechecks it transactionally.
-func (s *Store) CheckInvitation(code string) error {
-	if !codePattern.MatchString(code) {
-		return httpapi.NewError(400, "邀请码无效或已失效")
-	}
-	var id string
-	err := s.SQL.QueryRow("SELECT id FROM member_invitations WHERE code_hash=? AND revoked=0 AND used<quota", hashCode(code)).Scan(&id)
-	if err == sql.ErrNoRows {
-		return httpapi.NewError(400, "邀请码无效或已失效")
-	}
-	return err
-}
-
 func (s *Store) CreateInvitation(label string, quota int, actor string, permissions NodePermissions) (Invitation, error) {
 	label = strings.TrimSpace(label)
 	i := Invitation{NodePermissions: permissions, ID: platform.RandomHex(16), Label: label, Quota: quota, Remaining: quota, Status: "active", CreatedBy: actor, CreatedAt: platform.Now(), Code: platform.RandomHex(24)}
@@ -198,7 +195,7 @@ func (s *Store) CreateInvitation(label string, quota int, actor string, permissi
 		return Invitation{}, httpapi.NewError(400, "quota 必须为 1–100000 的整数，备注最多 100 个字符")
 	}
 	err := s.Transaction(func(tx *sql.Tx) error {
-		if err := permissions.ValidateNodes(tx); err != nil {
+		if err := s.validateNodes(tx, permissions); err != nil {
 			return err
 		}
 		var existing bool
@@ -395,8 +392,8 @@ func prepareMember(req Registration) (Member, error) {
 
 func previousRegistration(tx *sql.Tx, token string, req Registration, expected Member) (*Member, error) {
 	var previous Member
-	var profile, schema, invitationHash, previousPassword, previousContainers string
-	err := tx.QueryRow(`SELECT id,username,profile,registration_schema,ssh_public_key,status,invitation_id,created_at,invitation_code_hash,password_hash,registration_containers FROM members WHERE resource_token_hash=?`, hashCode(token)).Scan(&previous.ID, &previous.Username, &profile, &schema, &previous.SSHKey, &previous.Status, &previous.InvitationID, &previous.CreatedAt, &invitationHash, &previousPassword, &previousContainers)
+	var profile, schema, invitationHash, previousPassword, previousContainers, permissions string
+	err := tx.QueryRow(`SELECT id,username,profile,registration_schema,ssh_public_key,status,invitation_id,created_at,invitation_code_hash,password_hash,registration_containers,(SELECT permissions FROM member_node_permissions WHERE member_id=members.id) FROM members WHERE resource_token_hash=?`, hashCode(token)).Scan(&previous.ID, &previous.Username, &profile, &schema, &previous.SSHKey, &previous.Status, &previous.InvitationID, &previous.CreatedAt, &invitationHash, &previousPassword, &previousContainers, &permissions)
 	if err == nil {
 		if err = json.Unmarshal([]byte(schema), &previous.Schema); err != nil {
 			return nil, err
@@ -411,7 +408,7 @@ func previousRegistration(tx *sql.Tx, token string, req Registration, expected M
 		if e != nil || httpapi.JSONText(previous.Containers) != httpapi.JSONText(expected.Containers) || !platform.CheckPassword(req.Password, previousPassword) || previous.Status != "active" || previous.Username != req.Username || previous.SSHKey != expected.SSHKey || previous.Schema.Revision != req.SchemaRevision || invitationHash != hashCode(req.InvitationCode) || httpapi.JSONText(values) != httpapi.JSONText(previous.Profile) {
 			return nil, httpapi.NewError(409, "此注册请求已提交，不能更改注册内容")
 		}
-		previous.NodePermissions, err = ReadNodePermissions(tx, previous.ID)
+		previous.NodePermissions, err = parseNodePermissions(permissions)
 		if err != nil {
 			return nil, err
 		}
@@ -465,14 +462,9 @@ func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member
 		if err != nil {
 			return err
 		}
-		if err = tx.QueryRow("SELECT id FROM member_invitations WHERE code_hash=? AND revoked=0 AND used<quota", hashCode(req.InvitationCode)).Scan(&m.InvitationID); err != nil {
-			if err == sql.ErrNoRows {
-				return httpapi.NewError(400, "邀请码无效或已失效")
-			}
-			return err
-		}
 		var rawPermissions string
-		if err = tx.QueryRow("SELECT permissions FROM invitation_node_permissions WHERE invitation_id=?", m.InvitationID).Scan(&rawPermissions); err != nil {
+		m.InvitationID, rawPermissions, err = activeInvitation(tx, req.InvitationCode)
+		if err != nil {
 			return err
 		}
 		m.NodePermissions, err = parseNodePermissions(rawPermissions)

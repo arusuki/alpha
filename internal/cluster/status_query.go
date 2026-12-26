@@ -14,7 +14,7 @@ import (
 )
 
 // Member queries use fixed read-only worker endpoints and per-route query keys.
-func (h *Control) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
+func (h *memberProvision) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return 0, nil, httpapi.NewError(400, resource+"查询参数无效")

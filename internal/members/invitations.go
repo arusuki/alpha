@@ -2,7 +2,6 @@ package members
 
 import (
 	"bytes"
-	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"html/template"
@@ -125,14 +124,23 @@ func (h *Handler) changeInvitation(w http.ResponseWriter, r *http.Request, actor
 }
 
 func (h *Handler) resolveInvitationNodes(rows []Invitation) error {
+	if !slices.ContainsFunc(rows, func(i Invitation) bool { return len(i.NodePermissions.NodeIDs) > 0 }) {
+		return nil
+	}
+	tx, err := h.store.SQL.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	workers, err := h.store.workerNames(tx)
+	if err != nil {
+		return err
+	}
 	for i := range rows {
 		for _, id := range rows[i].NodePermissions.NodeIDs {
-			var name string
-			err := h.store.SQL.QueryRow("SELECT name FROM cluster_nodes WHERE id=? AND kind='worker'", id).Scan(&name)
-			if err == sql.ErrNoRows {
+			name, found := workers[id]
+			if !found {
 				name = "已移除节点"
-			} else if err != nil {
-				return err
 			}
 			rows[i].NodeNames = append(rows[i].NodeNames, name)
 		}

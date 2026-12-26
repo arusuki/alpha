@@ -16,8 +16,8 @@ type Handler struct {
 	attempts *httpapi.AttemptLimit
 }
 
-func NewHandler(db *platform.Database, register func(context.Context, Registration, string) (Member, error)) *Handler {
-	return &Handler{store: &Store{db}, register: register, attempts: httpapi.NewAttemptLimit(20, 1024)}
+func NewHandler(store *Store, register func(context.Context, Registration, string) (Member, error)) *Handler {
+	return &Handler{store: store, register: register, attempts: httpapi.NewAttemptLimit(20, 1024)}
 }
 
 func (h *Handler) RegisterRegistry(ctx context.Context, req Registration, token string) (Member, error) {

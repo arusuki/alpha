@@ -1,16 +1,16 @@
 package cluster
 
 import (
+	"context"
 	"database/sql"
 	"net/http"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
-	"project-alpha/internal/platform"
 )
 
-func (h *Control) requireMemberNode(memberID, nodeID string) error {
-	p, err := members.ReadNodePermissions(h.DB.SQL, memberID)
+func (h *memberWorkers) requireMemberNode(memberID, nodeID string) error {
+	p, err := h.store.NodePermissions(memberID)
 	if err != nil {
 		return err
 	}
@@ -20,9 +20,9 @@ func (h *Control) requireMemberNode(memberID, nodeID string) error {
 	return nil
 }
 
-func (h *Control) memberNodePermissions(w http.ResponseWriter, r *http.Request, id, actor string) (int, any, error) {
+func (h *memberProvision) memberNodePermissions(w http.ResponseWriter, r *http.Request, id, actor string) (int, any, error) {
 	if r.Method == "GET" {
-		p, err := members.ReadNodePermissions(h.DB.SQL, id)
+		p, err := h.store.NodePermissions(id)
 		return 200, p, err
 	}
 	if r.Method != "PUT" {
@@ -33,28 +33,45 @@ func (h *Control) memberNodePermissions(w http.ResponseWriter, r *http.Request, 
 		return 0, nil, err
 	}
 	defer h.endMember(id)
-	err := h.DB.Transaction(func(tx *sql.Tx) error {
-		if err := p.ValidateNodes(tx); err != nil {
-			return err
+	return 200, p, h.store.SetNodePermissions(id, actor, p)
+}
+
+func workerNames(tx *sql.Tx) (map[string]string, error) {
+	rows, err := tx.Query("SELECT id,name FROM cluster_nodes WHERE kind='worker'")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err = rows.Scan(&id, &name); err != nil {
+			return nil, err
 		}
-		var status string
-		if err := tx.QueryRow("SELECT status FROM members WHERE id=?", id).Scan(&status); err != nil {
-			if err == sql.ErrNoRows {
-				return httpapi.NewError(404, "使用者不存在")
-			}
-			return err
-		}
-		if status != "active" {
-			return httpapi.NewError(409, "使用者正在删除，不能修改权限")
-		}
-		result, err := tx.Exec("UPDATE member_node_permissions SET permissions=? WHERE member_id=?", httpapi.JSONText(p), id)
-		if err != nil {
-			return err
-		}
-		if count, err := result.RowsAffected(); err != nil || count != 1 {
-			return httpapi.NewError(409, "使用者节点权限缺失，请检查数据库升级")
-		}
-		return platform.Audit(tx, actor, "member.node_permissions", id+" / "+httpapi.JSONText(p))
-	})
-	return 200, p, err
+		out[id] = name
+	}
+	return out, rows.Err()
+}
+
+func (h *memberProvision) validateOwner(ctx context.Context, owner, nodeID string) (string, context.Context, error) {
+	id, err := members.ActiveOwnerID(h.DB.SQL, owner)
+	if err != nil {
+		return "", nil, err
+	}
+	ctx, err = h.beginMember(ctx, id)
+	if err != nil {
+		return "", nil, err
+	}
+	member, err := members.ReadIdentity(h.DB.SQL, id)
+	if err == nil && member.Status != "active" {
+		err = httpapi.NewError(409, "使用者正在删除")
+	}
+	if err == nil {
+		err = h.requireMemberNode(id, nodeID)
+	}
+	if err != nil {
+		h.endMember(id)
+		return "", nil, err
+	}
+	return id, ctx, nil
 }

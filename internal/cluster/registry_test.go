@@ -106,8 +106,8 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 			close(release)
 		}
 	}()
-	f.control.Bastion.Tailscale = registryNetwork{release}
-	f.control.Bastion.RemoteCommand = func(_ context.Context, _ bastion.ShareNode, req bastion.CommandRequest) (bastion.CommandReply, error) {
+	f.control.accounts.Bastion.Tailscale = registryNetwork{release}
+	f.control.accounts.Bastion.RemoteCommand = func(_ context.Context, _ bastion.ShareNode, req bastion.CommandRequest) (bastion.CommandReply, error) {
 		if req.Operation != "ensure" || len(req.Keys) != 1 {
 			t.Errorf("unexpected key operation %s", req.Operation)
 		}
@@ -274,7 +274,7 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 				t.Fatalf("independent registry credentials: %v", err)
 			}
 			requireStatus(t, f.request(t, "POST", "/api/members/"+view.MemberID+"/containers", map[string]string{"node_id": gateways[0].ID, "mode": "create"}), 400)
-			_, result, err := f.control.memberStatus(context.Background(), view.MemberID)
+			_, result, err := f.control.accounts.memberStatus(context.Background(), view.MemberID)
 			if err != nil || len(result.(map[string]any)["nodes"].([]memberNodeStatus)) != 1 {
 				t.Fatalf("registry included in member status: %v", err)
 			}

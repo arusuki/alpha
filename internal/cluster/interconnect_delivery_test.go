@@ -292,8 +292,8 @@ func TestInterconnectSlowHTTPApplyConvergesWithoutDuplicates(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("outstanding slow apply never started")
 			}
-			// For force, the automatic retry is still holding the control
-			// lock until this real HTTP timeout elapses.
+			// Force repair can still be in flight on the worker when
+			// a manual retry reaches the controller.
 			for i := 0; i < 3; i++ {
 				changeLinks(t, f, linkChange{Action: "retry"})
 			}
