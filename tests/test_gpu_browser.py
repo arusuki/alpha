@@ -74,6 +74,32 @@ class Handler(NodeHandler):
             return self.respond(data)
         self.serve_asset()
 
+def check_resolution(page):
+    global mode
+    page.set_viewport_size(dict(width=320,height=844))
+    step=page.locator('#gpuStep')
+    def change(action):
+        with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):
+            action()
+        page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
+        return page.locator('#gpuResolution').inner_text()
+    change(lambda:step.select_option('15'))
+    assert '已合并' not in change(page.locator('[data-gpu-hours="1"]').click)
+    for hours, actual in [(24,'105 秒'),(72,'5 分钟')]:
+        text=change(page.locator(f'[data-gpu-hours="{hours}"]').click)
+        assert text.endswith('已合并为 '+actual+' / 点') and step.input_value()=='15', text
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+    mode='error'
+    assert change(lambda:step.select_option('0'))==text
+    assert '节点离线' in page.locator('#gpuStatus').inner_text()
+    mode='normal'
+    automatic=change(page.locator('#gpuRefresh').click)
+    assert '已合并' not in automatic
+    mode='error'
+    assert change(lambda:step.select_option('15'))==automatic
+    mode='normal'
+
+
 def check_clock(browser,zone,skew,oldest,last_minute):
     page=browser.new_page(timezone_id=zone,locale='zh-CN',viewport=dict(width=390,height=844),has_touch=True)
     page.clock.set_fixed_time(datetime.fromtimestamp(server_time+skew*3600,tz=timezone.utc))
@@ -359,6 +385,7 @@ with sync_playwright() as p:
     page.goto(f'http://127.0.0.1:{server.server_port}{NODE_PATH}?gpu=2#gpus')
     page.wait_for_selector('[data-gpu-select="GPU-test-2"][aria-pressed=true]')
     assert unowned_name in page.locator('#gpuProcessRows').inner_text()
+    check_resolution(page)
     assert not errors,errors
     page.close()
     mode='clock'

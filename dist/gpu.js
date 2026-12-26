@@ -251,7 +251,9 @@ function renderHistory(devices,stale){
   return;
  }
  $('gpuTrendWindow').textContent='负载趋势 · '+value((h.to-h.from)/3600,2)+'h';
- $('gpuResolution').textContent=`${windowRange(h.from,h.to)} · ${h.step%60?value(h.step)+' 秒':duration(h.step)} / 点`;
+ const merged=state.data.requestedStep>0&&h.step>state.data.requestedStep;
+ const interval=h.step%60?value(h.step)+' 秒':duration(h.step);
+ $('gpuResolution').textContent=`${windowRange(h.from,h.to)} · ${merged?'已合并为 ':''}${interval} / 点`;
  const byID=new Map(h.series.map(s=>[s.uuid,s]));
  const charts=devices.map(d=>chart(byID.get(d.uuid)||{uuid:d.uuid,name:d.name,points:[]},h,d,stale));
  h.series.filter(s=>!devices.some(d=>d.uuid===s.uuid)).forEach(s=>charts.push(chart(s,h)));
@@ -410,7 +412,8 @@ async function load(){
  if(!active()||state.controller)return;
  clearTimeout(state.timer);const epoch=state.epoch,controller=new AbortController();state.controller=controller;$('gpuRefresh').disabled=true;
  const timeout=setTimeout(()=>controller.abort(),20000);
- const query=new URLSearchParams({hours:state.hours,step:state.step||Math.max(15,Math.ceil(state.hours*3600/360/15)*15)});
+ const requestedStep=state.step;
+ const query=new URLSearchParams({hours:state.hours,step:requestedStep||Math.max(15,Math.ceil(state.hours*3600/360/15)*15)});
  if(state.end!==null){
   state.end=Math.max(state.end,state.data.now-(72-state.hours)*3600);
   query.set('end',state.end);
@@ -421,7 +424,7 @@ async function load(){
   if(!Number.isFinite(data.now)||typeof data.current?.stale!=='boolean'||!Array.isArray(data.current.devices)||
     data.current.devices.some(d=>!['idle','busy','unknown'].includes(d.state)||!Array.isArray(d.owners)||!Number.isInteger(d.process_count)||!Array.isArray(d.processes))||
     !Array.isArray(data.history?.series)||!Array.isArray(data.history.users))throw Error('GPU 监控返回了无效数据');
-  state.data=data;state.error='';render();
+  state.data={...data,requestedStep};state.error='';render();
  }
  catch(e){if(epoch===state.epoch){state.error=e.name==='AbortError'?'GPU 数据读取超时，稍后自动重试':e.message;render();}}
  finally{clearTimeout(timeout);if(epoch===state.epoch){state.controller=null;$('gpuRefresh').disabled=false;if(active())state.timer=setTimeout(load,15000);}}

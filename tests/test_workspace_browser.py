@@ -78,6 +78,54 @@ class Handler(NodeHandler):
         self.send_error(404)
 
 
+def check_storage_picker(page):
+    picker = page.get_by_label('按归属进入')
+    refresh = page.locator('#storageTools [data-action=connect]')
+    pending = []
+    pattern = '**/api/storage/workspace'
+
+    def intercept(route):
+        action = route.request.post_data_json['action']
+        if action == 'open':
+            pending.append(route)
+        elif action == 'list':
+            route.fulfill(json=dict(entries=[], observed_at=1))
+        else:
+            route.continue_()
+
+    def placeholder(text):
+        expect(picker.locator('option')).to_have_text(text)
+        expect(picker).to_be_disabled()
+        expect(picker).to_have_value('')
+
+    def connect():
+        with page.expect_request(lambda r: r.url.endswith('/api/storage/workspace') and r.post_data_json['action'] == 'open'):
+            refresh.click()
+        placeholder('正在连接…')
+        return pending.pop()
+
+    placeholder('暂无可浏览目录')
+    page.route(pattern, intercept)
+    connect().fulfill(status=503, json=dict(error='只读目录不可用'))
+    placeholder('连接失败')
+    expect(page.locator('#onlineStorage [data-slot=notice]')).to_have_text('只读目录不可用')
+    request = connect()
+    result = request.fetch().json()
+    target = dict(id='d'*64, owner='storage-reader', sources=[])
+    result['targets'] = [target]
+    request.fulfill(json=result)
+    placeholder('暂无可浏览目录')
+    target['sources'] = [dict(destination='/')]
+    connect().fulfill(json=result)
+    expect(picker).to_be_enabled()
+    expect(picker.locator('option')).to_have_text(['选择使用者', target['owner']])
+    picker.select_option(target['id'])
+    expect(page.locator('#onlineStorage [data-slot=time]')).to_contain_text('目录更新')
+    expect(picker).to_have_attribute('title', target['owner'])
+    page.unroute(pattern)
+    return picker
+
+
 def check_container_link(page, viewer=False):
     base = f'http://127.0.0.1:{server.server_port}{NODE_PATH}'
     rows = page.locator('#managedContainerRows details')
@@ -414,10 +462,14 @@ try:
             page.screenshot(path='/tmp/project-alpha-' + module + '-mobile.png', full_page=True, animations='disabled')
         page.locator('#controlMenu').click()
         page.locator('.platform-nav [data-page=overview]').click()
-
+        picker = check_storage_picker(page)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.locator('#controlMenu').click()
         page.locator('#logoutButton').click()
+        expect(picker.locator('option')).to_have_text('未连接')
+        expect(picker).to_be_disabled()
+        assert picker.get_attribute('title') is None
+        expect(page.locator('#onlineStorage [data-slot=fullName]')).to_be_empty()
         page.locator('#authUsername').fill('reader')
         page.locator('#authPassword').fill('test-password')
         page.locator('#authSubmit').click()

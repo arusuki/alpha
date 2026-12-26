@@ -416,7 +416,7 @@ const OnlineDisk = (() => {
       task?.abort();
       task=null;
     };
-    function reset(){
+    function reset(placeholder='未连接'){
       stop();
       tuning?.close();
       tuning=null;
@@ -426,7 +426,8 @@ const OnlineDisk = (() => {
       action('connect').textContent=action('connect').title='重新连接';
       if(admin){
         document.getElementById('nodeDisks').hidden=false;
-        view.target.replaceChildren();
+        action('connect').removeAttribute('aria-label');
+        view.target.replaceChildren(new Option(placeholder,''));
         view.target.disabled=true;
         view.target.removeAttribute('title');
       }else{
@@ -447,8 +448,8 @@ const OnlineDisk = (() => {
       const previous=target?.id,previousSource=target&&current().destination,previousPath=path;
       if(!session)summary.reset();
 
-      reset();
-      if(!active())return;
+      if(!active())return reset();
+      reset('正在连接…');
       const controller=task=new AbortController();
       view.notice.classList.remove('live-error');
       view.notice.textContent='正在连接只读目录…';
@@ -472,13 +473,18 @@ const OnlineDisk = (() => {
         if(admin&&data.usage?.poll)tuning=admin.pollControl(view.poll,session);
         const choices=data.targets.filter(t=>t.sources.length);
         if(admin){
-          view.target.replaceChildren(new Option('选择使用者',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
+          const prompt=choices.length?'选择使用者':'暂无可浏览目录';
+          view.target.replaceChildren(new Option(prompt,''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
           view.target.disabled=!choices.length;
         }else action('mine').disabled=!choices.length;
         const keep=choices.find(t=>t.id===previous);
         if(keep)select(keep,previousSource,previousPath);
         else home();
-      }catch(error){if(!controller.signal.aborted)fail(error);}
+      }catch(error){
+        if(controller.signal.aborted)return;
+        reset('连接失败');
+        fail(error);
+      }
     }
     function home(){
       stop();
@@ -509,7 +515,7 @@ const OnlineDisk = (() => {
       }catch(error){
         if(controller.signal.aborted)return;
         if(error.status===409){timer=setTimeout(()=>open(),1200);return;}
-        if(error.status===401||error.status===403)reset();
+        if(error.status===401||error.status===403)reset('读取失败');
         fail(error);
       }
     }
@@ -607,7 +613,7 @@ const OnlineDisk = (() => {
           timer=setTimeout(()=>open(),1200);
           return;
         }
-        reset();
+        reset('读取失败');
         fail(error);
       }finally{
         if(task===controller)action('reload').disabled=false;
