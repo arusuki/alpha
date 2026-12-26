@@ -12,16 +12,14 @@ import (
 
 func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	db, err := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
-		for _, path := range []string{"../storage/schema.sql", "schema.sql"} {
-			b, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			if _, err = tx.Exec(string(b)); err != nil {
-				return err
-			}
+		b, err := os.ReadFile("schema.sql")
+		if err != nil {
+			return err
 		}
-		if err := platform.InstallRootlessOwners(tx); err != nil {
+		if _, err = tx.Exec(string(b)); err != nil {
+			return err
+		}
+		if err := platform.InstallOwners(tx); err != nil {
 			return err
 		}
 		if err := platform.InstallInterconnect(tx, "worker"); err != nil {

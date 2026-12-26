@@ -29,7 +29,7 @@ type testPlatform struct {
 }
 
 func newTestPlatform(t *testing.T) *testPlatform {
-	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
+	db, err := platform.OpenDatabase(t.TempDir(), platform.InstallOwners)
 	if err != nil {
 		t.Fatal(err)
 	}

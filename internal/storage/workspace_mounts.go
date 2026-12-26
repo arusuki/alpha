@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"project-alpha/internal/platform"
@@ -48,6 +49,7 @@ type workspacePlan struct {
 	digest    string
 	image     string
 	autostart bool
+	memoryMiB int
 }
 
 type inspectedTarget struct {
@@ -144,6 +146,26 @@ func validMountSource(path string) bool {
 	return true
 }
 
+const memoryConfig = "capacity-memory-mib"
+
+func workspaceMemory(dir string, configured bool) (int, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, memoryConfig))
+	if os.IsNotExist(err) {
+		if configured {
+			return 768, nil
+		}
+		return 128, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(string(raw)), 10, 31)
+	if err != nil || n < 128 {
+		return 0, fmt.Errorf("%s 应为不小于 128 的整数，单位 MiB", memoryConfig)
+	}
+	return int(n), nil
+}
+
 func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan, error) {
 	plan := workspacePlan{targets: []workspaceTarget{}}
 	rules, err := readAttribution(dir)
@@ -151,6 +173,10 @@ func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan,
 		return plan, err
 	}
 	plan.autostart = len(rules) > 0
+	plan.memoryMiB, err = workspaceMemory(dir, plan.autostart)
+	if err != nil {
+		return plan, err
+	}
 	list, err := dockerInventory(ctx, node.run, 15)
 	if err != nil {
 		return plan, err
@@ -172,13 +198,13 @@ func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan,
 	slices.SortFunc(plan.targets, func(a, b workspaceTarget) int { return strings.Compare(a.Name, b.Name) })
 	plan.image = platform.WorkspaceImage()
 	hash := sha256.New()
-	fmt.Fprintln(hash, plan.image)
+	fmt.Fprintln(hash, plan.image, plan.memoryMiB)
 	plan.prepareMounts(Filesystems(), rules)
 	for _, target := range plan.targets {
 		fmt.Fprintln(hash, target.ID, target.Name, target.started)
 	}
 	for _, resource := range plan.resources {
-		fmt.Fprintf(hash, "%q %q %q %q %q %v %t\n", resource.id, resource.path, resource.kind, resource.destination, resource.charge, resource.object, resource.missing)
+		fmt.Fprintf(hash, "%#v\n", resource)
 	}
 	for _, mount := range plan.mounts {
 		fmt.Fprintln(hash, mount)
@@ -195,7 +221,7 @@ func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 	args := []string{
 		"run", "--rm", "--pull", "never", "--read-only", "--network", "none",
 		"--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
-		"--pids-limit", "32", "--memory", "128m", "--cpus", "0.25", "--log-driver", "none",
+		"--pids-limit", "32", "--memory", strconv.Itoa(plan.memoryMiB) + "m", "--cpus", "0.25", "--log-driver", "none",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
 		"--env", "GOMAXPROCS=1", "--env", "GOMEMLIMIT=80MiB", "--mount", "type=bind,src=" + executable + ",dst=" + opsHelper + ",readonly",
 		"--detach", "--name", platform.WorkspaceName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -12,6 +13,10 @@ import (
 
 	"project-alpha/internal/platform"
 )
+
+type object = map[string]any
+
+var containerPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 
 type dockerCommand func(context.Context, []string, int) (string, error)
 

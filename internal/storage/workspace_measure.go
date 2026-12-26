@@ -46,6 +46,13 @@ func (idx *mountIndex) signal() {
 	idx.changed = make(chan struct{})
 }
 
+func (idx *mountIndex) endSession() {
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	idx.generation = platform.RandomHex(12)
+	idx.signal()
+}
+
 func (idx *mountIndex) fail(message string) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()

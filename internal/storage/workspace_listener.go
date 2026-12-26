@@ -28,6 +28,8 @@ type workerIndexes struct {
 	mu       sync.Mutex
 	sources  map[mountKey]*mountIndex
 	tracking bool
+	digest   string
+	tally    *tallyIndex
 	link     *indexLink
 	wg       sync.WaitGroup
 }
@@ -64,29 +66,30 @@ func (pool *workerIndexes) done() <-chan struct{} {
 }
 
 func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
-	link := &indexLink{tally: newTally(), session: s.Session, conn: conn, aliases: map[mountKey]string{}, done: make(chan struct{})}
+	// The lifecycle lock serializes connections. Retire both old loops before
+	// sharing the wake channel with a new sender.
+	pool.wg.Wait()
+	link := &indexLink{session: s.Session, conn: conn, aliases: map[mountKey]string{}, done: make(chan struct{})}
 	for _, t := range s.Targets {
 		for _, src := range t.Sources {
-			key := t.key(src)
-			link.aliases[key] = src.alias
+			link.aliases[t.key(src)] = src.alias
 		}
 	}
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
-
+	if pool.tally != nil && (s.digest == "" || pool.digest != s.digest) {
+		pool.discard()
+	}
+	if pool.tally == nil {
+		pool.digest = s.digest
+		pool.tally = newTally()
+		link.tally = pool.tally
+		pool.restorePages(link)
+	} else {
+		link.tally = pool.tally
+	}
 	if pool.interval > 0 {
 		link.tally.cycle.interval = pool.interval
-	}
-	if pool.sources == nil {
-		pool.sources = map[mountKey]*mountIndex{}
-	}
-	for key, prev := range pool.sources {
-		alias := link.aliases[key]
-		if alias == "" {
-			delete(pool.sources, key)
-			continue
-		}
-		pool.sources[key] = link.browse(key, prev.restore)
 	}
 	if pool.tracking {
 		link.tally.start(s.resources)
@@ -95,36 +98,67 @@ func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
 		link.tally.addBrowserRoot(key.source, idx.alias)
 	}
 	pool.link = link
+	link.tally.kick()
 	pool.wg.Go(func() { pool.send(link) })
 	pool.wg.Go(func() {
 		err := pool.receive(link)
 		pool.mu.Lock()
-		defer pool.mu.Unlock()
 		if pool.link != link {
+			pool.mu.Unlock()
 			return
 		}
-		log.Printf("节点目录复查中断：%v", err)
-		pool.disconnect().Close()
+		conn := pool.disconnect()
+		pool.mu.Unlock()
+		conn.Close()
+		log.Printf("节点目录复查中断，等待重连：%v", err)
 	})
 }
 
+func (pool *workerIndexes) restorePages(link *indexLink) {
+	if pool.sources == nil {
+		pool.sources = map[mountKey]*mountIndex{}
+	}
+	for key, prev := range pool.sources {
+		if link.aliases[key] == "" {
+			delete(pool.sources, key)
+			continue
+		}
+		pool.sources[key] = link.browse(key, prev.restore)
+	}
+}
+
+func (pool *workerIndexes) discard() {
+	pool.tally = nil
+	pool.digest = ""
+	for _, idx := range pool.sources {
+		idx.fail("节点挂载正在重新连接")
+	}
+}
+
 func (pool *workerIndexes) detach() net.Conn {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	pool.discard()
+	return pool.disconnect()
+}
+
+func (pool *workerIndexes) lostHelper() net.Conn {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	return pool.disconnect()
 }
 
 func (pool *workerIndexes) disconnect() net.Conn {
-	if pool.link == nil {
+	link := pool.link
+	if link == nil {
 		return nil
 	}
-	close(pool.link.done)
-	conn := pool.link.conn
+	close(link.done)
 	pool.link = nil
-	for _, idx := range pool.sources {
-		idx.fail("节点挂载正在重新连接")
+	if pool.tally != nil {
+		pool.tally.interrupt()
 	}
-	return conn
+	return link.conn
 }
 
 func (link *indexLink) browse(key mountKey, restore []string) *mountIndex {
@@ -155,6 +189,10 @@ func (pool *workerIndexes) send(link *indexLink) {
 		case <-next:
 			next = nil
 			pool.mu.Lock()
+			if pool.link != link {
+				pool.mu.Unlock()
+				return
+			}
 			paths := link.tally.next(time.Now())
 			pool.mu.Unlock()
 			if len(paths) > 0 && encoder.Encode(paths) != nil {
@@ -250,28 +288,37 @@ func (h *Handler) Start(parent context.Context, report func(bool, error)) {
 		defer close(node.stopped)
 		backoff := time.Second
 		for ctx.Err() == nil {
-			if done := node.indexes.done(); done != nil {
-				backoff = time.Second
+			done := node.indexes.done()
+			if done == nil {
+				_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					report(false, err)
+					log.Printf("节点只读运维容器暂不可用：%v", err)
+				}
+				done = node.indexes.done()
+			}
+			if done != nil {
+				since := time.Now()
 				report(true, nil)
 				select {
 				case <-ctx.Done():
 					return
 				case <-done:
 					report(false, nil)
-					continue
+				}
+				if time.Since(since) >= time.Minute {
+					backoff = time.Second
 				}
 			}
-			_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
-			if err != nil && ctx.Err() == nil {
-				report(false, err)
-				log.Printf("节点只读运维容器暂不可用：%v", err)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(backoff):
-				}
-				backoff = min(2*backoff, time.Minute)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
 			}
+			backoff = min(2*backoff, time.Minute)
 		}
 	}()
 }

@@ -30,11 +30,8 @@ func (c *pollCycle) nextStart() time.Time {
 	return c.started.Add(c.interval)
 }
 
-func (a *tallyIndex) restart(now time.Time) {
-	if !a.active || a.cycle.finished.IsZero() || now.Before(a.cycle.nextStart()) {
-		return
-	}
-	a.beginPass(now)
+func (c *pollCycle) due(now time.Time) bool {
+	return !c.finished.IsZero() && !now.Before(c.nextStart())
 }
 
 func (a *tallyIndex) beginPass(now time.Time) {

@@ -149,6 +149,7 @@ func TestHostRootsArePhysicalOnly(t *testing.T) {
 
 func TestAttributionStartsWithoutBrowserAndNeverGrantsAccess(t *testing.T) {
 	p, d := workspacePlatform(t)
+	d.memory = "768m"
 	cfg := func(label string) {
 		writeAttribution(t, p.api.db.Directory, fmt.Sprintf(`[{"container":%q,"owner":%q}]`, d.ids[0], label))
 	}

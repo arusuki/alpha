@@ -138,7 +138,7 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 		return 0, nil, httpapi.NewError(503, "无法读取节点容器列表："+err.Error())
 	}
 	if existing == nil {
-		if conn := node.indexes.detach(); conn != nil {
+		if conn := node.indexes.lostHelper(); conn != nil {
 			conn.Close()
 		}
 		node.current.Store(nil)

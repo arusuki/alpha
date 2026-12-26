@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -312,5 +313,16 @@ func TestWorkerUnauthorizedDoesNotInvalidateControlSession(t *testing.T) {
 	requireStatus(t, f.request(t, "GET", "/api/session", nil), 200)
 	if session, err := f.db.Session(f.token); err != nil || session.User.ID != f.user.ID {
 		t.Fatalf("session lost: %v", err)
+	}
+}
+
+func TestWorkerRejectsUnavailableModules(t *testing.T) {
+	w := &Worker{}
+	for _, path := range []string{httpapi.InventoryPath, httpapi.ContainersPath} {
+		_, _, err := w.dispatch(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil), platform.User{Role: "admin"})
+		var e *httpapi.Error
+		if !errors.As(err, &e) || e.Status != http.StatusServiceUnavailable {
+			t.Fatal(path, err)
+		}
 	}
 }

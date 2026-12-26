@@ -18,7 +18,7 @@ const containerOwnersSQL = `SELECT container_id,owner FROM owners
 
 // Rootless children refer to a primary container, never occupy its owner slot,
 // and follow its current ownership (including an explicit unassignment).
-func InstallRootlessOwners(tx *sql.Tx) error {
+func InstallOwners(tx *sql.Tx) error {
 	_, err := tx.Exec(rootlessOwnersSchema)
 	return err
 }

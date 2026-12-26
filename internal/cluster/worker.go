@@ -154,6 +154,9 @@ func (h *Worker) dispatch(w http.ResponseWriter, r *http.Request, user platform.
 		return h.Updates.Dispatch(w, r)
 	}
 	if r.URL.Path == httpapi.InventoryPath && r.Method == "GET" {
+		if h.Inventory == nil {
+			return 0, nil, httpapi.NewError(503, "节点清单尚未就绪")
+		}
 		value, err := h.Inventory(r.Context())
 		if err == nil && h.Services != nil {
 			value.Services = h.Services(r.Context())
@@ -162,6 +165,9 @@ func (h *Worker) dispatch(w http.ResponseWriter, r *http.Request, user platform.
 	}
 	if r.URL.Path != httpapi.MemberDiskPath && !operational(r.URL.Path) {
 		return 0, nil, httpapi.NewError(404, "节点只提供节点操作 API，用户管理请使用总控")
+	}
+	if h.Module == nil {
+		return 0, nil, httpapi.NewError(503, "节点操作模块尚未就绪")
 	}
 	return h.Module.Dispatch(w, r, user)
 }

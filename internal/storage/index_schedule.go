@@ -80,17 +80,33 @@ func (a *tallyIndex) path(slot int, j *scanJob) tallyPath {
 		}
 		p.Skip = a.exclude[filepath.Join(a.byAlias[p.Alias], p.Path)]
 	}
-	p.Resume, p.Slot = a.slots[slot] != nil, slot
+	p.Resume, p.Slot = j.sample.More, slot
 	a.slots[slot] = j
 	a.flight = append(a.flight, slot)
 	return p
+}
+
+// Directory cursors live in the helper. Keep each job in its slot, but
+// restart its unpublished listing from the beginning on the new connection.
+func (a *tallyIndex) interrupt() {
+	a.flight = nil
+	for _, j := range a.slots {
+		if j != nil {
+			j.sample = tallySample{}
+		}
+	}
+	for _, idx := range a.views {
+		idx.endSession()
+	}
 }
 
 func (a *tallyIndex) next(now time.Time) []tallyPath {
 	if len(a.flight) > 0 {
 		return nil
 	}
-	a.restart(now)
+	if a.active && a.cycle.due(now) {
+		a.beginPass(now)
+	}
 	a.sent = now
 	var paths []tallyPath
 	const normal = cursorCount - interactiveSlots

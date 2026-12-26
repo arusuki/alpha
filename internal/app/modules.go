@@ -8,7 +8,6 @@ import (
 	"project-alpha/internal/gpu"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/process"
-	"project-alpha/internal/storage"
 )
 
 // Modules composes node operations behind the worker authentication boundary.
@@ -34,13 +33,7 @@ func Initialize(tx *sql.Tx) error {
 	if err := platform.InstallGPUHistory(tx); err != nil {
 		return err
 	}
-	if err := storage.Initialize(tx); err != nil {
-		return err
-	}
 	if err := containers.Initialize(tx); err != nil {
-		return err
-	}
-	if err := platform.InstallContainerOwnership(tx); err != nil {
 		return err
 	}
 	return platform.InitializeIdentity(tx, "worker")

@@ -3,7 +3,6 @@ package containers
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,22 +115,7 @@ func (f *fakeDocker) run(_ context.Context, _ string, args []string, input strin
 
 func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 	t.Helper()
-	db, err := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
-		schema, err := os.ReadFile("../storage/schema.sql")
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(string(schema)); err != nil {
-			return err
-		}
-		if err = platform.InstallRootlessOwners(tx); err != nil {
-			return err
-		}
-		if err = Initialize(tx); err != nil {
-			return err
-		}
-		return platform.InstallContainerOwnership(tx)
-	})
+	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,7 @@ const workspaceRoute = "/api/storage/workspace"
 type workspaceDocker struct {
 	t                 *testing.T
 	owner, id, digest string
+	memory            string
 	listener          net.Conn
 	starts, stops     int
 	ids               []string
@@ -67,7 +68,7 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 			d.t.Fatal("second ops container created")
 		}
 		cmd := strings.Join(args, " ")
-		for _, flag := range []string{"--name " + platform.WorkspaceName, "--pull never", "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory 128m", "--entrypoint " + opsHelper, platform.WorkspaceImage() + " workspace-helper index"} {
+		for _, flag := range []string{"--name " + platform.WorkspaceName, "--pull never", "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory " + d.memory, "GOMEMLIMIT=80MiB", "--entrypoint " + opsHelper, platform.WorkspaceImage() + " workspace-helper index"} {
 			if !strings.Contains(cmd, flag) {
 				d.t.Fatalf("missing %s: %s", flag, cmd)
 			}
@@ -127,7 +128,7 @@ func workspacePlatform(t *testing.T) (*testPlatform, *workspaceDocker) {
 	p.Login(true, "administrator", "A-test-password-123")
 
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	d := &workspaceDocker{t: t, ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
+	d := &workspaceDocker{t: t, memory: "128m", ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
 	p.api.workspaceNode.run = d.run
 	return p, d
 }
@@ -375,12 +376,7 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 			}
 		}
 	}
-	if _, err := node.docker(ctx, "rm", "-f", id); err != nil {
-		t.Fatal(err)
-	}
-	if next := waitForHelper(); next == id || !node.indexes.connected(next) {
-		t.Fatal("worker did not reconnect to a new helper", next)
-	}
+	checkInterruptedPass(t, ctx, p.api, id, source, waitForHelper)
 }
 
 func checkHostMounts(t *testing.T, ctx context.Context, node *nodeWorkspace, s *workspaceSession, hostDir, swap string) {
