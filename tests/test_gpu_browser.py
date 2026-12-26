@@ -63,7 +63,7 @@ with sync_playwright() as p:
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.goto(f'http://127.0.0.1:{server.server_port}{NODE_PATH}#gpus')
     page.wait_for_selector('.gpu-card')
-    for action in ('#containersRefresh','#containerCreateToggle','#allocationsRefresh'):
+    for action in ('#containersRefresh','#containerCreateToggle','#allocationsRefresh','#storageTools'):
         assert page.locator(action).is_hidden(), f'{action} leaked into the GPU page'
     assert page.locator('.gpu-card').count()==4
     assert page.locator('#gpuCount').inner_text()=='4'

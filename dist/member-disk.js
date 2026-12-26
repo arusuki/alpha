@@ -6,7 +6,7 @@ const OnlineDisk = (() => {
   const markup=admin=>`<div class="online-disks" data-slot="volumes"></div>
     <section class="live-panel">
       <div class="live-top"><button data-action="home" hidden>← 整盘</button>
-        ${admin?'<label>按归属进入<select aria-label="按归属进入" data-slot="target"></select></label>':
+        ${admin?'<label><span>浏览目录</span><select aria-label="按归属进入" data-slot="target"></select></label>':
           '<strong data-slot="diskTitle">分区概览</strong><button data-action="mine" disabled>我的目录 →</button>'}
         <span data-slot="owner"></span>
         <button data-action="connect">重新连接</button></div>
@@ -15,27 +15,40 @@ const OnlineDisk = (() => {
       <p class="live-info" role="status" data-slot="notice"></p>
       <section data-slot="overview" hidden>
         <nav class="usage-volumes" data-slot="partitions" aria-label="分区"></nav>
-        <div data-slot="poll" hidden></div>
+        <div class="usage-accounting">
+          <div data-slot="selected" class="usage-selected"></div>
+          <div class="usage-measures" data-slot="measures">
+            <div><span>已识别</span><strong data-slot="measured"></strong><small data-slot="fraction"></small></div>
+            <details class="usage-difference">
+              <summary><span data-slot="gapLabel"></span><strong data-slot="gapValue"></strong></summary>
+              <div>已用量减去已识别量。差额可能来自待统计目录、未覆盖的文件、文件系统开销、已删除仍打开的文件或采样时差。差额不等于没有关联成员的容器用量。</div>
+            </details>
+          </div>
+          <div data-slot="poll" hidden></div>
+        </div>
+        <p class="usage-notice" data-slot="issues"></p>
+        <div class="usage-content">
         <header class="usage-heading"><button data-action="all" hidden></button>
           <div class="usage-title"><h3 data-slot="heading"></h3><small data-slot="share"></small></div>
+          <label class="rank-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/></svg>
+            <input type="search" aria-label="搜索用量排行" autocomplete="off">
+          </label>
           <div class="usage-modes" role="group" aria-label="用量视图" hidden>
             <button data-mode="chart"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5" stroke-width="3" stroke-dasharray="23 2 8 2"/></svg>分布图</button>
-            <button data-mode="rank"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 8h8M2 13h5" stroke-width="2.4"/></svg>占用排行</button>
+            <button data-mode="rank"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12M2 8h8M2 13h5" stroke-width="2.4"/></svg><span>占用</span>排行</button>
           </div>
         </header>
         <div class="usage-figure" data-slot="distribution"></div>
         <section class="usage-ranking" hidden>
-          <div class="rank-tools">
-            <label><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/></svg>
-              <input type="search" aria-label="搜索用量排行" autocomplete="off"></label>
-            <span role="status"></span>
-          </div>
+          <div class="rank-tools"><span role="status"></span></div>
           <div class="rank-columns" aria-hidden="true"><span></span><span>相对大小</span><span>占用量</span><span></span></div>
           <div class="rank-list"></div>
           <nav aria-label="排行翻页"><button data-step="-1">上一页</button><span></span><button data-step="1">下一页</button></nav>
         </section>
-        <p class="usage-note" data-slot="limits"></p>
         <p class="usage-note" data-slot="breakdown"></p>
+        </div>
+        <p class="usage-note" data-slot="limits"></p>
       </section>
       <div data-slot="browser" hidden>
         <div class="live-path"><nav data-slot="sources" aria-label="存储来源"></nav>
@@ -67,28 +80,38 @@ const OnlineDisk = (() => {
   function rankRow(row){
     const el=document.createElement(row.pick!=null?'button':'div');
     el.className='usage-rank';
-    el.innerHTML='<small></small><span></span><i aria-hidden="true"><b></b></i><strong></strong><small></small>';
+    el.innerHTML='<small></small><span><span></span><small class="rank-match"></small></span><i aria-hidden="true"><b></b></i><strong></strong><small></small>';
     return el;
   }
-  function ranking(root){
+  function sourceMatches(row,query){
+    return row.name.toLowerCase().includes(query)||row.container?.toLowerCase().includes(query);
+  }
+  function matchedSource(row,query){
+    if(!query||sourceMatches(row,query))return;
+    return row.lines?.find(line=>sourceMatches(line,query));
+  }
+  function ranking(root,startSearch){
     const panel=root.querySelector('.usage-ranking'),list=panel.querySelector('.rank-list');
-    const search=panel.querySelector('input');
+    const search=root.querySelector('.rank-search input');
     const nav=panel.querySelector('nav'),status=panel.querySelector('[role=status]');
     const columns=panel.querySelector('.rank-columns');
     let rows,total,state;
     function draw(){
       const query=state.query.trim().toLowerCase();
-      const matched=rows.filter(r=>r.name.toLowerCase().includes(query)||
-        r.container?.includes(query)||r.lines?.some(l=>l.container?.includes(query)));
+      const matched=rows.filter(row=>sourceMatches(row,query)||matchedSource(row,query));
       const pages=Math.ceil(matched.length/pageSize);
       state.page=Math.min(state.page,Math.max(0,pages-1));
       const start=state.page*pageSize,peak=matched[0]?.allocated;
-      status.textContent=matched.length?`${matched.length} 项 · 合计 ${Usage.amount(subtotal(matched))}`:'没有匹配项';
+      const count=matched.some(r=>matchedSource(r,query))?' 个归属 · 按整组合计 ':' 项 · 合计 ';
+      status.textContent=matched.length?matched.length+count+Usage.amount(subtotal(matched)):'没有匹配项';
       columns.hidden=!matched.length;
       Usage.sync(list,matched.slice(start,start+pageSize),rankRow,(el,row)=>{
         if(row.pick!=null)el.dataset.pick=row.pick;
         Usage.text(el.firstElementChild,String(row.rank));
-        Usage.text(el.querySelector('span'),row.name);
+        const source=matchedSource(row,query);
+        const hint=source?`匹配来源 ${source.container?short(source.container)+' · ':''}${source.name}`:'';
+        Usage.text(el.querySelector('span>span'),row.name);
+        Usage.text(el.querySelector('.rank-match'),hint);
         el.querySelector('b').style.width=DiskCapacity.percent(row.allocated,peak)+'%';
         Usage.text(el.querySelector('strong'),Usage.amount(row));
         Usage.text(el.lastElementChild,DiskCapacity.percentLabel(row.allocated,total));
@@ -99,19 +122,25 @@ const OnlineDisk = (() => {
       nav.firstElementChild.disabled=!start;
       nav.lastElementChild.disabled=state.page+1>=pages;
     }
-    search.oninput=()=>{state.query=search.value;state.page=0;draw();};
+    search.oninput=()=>{
+      if(!state)return startSearch(search.value);
+      state.query=search.value;state.page=0;draw();
+    };
     for(const button of nav.querySelectorAll('button'))button.onclick=()=>{
       state.page+=Number(button.dataset.step);
       draw();
       if(list.getBoundingClientRect().top<0)list.scrollIntoView({block:'start'});
     };
     return {
+      configure(items,detail,visible){
+        search.parentElement.hidden=!visible;
+        search.placeholder=!detail?'搜索归属、来源或容器 ID':items.some(item=>item.container)?'搜索来源或容器 ID':'搜索来源名称';
+      },
       show(items,size,view,detail){
         state=view;total=size;
         rows=items.map((row,i)=>({...row,rank:i+1}));
         panel.hidden=false;
         if(search.value!==state.query)search.value=state.query;
-        search.placeholder=detail?'搜索来源或容器 ID':'搜索归属或容器 ID';
         columns.firstElementChild.textContent=detail?'排名 · 来源':'排名 · 归属';
         columns.lastElementChild.textContent=detail?'组内占比':'占比';
         draw();
@@ -145,12 +174,16 @@ const OnlineDisk = (() => {
     const chart=root.querySelector('[data-slot=distribution]'),tip=root.querySelector('[data-slot=breakdown]');
     const heading=root.querySelector('[data-slot=heading]'),note=root.querySelector('[data-slot=limits]');
     const nav=root.querySelector('[data-slot=partitions]'),back=root.querySelector('[data-action=all]');
-    const modes=root.querySelector('.usage-modes'),ranks=ranking(root);
+    const modes=root.querySelector('.usage-modes');
+    const ranks=ranking(root,query=>{view.rank={query,page:0};update(data);});
+    const metric=key=>root.querySelector(`[data-slot="${key}"]`);
+    const accounting=root.querySelector('.usage-accounting');
     const share=root.querySelector('[data-slot=share]');
     const {fmt,percentLabel}=DiskCapacity;
     let data,part,view,parent,picks=[],remainder=[];
     function reset(mount=null){
       part=mount;
+      root.querySelector('.usage-difference').open=false;
       parent=null;
       view={levels:[]};
       picks=[];
@@ -165,6 +198,9 @@ const OnlineDisk = (() => {
         nav.replaceChildren();
         chart.replaceChildren();
         chart.hidden=modes.hidden=back.hidden=true;
+        metric('issues').textContent='';
+        metric('measures').hidden=metric('selected').hidden=true;
+        ranks.configure([],false,false);
         share.textContent=note.textContent=tip.textContent='';
         heading.textContent='没有可用分区';
         return;
@@ -173,19 +209,23 @@ const OnlineDisk = (() => {
       Usage.sync(nav,data.disks,partition,(el,d,i)=>{
         el.dataset.part=i;
         el.setAttribute('aria-pressed',d===disk);
+        const ratio=d.total>0?d.used/d.total:0;
+        el.dataset.pressure=ratio>=.9?'high':ratio>=.8?'elevated':'normal';
+        const reserved=Math.max(0,d.total-d.used-d.available);
+        el.title=`${d.mount} · 已用 ${fmt(d.used)} / ${fmt(d.total)} · 可用 ${fmt(d.available)}`+(reserved?' · 保留 '+fmt(reserved):'');
         Usage.text(el.firstElementChild,d.mount);
         Usage.text(el.querySelector('small'),d.fs);
         Usage.text(el.querySelector('span'),percentLabel(d.used,d.total)+' 已用');
         el.querySelector('u').style.width=DiskCapacity.percent(d.used,d.total)+'%';
-        Usage.text(el.lastElementChild,fmt(d.total)+' 总量 · '+fmt(d.available)+' 可用');
+        Usage.text(el.lastElementChild,'可用 '+fmt(d.available)+' · 共 '+fmt(d.total));
       },d=>d.mount);
-      const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#586b60':g.kind==='shared'?'#bf8e48':null}));
+      const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#385969':g.kind==='shared'?'#c08a3d':null}));
       if(disk.difference>0)groups.push({
         name:'未识别差额',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
       });
       groups.sort((a,b)=>b.allocated-a.allocated||a.name.localeCompare(b.name));
       const group=groups.find(g=>canOpen(g)&&view.group===g.kind+'/'+g.name);
-      note.textContent=coverage(disk);
+      coverage(disk);
       if(group)detail(group);
       else{
         if(view.group)backToGroups();
@@ -195,21 +235,29 @@ const OnlineDisk = (() => {
     function coverage(disk){
       const {used,difference,pending,gaps,missing,unavailable}=disk;
       const measured=used-difference;
+      metric('measures').hidden=metric('selected').hidden=false;
+      Usage.text(metric('selected'),`${disk.mount} · ${disk.fs} · 共 ${fmt(disk.total)} · 可用 ${fmt(disk.available)}`);
+      Usage.text(metric('measured'),fmt(measured));
+      Usage.text(metric('fraction'),used>0&&difference>=0?`占已用 ${percentLabel(measured,used)}`:'');
+      Usage.text(metric('gapLabel'),difference<0?'已识别量超出当前已用':'未识别差额');
+      Usage.text(metric('gapValue'),fmt(Math.abs(difference)));
+      accounting.dataset.gap=difference<0?'over':difference?'positive':'none';
       const issues=unavailable?.length?'（'+unavailable.slice(0,3).join('、')+(unavailable.length>3?' 等':'')+'）':'';
-      return [
-        '已识别 '+fmt(measured)+(used>0&&difference>=0?'，占已用 '+percentLabel(measured,used):''),
-        difference<0?'已识别量超出当前已用 '+fmt(-difference):'',
+      Usage.text(metric('issues'),[
         pending?`${pending.toLocaleString()} 个目录待统计`:'',
         gaps?`${gaps.toLocaleString()} 处无法完整核验`+issues+'，请检查挂载和权限':'',
-        missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:'',
-        '按实际分配块去重，后台定期复查',
-        data.updated?'归属变更于 '+Usage.time(data.updated):''
-      ].filter(Boolean).join(' · ');
+        missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:''
+      ].filter(Boolean).join(' · '));
+      Usage.text(note,'按实际分配块去重，后台定期复查'+(data.updated?' · 归属变更于 '+Usage.time(data.updated):''));
+    }
+    function configureModes(rows){
+      modes.hidden=!rows.length||(!admin&&rows.length<=chartLimit);
+      if(modes.hidden)view.rank=null;
+      ranks.configure(rows,!!view.group,!!view.rank||!!admin&&!!rows.length);
+      for(const button of modes.children)button.setAttribute('aria-pressed',button.dataset.mode===(view.rank?'rank':'chart'));
     }
     function render(name,title,total,rows,description){
-      modes.hidden=rows.length<=chartLimit;
-      if(modes.hidden)view.rank=null;
-      for(const button of modes.children)button.setAttribute('aria-pressed',button.dataset.mode===(view.rank?'rank':'chart'));
+      configureModes(rows);
       const visible=view.rank?rows:chartRows(rows,view.levels).slice();
       if(!admin&&!view.rank&&!view.group&&visible.length>chartLimit){
         const mine=visible.findIndex(row=>row.pick!=null);
@@ -243,13 +291,15 @@ const OnlineDisk = (() => {
       picks=groups.map(g=>canOpen(g)?()=>{
         parent=view;
         view={group:g.kind+'/'+g.name,levels:[]};
+        const query=parent.rank?.query.trim().toLowerCase();
+        if(matchedSource(g,query))view.rank={query:parent.rank.query,page:0};
         update(data);
       }:null);
-      const colors=['#b94f2e','#768857','#476a70','#9a644d','#97965c','#665d6e','#c08b54'];
+      const colors=['#bb5734','#5b866e','#6c6b94','#b78578','#74885b','#87647f','#b69d5a'];
       let index=0;
       const rows=groups.map((g,i)=>({...g,pick:picks[i]?i:null,color:g.color||colors[index++%colors.length]}));
       const total=Math.max(disk.used,disk.used-disk.difference);
-      const tip=admin?'点击扇区或名称查看明细。':'点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
+      const tip=admin?(view.rank?'选择归属查看来源。':'点击扇区或名称查看明细。'):'点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
       render('',disk.difference<0?'已识别合计':'分区已用',total,rows,tip+'同一份数据只计一次。统计归属不授予访问权。');
     }
     function detail(group){
@@ -300,7 +350,8 @@ const OnlineDisk = (() => {
     root.classList.add('online-browser');
     root.innerHTML=markup(admin);
     const view=Object.fromEntries([...root.querySelectorAll('[data-slot]')].map(el=>[el.dataset.slot,el]));
-    const action=name=>root.querySelector('[data-action="'+name+'"]');
+    const controls=Object.fromEntries([...root.querySelectorAll('[data-action]')].map(el=>[el.dataset.action,el]));
+    const action=name=>controls[name];
     const current=()=>target.sources[source];
     Usage.interactions(root);
     const summary=overview(root,admin,()=>session.targets,(id,index)=>{
@@ -319,7 +370,7 @@ const OnlineDisk = (() => {
       session=target=usage=null;
       rows=[];path=[];
       view.browser.hidden=view.overview.hidden=action('home').hidden=true;
-      action('connect').textContent='重新连接';
+      action('connect').textContent=action('connect').title='重新连接';
       if(admin){
         document.getElementById('nodeDisks').hidden=false;
         view.target.replaceChildren();
@@ -330,7 +381,8 @@ const OnlineDisk = (() => {
         action('mine').disabled=true;
       }
       summary.clear();
-      for(const key of ['distribution','breakdown','heading','limits','partitions'])view[key].replaceChildren();
+      for(const key of ['distribution','breakdown','heading','limits','partitions','selected','measured','fraction','gapLabel','gapValue','issues'])view[key].replaceChildren();
+      root.querySelector('.usage-difference').open=false;
       for(const key of ['volumes','fullName','chart','files','owner','mounts','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
     }
     function fail(error){
@@ -358,12 +410,12 @@ const OnlineDisk = (() => {
         }
         if(admin)document.getElementById('nodeDisks').hidden=true;
         session=data;
-        if(admin)action('connect').textContent='刷新容器列表';
+        if(admin)action('connect').textContent=action('connect').title='刷新容器列表';
         if(data.changed)admin?.mountChange(view.mounts,session);
         if(admin&&data.usage?.poll)tuning=admin.pollControl(view.poll,session);
         const choices=data.targets.filter(t=>t.sources.length);
         if(admin){
-          view.target.replaceChildren(new Option('选择用户或实例…',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
+          view.target.replaceChildren(new Option('选择使用者',''),...choices.map(t=>new Option(ownerLabel(t,choices),t.id)));
           view.target.disabled=!choices.length;
         }else action('mine').disabled=!choices.length;
         const keep=choices.find(t=>t.id===previous);
@@ -506,7 +558,7 @@ const OnlineDisk = (() => {
     const actions={home,connect:()=>open(),reload:()=>read(false,offset,null,true),expand:()=>read(true),prev:()=>read(false,offset-100),next:()=>read(false,offset+100)};
     if(admin)view.target.onchange=()=>select(session.targets.find(t=>t.id===view.target.value));
     else action('mine').onclick=()=>select(session.targets[0],'/workspace');
-    root.addEventListener('click',e=>{
+    function onClick(e){
       const key=e.target.closest('button,[data-dir],[data-pick]')?.dataset;
       if(!key)return;
       if(key.action)actions[key.action]?.();
@@ -514,7 +566,12 @@ const OnlineDisk = (() => {
       if(key.dir!==undefined)navigate(source,[...path,key.dir]);
       if(key.source!==undefined)navigate(Number(key.source),[]);
       if(key.crumb!==undefined)navigate(source,path.slice(0,Number(key.crumb)));
-    });
+    }
+    root.addEventListener('click',onClick);
+    if(admin){
+      admin.tools.append(root.querySelector('.live-top'));
+      admin.tools.addEventListener('click',onClick);
+    }
     function resume(){
       if(!active())return;
       if(!target)return open();

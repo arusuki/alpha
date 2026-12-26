@@ -8,7 +8,9 @@ long_name = 'checkpoint-' + 'a'*180
 volume = dict(mount='/data', fs='ext4', total=10000, used=6800, available=3000)
 targets = [dict(id=name, owner='owner-'+name[-14:], sources=[dict(destination='/'), dict(destination='/workspace')])
            for name in ['training-'+'a'*100, 'other']]
-overview = dict(revision='1', disks=[dict(volume, groups=[], difference=volume['used'])])
+poll = dict(interval_minutes=60, started=1798311600, finished=1798312800,
+            last_seconds=1200, estimated_finish=1798312800, queued_seconds=0)
+overview = dict(revision='1', disks=[dict(volume, groups=[], difference=volume['used'])], poll=poll)
 
 
 class Handler(NodeHandler):
@@ -31,6 +33,14 @@ class Handler(NodeHandler):
         if body['action'] == 'usage':
             assert set(body)=={'action','session','after'} and body['session']=='live'
             return self.respond(overview)
+        if body['action'] == 'poll':
+            assert body['session'] == 'live'
+            poll['interval_minutes'] = body['interval_minutes']
+            return self.respond(poll)
+        if body['action'] == 'recheck':
+            assert body['session'] == 'live'
+            poll['finished'] = 0
+            return self.respond(poll)
         assert body['action'] == 'list'
         if body.get('after'):
             return self.respond(dict(changed=True))
@@ -117,6 +127,24 @@ try:
         expect(page.locator('[data-slot=partitions]')).to_contain_text('68% 已用')
         expect(page.locator('[data-slot=browser]')).to_be_hidden()
         assert not any(q['action']=='list' for q in calls)
+        expect(page.locator('[data-slot=gapValue]')).to_have_text('6.64 KiB')
+        page.locator('.usage-difference summary').click()
+        expect(page.locator('.usage-difference')).to_contain_text('采样时差')
+        page.locator('.usage-difference summary').click()
+        dial=page.locator('.poll-value input')
+        expect(dial).to_be_hidden()
+        page.locator('[data-tune]').click()
+        expect(dial).to_be_focused()
+        dial.press('ArrowLeft')
+        expect(dial).to_have_value('55')
+        expect(page.locator('[data-recheck]')).to_be_disabled()
+        page.locator('[data-apply]').click()
+        expect(page.locator('.poll-setting [role=status]')).to_have_text('周期已保存')
+        assert poll['interval_minutes'] == 55
+        page.locator('[data-recheck]').click()
+        expect(page.locator('[data-recheck]')).to_be_disabled()
+        expect(page.locator('.poll-setting [role=status]')).to_have_text('同步已开始')
+        page.locator('[data-tune]').click()
         page.locator('[data-slot=target]').select_option(targets[0]['id'])
         expect(page.locator('.usage-ring')).to_contain_text('40 KiB')
         expect(page.locator('.usage-keys')).to_contain_text('60%')
@@ -197,7 +225,7 @@ try:
         more.click()
         expect(page.locator('.usage-guide.active')).to_have_count(0)
         expect(chart_mode).to_have_attribute('aria-pressed','true')
-        expect(search).to_be_hidden()
+        expect(search).to_be_visible()
         expect(heading).to_have_text('其余 38 项')
         expect(total).to_have_text('741 B')
         expect(page.locator('[data-slot=share]')).to_have_text('占分区已用 71.6%')
@@ -285,7 +313,8 @@ try:
             page.set_viewport_size(dict(width=width,height=760))
             assert page.locator('.usage-ranking').evaluate('el=>el.scrollWidth<=el.clientWidth'),width
         page.locator('[data-part="1"]').click()
-        expect(page.locator('.usage-modes')).to_be_hidden()
+        expect(page.locator('.usage-modes')).to_be_visible()
+        expect(search).to_be_visible()
         expect(page.locator('.usage-key')).to_have_count(1)
         page.locator('[data-part="0"]').click()
         more.click()
@@ -304,10 +333,24 @@ try:
                                  lines=[dict(name='宿主路径',source=-1,allocated=300)])])
         page.reload()
         expect(page.locator('[data-slot=target]')).to_contain_text('旧项目 · 仅统计 · other')
-        limits=page.locator('[data-slot=limits]')
-        expect(limits).to_contain_text('已识别 900 B，占已用 90%')
+        expect(page.locator('[data-slot=measured]')).to_have_text('900 B')
+        expect(page.locator('[data-slot=fraction]')).to_have_text('占已用 90%')
+        expect(page.locator('[data-slot=gapValue]')).to_have_text('100 B')
+        limits=page.locator('[data-slot=issues]')
         expect(limits).to_contain_text('3 个挂载源已不存在')
         expect(limits).to_contain_text('宿主路径 · 未挂载')
+        search.fill('系统交换')
+        expect(ranks).to_have_count(1)
+        expect(ranks.first).to_contain_text('Host')
+        expect(ranks.first.locator('.rank-match')).to_contain_text('旧系统交换文件')
+        ranks.first.click()
+        expect(search).to_have_value('系统交换')
+        expect(search).to_have_attribute('placeholder','搜索来源名称')
+        expect(ranks).to_have_count(1)
+        expect(ranks).to_contain_text('旧系统交换文件')
+        expect(page.locator('button.usage-rank')).to_have_count(0)
+        back.click()
+        chart_mode.click()
         keys.filter(has_text='Host').click()
         expect(keys).to_contain_text('旧系统交换文件')
         expect(page.locator('button.usage-key')).to_have_count(0)
@@ -320,6 +363,17 @@ try:
         expect(page.locator('[data-slot=breakdown]')).to_contain_text('分区已用减去已识别量')
         back.click()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        disk.update(difference=-50, groups=[dict(name='仅统计',kind='group',allocated=1050,
+                  lines=[dict(name='归档',source=-1,container='ABCD01234567',allocated=1050)])])
+        expect(page.locator('[data-slot=gapLabel]')).to_have_text('已识别量超出当前已用')
+        expect(page.locator('[data-slot=gapValue]')).to_have_text('50 B')
+        expect(page.locator('[data-slot=measured]')).to_have_text('1.03 KiB')
+        search.fill('abcd01234567')
+        expect(ranks).to_have_count(1)
+        expect(ranks.first.locator('.rank-match')).to_contain_text('归档')
+        ranks.first.click()
+        expect(ranks.first).to_contain_text('归档')
+        expect(page.locator('button.usage-rank')).to_have_count(0)
         overview['disks']=[]
         expect(heading).to_have_text('没有可用分区')
         expect(keys).to_have_count(0)

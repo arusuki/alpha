@@ -39,44 +39,31 @@ window.StorageWorkspace=(()=>{
       }
     };
   }
-  function bindDial(dial,edit){
-    const input=dial.querySelector('input');
-    function point(e){
-      const box=dial.getBoundingClientRect();
-      const x=e.clientX-box.left-box.width/2,y=e.clientY-box.top-box.height/2;
-      if(Math.hypot(x,y)<6)return;
-      const angle=Math.atan2(x,-y)*180/Math.PI;
-      const fraction=Math.max(0,Math.min(1,(angle+135)/270));
-      input.value=Number(input.min)+fraction*(input.max-input.min);
-      edit();
-    }
-    input.oninput=edit;
-    input.onpointerdown=e=>{
-      if(e.button!==0)return;
-      e.preventDefault();
-      input.focus();
-      input.setPointerCapture(e.pointerId);
-      point(e);
-    };
-    input.onpointermove=e=>{if(input.hasPointerCapture(e.pointerId))point(e);};
-    return input;
-  }
-
   function pollControl(area,session){
     area.hidden=false;
     area.innerHTML=`<div class="poll-setting">
-      <div class="poll-dial"><i></i><input type="range" min="5" max="240" step="5" aria-label="整盘同步周期（分钟）"></div>
-      <div class="poll-value"><strong>整盘同步周期</strong>
-        <div><button data-less aria-label="减少 5 分钟">−</button><output></output><button data-more aria-label="增加 5 分钟">+</button></div></div>
       <div class="poll-timing"><strong></strong><small></small></div>
-      <button data-apply>应用周期</button><button data-recheck>立即同步</button>
+      <button data-tune aria-expanded="false" aria-controls="pollEditor"></button>
+      <button data-recheck>立即同步</button>
+      <div class="poll-value" id="pollEditor" hidden>
+        <span>整盘同步周期</span><button data-less aria-label="减少 5 分钟">−</button>
+        <input type="range" min="5" max="240" step="5" aria-label="整盘同步周期（分钟）">
+        <button data-more aria-label="增加 5 分钟">+</button>
+        <output></output><button data-apply>应用周期</button>
+      </div>
       <span role="status" aria-live="polite"></span>
     </div>`;
     const find=selector=>area.querySelector(selector);
-    const dial=find('.poll-dial'),apply=find('[data-apply]'),feedback=find('[role=status]');
+    const tune=find('[data-tune]'),editor=find('.poll-value'),apply=find('[data-apply]'),feedback=find('[role=status]');
     let status=session.usage.poll,saving=false,edited=false;
     const controller=new AbortController();
-    const input=bindDial(dial,()=>{feedback.textContent='';draw();});
+    const input=find('input');
+    tune.onclick=()=>{
+      editor.hidden=!editor.hidden;
+      tune.setAttribute('aria-expanded',String(!editor.hidden));
+      if(!editor.hidden)input.focus({preventScroll:true});
+    };
+    input.oninput=()=>{feedback.textContent='';draw();};
     input.value=status.interval_minutes;
     function duration(seconds){
       return seconds<60?seconds+' 秒':Math.ceil(seconds/60)+' 分钟';
@@ -97,7 +84,7 @@ window.StorageWorkspace=(()=>{
       const label=value%60?value+' 分钟':value/60+' 小时';
       input.setAttribute('aria-valuetext',label);
       find('output').textContent=label;
-      dial.style.setProperty('--sweep',270*(value-input.min)/(input.max-input.min)+'deg');
+      tune.textContent=(edited?'待应用 ':'周期 ')+label;
       input.disabled=saving;
       find('[data-less]').disabled=saving||value===Number(input.min);
       find('[data-more]').disabled=saving||value===Number(input.max);
@@ -137,7 +124,7 @@ window.StorageWorkspace=(()=>{
       close(){controller.abort();area.hidden=true;area.replaceChildren();}
     };
   }
-  const disk=OnlineDisk.create(root,{active,request,admin:{ownerControl,mountChange,pollControl}});
+  const disk=OnlineDisk.create(root,{active,request,admin:{tools:$('storageTools'),ownerControl,mountChange,pollControl}});
   document.addEventListener('visibilitychange',()=>{
     if(document.hidden)disk.pause();
     else if(active())disk.resume();
