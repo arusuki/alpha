@@ -11,8 +11,12 @@ $('platformNav').addEventListener('click',e=>{if(e.target.closest('[data-page]')
 $('platformNav').addEventListener('keydown',e=>{
   if(e.key==='Escape'&&menu.getAttribute('aria-expanded')==='true'){collapseMenu();menu.focus();}
 });
-function configure(){
+function configure(back){
   const central=!platform.nodeID;
+  if(central&&back?.account===platform.user.id&&back?.role===platform.user.role&&window.location.hash==='#allocations'){
+    allocations.reset(back);
+    state.returnToMember=back;
+  }
   document.body.classList.toggle('control-room',central);
   document.querySelectorAll('[data-control-only]').forEach(e=>e.hidden=!central);
   document.querySelectorAll('.platform-nav [data-page]').forEach(e=>{
@@ -670,34 +674,53 @@ function allocationResult(visible,filter,query,all){
   $('allocationResultCount').hidden=!query&&filter==='all';
   $('allocationResultCount').textContent=results.join(' · ');
 }
+function allocationDetails(row){
+  const pages=new Map([...row.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
+  return {
+    open:row.open&&!row.lastElementChild.inert,preview:row.hasAttribute('data-preview'),pages,
+    current:row.querySelector('.site-choice select')?.value,scroll:row.lastElementChild.scrollTop
+  };
+}
+function saveAllocationReturn(href){
+  if(platform.page!=='allocations'||!platform.user.id)return;
+  const list=$('allocationRows');
+  const source=[...list.querySelectorAll('details[open] [data-open-node]')].find(link=>link.href===href);
+  if(!source)return;
+  const row=source.closest('details');
+  const alphaAllocation={
+    account:platform.user.id,role:platform.user.role,query:$('allocationSearch').value,
+    filter:allocations.filter,page:allocations.page,siteIndex:list.dataset.siteIndex||0,
+    owner:row.dataset.owner,details:allocationDetails(row)
+  };
+  window.history.replaceState({alphaAllocation,previous:window.history.state},'');
+}
 function renderAllocations(){
   const data=state.data;if(!data)return;
   const query=$('allocationSearch').value.trim().toLowerCase(),filter=allocations.filter;
   const previous=new Map(),container=$('allocationRows');
   const scope=filter+':'+query,focus=allocationFocus(container);
-  if(container.dataset.scope===scope){
-    for(const el of container.querySelectorAll('details[data-owner]')){
-      const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
-      previous.set(el.dataset.owner,{
-        open:el.open&&!el.lastElementChild.inert,preview:el.hasAttribute('data-preview'),pages,
-        current:el.querySelector('.site-choice select')?.value,scroll:el.lastElementChild.scrollTop
-      });
-    }
-  }
-  else container.dataset.siteIndex=0;
+  const back=state.returnToMember;
+  state.returnToMember=null;
+  if(back&&platform.page==='allocations'&&filter===back.filter&&$('allocationSearch').value===back.query){
+    previous.set(back.owner,back.details);
+    container.dataset.siteIndex=back.siteIndex;
+  }else if(container.dataset.scope===scope){
+    for(const row of container.querySelectorAll('details[data-owner]'))previous.set(row.dataset.owner,allocationDetails(row));
+  }else container.dataset.siteIndex=0;
   container.dataset.scope=scope;
   const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
   const regular=rows.filter(m=>m.username),unassigned=rows.filter(m=>!m.username);
   const visible=filter==='members'?regular:filter==='unassigned'?unassigned:[...regular,...unassigned];
   allocationResult(visible,filter,query,data.members);
   const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
-  const expand=!!query||filter==='unassigned';
+  const expand=!back&&(!!query||filter==='unassigned');
   const page=allocations.slice(visible);
   container.innerHTML=page.length?allocationMap(page,previous,expand,visible):
     `<p class="empty">${empty}</p>`;
   const chosen=container.querySelector('details[open]');
   const scroll=previous.get(chosen?.dataset.owner)?.scroll;
   if(scroll)chosen.lastElementChild.scrollTop=scroll;
+  if(back&&chosen?.dataset.owner===back.owner)chosen.querySelector('summary').scrollIntoView({block:'nearest'});
   if(focus)(container.querySelector(focus)||container.querySelector('[data-sites]:enabled')||$('allocationSearch')).focus({preventScroll:true});
 }
 async function refresh(){
@@ -749,7 +772,9 @@ async function connectNode(node,href){
   try{
     // Offline status is only the last observation; always probe again on demand.
     await api(`/api/cluster/nodes/${node.id}/api/state`,{signal:AbortSignal.timeout(12000)});
-    if(epoch===state.epoch)window.location.href=href;
+    if(epoch!==state.epoch)return;
+    saveAllocationReturn(href);
+    window.location.href=href;
   }catch(error){if(epoch===state.epoch&&platform.user)unavailable(error.name==='TimeoutError'?'节点连接超时，请稍后重试。':error.message,node.name,{node,href});}
   finally{if(epoch===state.epoch){state.opening=false;$('nodeUnavailableRetry').disabled=false;}}
 }
@@ -789,7 +814,7 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   resetShare();
   for(const id of ['nodeDialog','nodeRemoveDialog','nodeUnavailableDialog','registryShareDialog'])if($(id).open)$(id).close();
   $('nodeToken').value='';$('clusterMemberOptions').innerHTML='';
-  $('allocationRows').innerHTML='';delete $('allocationRows').dataset.siteIndex;
+  state.returnToMember=null;$('allocationRows').innerHTML='';delete $('allocationRows').dataset.siteIndex;
   $('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
 }};
 $('nodeUnavailableRetry').addEventListener('click',retryNode);

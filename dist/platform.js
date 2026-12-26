@@ -7,13 +7,19 @@ const dateTime = value => value ? new Date(value*1000).toLocaleString('zh-CN') :
 function apiURL(path) {
   return platform.nodeID && /^\/api\/(state|owners|containers|process|gpu|storage)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
 }
+function apiFailure(status,detail) {
+  if(status===401 && platform.user)showAuth(false,'会话已过期，请重新登录。');
+  return Object.assign(Error(detail||'请求失败，请稍后重试'),{status});
+}
 async function api(path,options={}) {
   const response=await fetch(apiURL(path),{credentials:'same-origin',cache:'no-store',...options,headers:{'Content-Type':'application/json','X-CSRF-Token':platform.csrf,...options.headers}});
-  const data=await response.json();
-  if(!response.ok) {
-    if(response.status===401 && platform.user) showAuth(false,'会话已过期，请重新登录。');
-    throw Object.assign(Error(data.error || '请求失败，请稍后重试'),{status:response.status});
+  let data;
+  try{data=await response.json();}
+  catch(error){
+    if(error.name!=='SyntaxError')throw error;
+    throw apiFailure(response.status,`服务返回的数据格式不正确（HTTP ${response.status}）`);
   }
+  if(!response.ok)throw apiFailure(response.status,data?.error);
   return data;
 }
 function resetWorkspace() {
@@ -33,7 +39,7 @@ function showAuth(setup,error='') {
   $('authError').textContent=error;
   window.AuthUI?.show({immediate:!!error});
 }
-async function enter(session,restorePage=true) {
+async function enter(session,restorePage=true,back) {
 
   resetWorkspace();
   clearTimeout(platform.poll);
@@ -44,11 +50,11 @@ async function enter(session,restorePage=true) {
   document.querySelectorAll('[data-admin]').forEach(e=>e.hidden=session.user.role!=='admin');
   window.AuthUI?.hide();
   message('');
-  window.ClusterUI?.configure();
+  window.ClusterUI?.configure(back);
   const home=!platform.nodeID?'cluster':'dashboard';
   showPage(home,false);
   if(restorePage&&window.location?.hash)showPage(window.location.hash.slice(1),false);
-  window.history?.replaceState(null,'',`#${platform.page}`);
+  window.history?.replaceState(window.history.state,'',`#${platform.page}`);
   try{await syncState();}catch(error){if(platform.user){message(error.message);if(platform.nodeID)window.ClusterUI?.unavailable(error.message);}}finally{schedulePoll();}
 }
 function pollsState() {
@@ -102,4 +108,19 @@ document.addEventListener('click',e=>{
   if(button.dataset.page)showPage(button.dataset.page);
 });
 // Deferred modules must finish registering before restoring a session.
-window.addEventListener('DOMContentLoaded',async()=>{try{const session=await api('/api/session');if(session.user)await enter(session,true);else showAuth(session.setup_required);}catch(error){showAuth(false,'无法连接后端：'+error.message);}},{once:true});
+async function restoreSession(){
+  const back=window.history.state?.alphaAllocation;
+  if(back)window.history.replaceState(window.history.state.previous,'');
+  try{
+    const session=await api('/api/session');
+    if(session.user)await enter(session,true,back);
+    else showAuth(session.setup_required);
+  }catch(error){showAuth(false,'无法连接后端：'+error.message);}
+}
+window.addEventListener('DOMContentLoaded',restoreSession,{once:true});
+window.addEventListener('pagehide',event=>{
+  if(event.persisted&&platform.page==='allocations')$('console').hidden=true;
+});
+window.addEventListener('pageshow',event=>{
+  if(event.persisted&&platform.page==='allocations')restoreSession();
+});

@@ -1,7 +1,7 @@
 """Workspace navigation and process regressions against deterministic local APIs."""
 import json
 from urllib.parse import urlparse
-from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
+from browser_support import NodeHandler, NODE_ID, NODE_PATH, launch_options, start_server
 from playwright.sync_api import sync_playwright, expect
 
 
@@ -120,6 +120,57 @@ def check_container_link(page, viewer=False):
     page.locator('#containerSearch').fill('member-03')
     expect(rows).to_have_attribute('data-id', managed[3]['id'])
     assert page.url == base + '#containers'
+
+
+def check_member_return(page):
+    url = f'http://127.0.0.1:{server.server_port}/#allocations'
+    site = dict(id=NODE_ID, name='GPU 01')
+    records = [dict(c, managed=True) for c in managed]
+    node = dict(site, kind='worker', online=True, inventory=dict(containers=records, filesystems=[], gpu=dict(devices=[])))
+    members = [dict(username=f'hulu{i:02}', count=0, nodes=[]) for i in range(11)]
+    members.append(dict(username='huluhulu', count=len(records), nodes=[dict(site, containers=records)]))
+    overview = dict(nodes=[node], members=members, online=1, container_count=len(records), partial=False)
+    page.route('**/api/cluster/overview', lambda route: route.fulfill(json=overview))
+    page.goto(url)
+    row = page.locator('details[data-owner="huluhulu"]')
+    search = page.locator('#allocationSearch')
+    page.get_by_label('按归属筛选').get_by_text('使用者', exact=True).click()
+    search.fill('hulu')
+    page.locator('#allocationPager [data-next]').click()
+    row.locator('summary').click()
+    row.get_by_role('button', name='下一页').click()
+    page.evaluate("history.replaceState({other:7},'')")
+    link = row.locator('[data-open-node]')
+    page.route('**/api/state', lambda route: route.fulfill(status=503, json=dict(error='暂时离线')), times=1)
+    link.click()
+    expect(page.locator('#nodeUnavailableDialog')).to_be_visible()
+    assert page.evaluate('history.state') == dict(other=7)
+    page.locator('#nodeUnavailableClose').click()
+    link.click()
+    expect(page.locator('#page-containers')).to_be_visible()
+    assert 'hulu' not in page.url
+    page.go_back()
+    expect(row).to_have_attribute('open', '')
+    expect(search).to_have_value('hulu')
+    expect(page.locator('#allocationFilter [value=members]')).to_be_checked()
+    expect(page.locator('#allocationPager span')).to_have_text('第 2 / 2 页')
+    expect(row.locator('.directory-pager span')).to_have_text('第 2 / 2 页')
+    assert page.url == url and page.evaluate('history.state') == dict(other=7)
+    page.reload()
+    expect(page.locator('#allocationFilter [value=all]')).to_be_checked()
+    expect(page.locator('#allocationRows > details')).to_have_count(10)
+    expect(search).to_have_value('')
+    search.fill('huluhulu')
+    link.click()
+    expect(page.locator('#page-containers')).to_be_visible()
+    other = dict(id='different', username='another', role='viewer')
+    page.route('**/api/session', lambda route: route.fulfill(json=dict(user=other, csrf='test')), times=1)
+    page.go_back()
+    expect(page.locator('#sessionUser')).to_contain_text('another')
+    expect(page.locator('#allocationRows > details')).to_have_count(10)
+    expect(search).to_have_value('')
+    assert page.evaluate('history.state') == dict(other=7)
+    page.unroute('**/api/cluster/overview')
 
 
 server = start_server(Handler)
@@ -379,6 +430,9 @@ try:
         expect(page.locator('#containerSearch')).to_have_value('')
         expect(page.locator('#managedContainerRows [data-container-action]')).to_have_count(0)
         check_container_link(page, viewer=True)
+        check_member_return(page)
+        page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH + '#containers')
+        expect(page.locator('#page-containers')).to_be_visible()
         page.locator('#controlMenu').click()
         page.locator('.platform-nav [data-page=dashboard]').click()
         unavailable = True
@@ -386,6 +440,14 @@ try:
         page.wait_for_function('processView.error !== ""')
         assert page.locator('#processEmptyTitle').inner_text() == '暂时无法读取进程'
         assert page.locator('#processTotalCount').inner_text() == '—'
+        expect(page.locator('#processStatusHint')).to_have_text('未启用容器进程监控')
+        expect(page.locator('#processEmptyHint')).not_to_contain_text('未启用容器进程监控')
+        route = '**/api/process/forest*'
+        page.route(route, lambda r: r.fulfill(status=502, content_type='text/html', body='<!DOCTYPE html>gateway'))
+        page.locator('#processRetry').click()
+        expect(page.locator('#processStatusHint')).to_have_text('服务返回的数据格式不正确（HTTP 502）')
+        expect(page.locator('#page-processes')).not_to_contain_text('DOCTYPE')
+        page.unroute(route)
         unavailable = False
         page.locator('#processRetry').click()
         page.wait_for_function('processView.data !== null')
