@@ -260,7 +260,7 @@ func (h *linkController) change(ctx context.Context, op linkChange, u platform.U
 		if e != nil {
 			return 0, nil, e
 		}
-		err = platform.Audit(h.DB.SQL, u.Username, "interconnect.retry", fmt.Sprint(v.Revision))
+		err = h.DB.Audit(u.Username, "interconnect.retry", fmt.Sprint(v.Revision))
 	default:
 		err = h.linkChange(ctx, op, u)
 	}
@@ -285,7 +285,7 @@ func (h *linkController) runProbe(ctx context.Context, p link.Probe, u platform.
 	}
 	var result link.Status
 	err = h.call(ctx, n.Node, "POST", link.WorkerPath, link.Request{Operation: "probe", Config: v.config(n), Probe: p}, u, &result)
-	if e := platform.Audit(h.DB.SQL, u.Username, "interconnect.probe", fmt.Sprintf("%s → %s TCP %d", p.From.Container, p.To.Container, p.Port)); e != nil {
+	if e := h.DB.Audit(u.Username, "interconnect.probe", fmt.Sprintf("%s → %s TCP %d", p.From.Container, p.To.Container, p.Port)); e != nil {
 		return 0, nil, e
 	}
 	return 200, result, err

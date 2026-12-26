@@ -51,7 +51,7 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	if err = releaseMember(db, "member", "alice", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := platform.ContainerOwners(db.SQL)
+	rows, err := platform.ContainerOwners(t.Context(), db.SQL)
 	if err != nil {
 		t.Fatal(err)
 	}

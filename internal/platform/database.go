@@ -27,12 +27,6 @@ type Database struct {
 	SQL       *sql.DB
 	Directory string
 }
-type Queryer interface {
-	Query(string, ...any) (*sql.Rows, error)
-}
-type executor interface {
-	Exec(string, ...any) (sql.Result, error)
-}
 
 func Now() float64 { return float64(time.Now().UnixNano()) / 1e9 }
 func RandomHex(n int) string {
@@ -108,8 +102,8 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 	return &Database{db, directory}, nil
 }
 
-func Rows(q Queryer, query string, args ...any) ([]object, error) {
-	rs, err := q.Query(query, args...)
+// Rows consumes a Query result and closes the cursor before returning.
+func Rows(rs *sql.Rows, err error) ([]object, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -141,9 +135,15 @@ func Rows(q Queryer, query string, args ...any) ([]object, error) {
 	return out, rs.Err()
 }
 
-func Audit(e executor, actor, action, detail string) error {
-	_, err := e.Exec("INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)", Now(), actor, action, detail)
+func Audit(tx *sql.Tx, actor, action, detail string) error {
+	_, err := tx.Exec("INSERT INTO audit(at,actor,action,detail) VALUES(?,?,?,?)", Now(), actor, action, detail)
 	return err
+}
+
+func (d *Database) Audit(actor, action, detail string) error {
+	return d.Transaction(func(tx *sql.Tx) error {
+		return Audit(tx, actor, action, detail)
+	})
 }
 
 func (d *Database) Transaction(fn func(*sql.Tx) error) error {

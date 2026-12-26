@@ -225,7 +225,7 @@ func (p *memberProvision) provisionLoop(ctx context.Context, db *sql.DB) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		rows, err := platform.Rows(db, "SELECT member_id FROM member_work WHERE pending=1 ORDER BY member_id")
+		rows, err := platform.Rows(db.Query("SELECT member_id FROM member_work WHERE pending=1 ORDER BY member_id"))
 		if err != nil {
 			log.Printf("member queue: %v", err)
 		}

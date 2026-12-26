@@ -59,16 +59,21 @@ func SetContainerOwner(tx *sql.Tx, id, owner string) error {
 	return err
 }
 
-func ContainerOwners(q Queryer) (map[string]string, error) {
-	rows, err := Rows(q, containerOwnersSQL)
+func ContainerOwners(ctx context.Context, db *sql.DB) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, containerOwnersSQL)
 	if err != nil {
 		return nil, err
 	}
-	owners := make(map[string]string, len(rows))
-	for _, row := range rows {
-		owners[row["container_id"].(string)] = row["owner"].(string)
+	defer rows.Close()
+	pairs := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		pairs[key] = value
 	}
-	return owners, nil
+	return pairs, rows.Err()
 }
 
 func (d *Database) OwnedContainer(ctx context.Context, owner string) (string, error) {

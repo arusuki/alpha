@@ -153,7 +153,7 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 				}
 				read := func(query string) []map[string]any {
 					t.Helper()
-					rows, err := platform.Rows(db.SQL, query)
+					rows, err := platform.Rows(db.SQL.Query(query))
 					if err != nil {
 						t.Fatal(err)
 					}

@@ -288,7 +288,7 @@ func (h *Handler) changeContainer(ctx context.Context, record Record, c inspecti
 	if action == "delete" {
 		err = h.db.RemoveManaged(record, actor, action)
 	} else {
-		err = platform.Audit(h.db.SQL, actor, "container."+action, record.Name+" ("+record.ID+")")
+		err = h.db.Audit(actor, "container."+action, record.Name+" ("+record.ID+")")
 	}
 	if err != nil {
 		return containerConflict(fmt.Errorf("Docker 操作已完成，但管理记录/审计写入失败，请刷新核对: %w", err))

@@ -43,7 +43,7 @@ func (h *accessPool) poolMembers(node string) ([]poolMember, error) {
 }
 
 func (h *accessPool) assignedKeys(tx *sql.Tx, node string) ([]poolMember, error) {
-	rows, err := platform.Rows(tx, "SELECT member_id,key_state FROM member_access WHERE tailscale_id=?", node)
+	rows, err := platform.Rows(tx.Query("SELECT member_id,key_state FROM member_access WHERE tailscale_id=?", node))
 	if err != nil {
 		return nil, err
 	}
@@ -259,8 +259,8 @@ func (h *accessPool) nodeKeys(tx *sql.Tx, node, member string, remove bool) (key
 	if member != "" && len(c.members) == 0 {
 		return c, httpapi.NewError(409, "分享节点分配已变化，请重试")
 	}
-	rows, err := platform.Rows(tx, `SELECT r.member_id,r.public_key FROM member_key_revocations r
- JOIN member_access a ON a.member_id=r.member_id WHERE a.tailscale_id=?`, node)
+	rows, err := platform.Rows(tx.Query(`SELECT r.member_id,r.public_key FROM member_key_revocations r
+ JOIN member_access a ON a.member_id=r.member_id WHERE a.tailscale_id=?`, node))
 	if err != nil {
 		return c, err
 	}
@@ -423,5 +423,5 @@ func (h *accessPool) cleanEntry(ctx context.Context, node, entry, actor string) 
 	if _, err = h.RemoteCommand(ctx, s, CommandRequest{Operation: "clean", Entry: entry}); err != nil {
 		return err
 	}
-	return platform.Audit(h.DB.SQL, actor, "bastion.key.clean", node+"/"+entry)
+	return h.DB.Audit(actor, "bastion.key.clean", node+"/"+entry)
 }

@@ -77,10 +77,10 @@ func resumeProvision(tx *sql.Tx) error {
 	if err := bastion.RecoverInvites(tx); err != nil {
 		return err
 	}
-	rows, err := platform.Rows(tx, `SELECT member_id, MAX(node_work) AS node_work FROM (
+	rows, err := platform.Rows(tx.Query(`SELECT member_id, MAX(node_work) AS node_work FROM (
  SELECT member_id, 1 AS node_work FROM member_node_resources WHERE state IN ('pending','running','deleting')
  UNION ALL SELECT member_id, 0 FROM member_key_sync WHERE state='pending'
- ) GROUP BY member_id`)
+ ) GROUP BY member_id`))
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (h *memberWorkers) provisionMember(ctx context.Context, id string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	rows, err := platform.Rows(h.DB.SQL, "SELECT node_id,state FROM member_node_resources WHERE member_id=?", id)
+	rows, err := platform.Rows(h.DB.SQL.Query("SELECT node_id,state FROM member_node_resources WHERE member_id=?", id))
 	if err != nil {
 		return err
 	}

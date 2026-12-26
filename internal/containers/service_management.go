@@ -379,7 +379,7 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 		return containerConflict(err)
 	}
 	if !saving {
-		if err := platform.Audit(h.node.db.SQL, user.Username, "service."+action, name); err != nil {
+		if err := h.node.db.Audit(user.Username, "service."+action, name); err != nil {
 			return containerConflict(fmt.Errorf("服务操作已完成，审计写入失败：%w", err))
 		}
 	}

@@ -23,7 +23,7 @@ func TestBuiltUpdaterRejectsExpiredWindow(t *testing.T) {
 						t.Fatal(err)
 					}
 					snapshot := func() map[string][]map[string]any {
-						rows, err := platform.Rows(db.SQL, "SELECT type,name,sql FROM sqlite_master ORDER BY type,name")
+						rows, err := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -33,7 +33,7 @@ func TestBuiltUpdaterRejectsExpiredWindow(t *testing.T) {
 								continue
 							}
 							name := row["name"].(string)
-							result[name], err = platform.Rows(db.SQL, `SELECT * FROM "`+name+`"`)
+							result[name], err = platform.Rows(db.SQL.Query(`SELECT * FROM "` + name + `"`))
 							if err != nil {
 								t.Fatal(err)
 							}

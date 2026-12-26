@@ -220,7 +220,7 @@ func (h *nodePermissions) dispatch(w http.ResponseWriter, r *http.Request, actor
 		return 0, nil, httpapi.NewError(400, "请选择 Docker 组或数据目录权限")
 	}
 	detail := action + " / uid=" + strconv.Itoa(uid) + " / " + cfg.BaseDir
-	if err := platform.Audit(h.node.db.SQL, actor.Username, "container.permissions.start", detail); err != nil {
+	if err := h.node.db.Audit(actor.Username, "container.permissions.start", detail); err != nil {
 		return 0, nil, err
 	}
 	err = runSudoPermissions(r.Context(), password, permissionRepair{Action: action, UID: uid, BaseDir: cfg.BaseDir}, h.sudo)
@@ -228,7 +228,7 @@ func (h *nodePermissions) dispatch(w http.ResponseWriter, r *http.Request, actor
 	if err != nil {
 		result = "container.permissions.failed"
 	}
-	if auditErr := platform.Audit(h.node.db.SQL, actor.Username, result, detail); auditErr != nil {
+	if auditErr := h.node.db.Audit(actor.Username, result, detail); auditErr != nil {
 		return 0, nil, httpapi.NewError(500, "权限操作已尝试，但审计写入失败；请重新检查节点权限")
 	}
 	if err != nil {

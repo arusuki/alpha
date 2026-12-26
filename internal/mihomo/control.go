@@ -287,7 +287,7 @@ func (c *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		if err := c.Remote(ctx, target, r.Method, clone.URL.Path, body, &result); err != nil {
 			return 0, nil, err
 		}
-		if err := platform.Audit(c.Store.DB.SQL, user.Username, "mihomo."+parts[1], target.ID); err != nil {
+		if err := c.Store.DB.Audit(user.Username, "mihomo."+parts[1], target.ID); err != nil {
 			return 0, nil, err
 		}
 		return 200, result, nil

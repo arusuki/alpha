@@ -288,7 +288,7 @@ func (h *accessPool) assignments() ([]map[string]any, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := platform.Rows(tx, "SELECT * FROM member_access")
+	rows, err := platform.Rows(tx.Query("SELECT * FROM member_access"))
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,7 @@ func (h *accessPool) assignments() ([]map[string]any, error) {
 }
 
 func (h *accessPool) resources(ctx context.Context) (int, any, error) {
-	t, e := platform.Rows(h.DB.SQL, "SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name")
+	t, e := platform.Rows(h.DB.SQL.Query("SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name"))
 	if e != nil {
 		return 0, nil, e
 	}
@@ -336,7 +336,7 @@ func (h *Handler) dispatchKeys(w http.ResponseWriter, r *http.Request, actor str
 		}
 		err := h.SyncKeys(r.Context())
 		if err == nil {
-			err = platform.Audit(h.DB.SQL, actor, "bastion.key.sync", JumpUser)
+			err = h.DB.Audit(actor, "bastion.key.sync", JumpUser)
 		}
 		return 200, map[string]bool{"ok": err == nil}, err
 	}

@@ -167,7 +167,7 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	if err != nil {
 		return 0, nil, httpapi.NewError(409, "启动节点采集容器失败，请检查本机镜像 "+plan.image+" 和挂载权限："+err.Error())
 	}
-	err = platform.Audit(h.db.SQL, actor, "storage.workspace.open", s.Session+" / "+plan.digest)
+	err = h.db.Audit(actor, "storage.workspace.open", s.Session+" / "+plan.digest)
 	return 201, s, err
 }
 
@@ -194,7 +194,7 @@ func (h *Handler) stopWorkspace(ctx context.Context, actor string, s *workspaceS
 		return httpapi.NewError(409, "关闭节点采集容器失败："+err.Error())
 	}
 	node.current.Store(nil)
-	return platform.Audit(h.db.SQL, actor, "storage.workspace.close", s.Session)
+	return h.db.Audit(actor, "storage.workspace.close", s.Session)
 }
 
 func validWorkspacePath(path string) bool {

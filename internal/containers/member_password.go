@@ -57,7 +57,7 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 	err = h.resetPassword(r.Context(), record, req.Password)
 	if err == nil {
 		result.Updated = 1
-		err = platform.Audit(h.db.SQL, user.Username, "container.password.reset", record.ID)
+		err = h.db.Audit(user.Username, "container.password.reset", record.ID)
 	}
 	if err != nil {
 		result.OK = false

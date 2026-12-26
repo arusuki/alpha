@@ -274,7 +274,7 @@ func (h *Handler) generateIdentity(ctx context.Context, name, actor string) (ssh
 	if err != nil {
 		return identity, err
 	}
-	if err = platform.Audit(h.DB.SQL, actor, "bastion.ssh.generate", path); err != nil {
+	if err = h.DB.Audit(actor, "bastion.ssh.generate", path); err != nil {
 		return identity, err
 	}
 	complete = true
@@ -331,7 +331,7 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 	if err = os.Remove(directory); err != nil {
 		return err
 	}
-	return platform.Audit(h.DB.SQL, actor, "bastion.ssh.delete", path)
+	return h.DB.Audit(actor, "bastion.ssh.delete", path)
 }
 
 func checkIdentityFiles(files *os.Root, activePath string) error {

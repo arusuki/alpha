@@ -17,7 +17,7 @@ func InstallContainerOwnership(tx *sql.Tx) error {
 // Older workers wrote both copies in one transaction. Do not choose a winner
 // when an imported database disagrees with itself.
 func unifyContainerOwners(tx *sql.Tx) error {
-	rows, err := Rows(tx, "SELECT m.*,o.owner AS assigned_owner FROM managed_containers m LEFT JOIN owners o ON m.id=o.container_id")
+	rows, err := Rows(tx.Query("SELECT m.*,o.owner AS assigned_owner FROM managed_containers m LEFT JOIN owners o ON m.id=o.container_id"))
 	if err != nil {
 		return err
 	}

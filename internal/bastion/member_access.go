@@ -135,7 +135,7 @@ func recordInvite(tx *sql.Tx, id, state string, v tailscale.Invite, detail strin
 }
 
 func RecoverInvites(tx *sql.Tx) error {
-	rows, err := platform.Rows(tx, "SELECT member_id FROM member_access WHERE invite_state='creating'")
+	rows, err := platform.Rows(tx.Query("SELECT member_id FROM member_access WHERE invite_state='creating'"))
 	if err != nil {
 		return err
 	}

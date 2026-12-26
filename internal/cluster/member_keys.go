@@ -45,7 +45,7 @@ func (h *memberWorkers) updateMemberKeys(id, keys string) error {
 // Persist definitive worker failures for manual retry. Return only unfinished
 // deliveries so the member stays queued when a worker is busy or SQLite fails.
 func (h *memberWorkers) syncMemberKeys(ctx context.Context, id, username, keys string) error {
-	rows, err := platform.Rows(h.DB.SQL, "SELECT node_id FROM member_key_sync WHERE member_id=? AND state<>'ready'", id)
+	rows, err := platform.Rows(h.DB.SQL.Query("SELECT node_id FROM member_key_sync WHERE member_id=? AND state<>'ready'", id))
 	if err != nil {
 		return err
 	}

@@ -130,27 +130,23 @@ func InitializeContainer(tx *sql.Tx, r ManagedContainer, actor string) error {
 
 // ContainerInventory reads the shared owner map and managed names at the same revision.
 func ContainerInventory(ctx context.Context, db *sql.DB) (map[string]string, map[string]string, error) {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer tx.Rollback()
-	owners, err := ContainerOwners(tx)
-	if err != nil {
-		return nil, nil, err
-	}
-	rows, err := tx.Query("SELECT id,name FROM managed_containers")
+	rows, err := db.QueryContext(ctx, `SELECT o.container_id, o.owner, m.name
+ FROM (`+containerOwnersSQL+`) o LEFT JOIN managed_containers m ON m.id=o.container_id`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
-	names := map[string]string{}
+	owners, names := map[string]string{}, map[string]string{}
 	for rows.Next() {
-		var id, name string
-		if err = rows.Scan(&id, &name); err != nil {
+		var id, owner string
+		var name sql.NullString
+		if err := rows.Scan(&id, &owner, &name); err != nil {
 			return nil, nil, err
 		}
-		names[id] = name
+		owners[id] = owner
+		if name.Valid {
+			names[id] = name.String
+		}
 	}
 	return owners, names, rows.Err()
 }

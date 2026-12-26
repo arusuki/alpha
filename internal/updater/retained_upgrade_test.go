@@ -36,7 +36,7 @@ INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"nod
 								t.Fatal(err)
 							}
 						}
-						schema, err := platform.Rows(db.SQL, "SELECT type,name,sql FROM sqlite_master ORDER BY type,name")
+						schema, err := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -46,7 +46,7 @@ INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"nod
 								continue
 							}
 							name := row["name"].(string)
-							before[name], err = platform.Rows(db.SQL, `SELECT * FROM "`+name+`"`)
+							before[name], err = platform.Rows(db.SQL.Query(`SELECT * FROM "` + name + `"`))
 							if err != nil {
 								t.Fatal(err)
 							}
@@ -57,7 +57,7 @@ INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"nod
 								t.Fatal("failed migration exited successfully")
 							}
 							assertVersion(t, db, version)
-							after, e := platform.Rows(db.SQL, "SELECT type,name,sql FROM sqlite_master ORDER BY type,name")
+							after, e := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
 							if e != nil || !reflect.DeepEqual(schema, after) {
 								t.Fatal("rollback changed schema", e)
 							}
@@ -95,7 +95,7 @@ INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"nod
 							if !rollback && role == "worker" {
 								table = archivedStorageTable(table)
 							}
-							after, e := platform.Rows(db.SQL, `SELECT * FROM "`+table+`"`)
+							after, e := platform.Rows(db.SQL.Query(`SELECT * FROM "` + table + `"`))
 							if e != nil || !reflect.DeepEqual(rows, after) {
 								t.Fatal("existing data changed", table, e)
 							}
@@ -167,7 +167,7 @@ func checkArchivedRows(t *testing.T, db *platform.Database, before map[string][]
 		if !scan && name != "snapshot_changes" && !strings.HasPrefix(name, "agent_") && !strings.Contains(name, "assistant_") && !strings.Contains(name, "_cli_") {
 			continue
 		}
-		archived, err := platform.Rows(db.SQL, "SELECT data FROM migration_archive WHERE source=?", name)
+		archived, err := platform.Rows(db.SQL.Query("SELECT data FROM migration_archive WHERE source=?", name))
 		if err != nil || len(archived) != len(rows) {
 			t.Fatalf("%s archive rows %d want %d: %v", name, len(archived), len(rows), err)
 		}

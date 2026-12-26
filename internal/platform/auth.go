@@ -62,7 +62,7 @@ func (d *Database) Configured() (bool, error) {
 }
 
 func (d *Database) Users() ([]object, error) {
-	return Rows(d.SQL, "SELECT id,username,role,enabled,created_at FROM users ORDER BY created_at")
+	return Rows(d.SQL.Query("SELECT id,username,role,enabled,created_at FROM users ORDER BY created_at"))
 }
 
 func (d *Database) CreateUser(value map[string]json.RawMessage, actor string, setup bool) (object, error) {
@@ -240,7 +240,7 @@ func (d *Database) ChangePassword(uid, old, new string) error {
 }
 
 func (d *Database) AuditRows() ([]object, error) {
-	return Rows(d.SQL, "SELECT * FROM audit ORDER BY id DESC LIMIT 100")
+	return Rows(d.SQL.Query("SELECT * FROM audit ORDER BY id DESC LIMIT 100"))
 }
 
 var usernamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,48}$`)

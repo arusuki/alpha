@@ -48,7 +48,7 @@ func Deleting(tx *sql.Tx, owner string) (bool, error) {
 
 // IDsByUsername excludes profiles, registration data and keys.
 func IDsByUsername(db *sql.DB) (map[string]string, error) {
-	rows, err := platform.Rows(db, "SELECT id,username FROM members")
+	rows, err := platform.Rows(db.Query("SELECT id,username FROM members"))
 	if err != nil {
 		return nil, err
 	}
