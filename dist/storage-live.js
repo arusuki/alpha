@@ -46,7 +46,7 @@ window.StorageWorkspace=(()=>{
       <button data-tune aria-expanded="false" aria-controls="pollEditor"></button>
       <button data-recheck>立即同步</button>
       <div class="poll-value" id="pollEditor" hidden>
-        <span>整盘同步周期</span><button data-less aria-label="减少 5 分钟">−</button>
+        <span>同步间隔 · 5–240 分钟</span><button data-less aria-label="减少 5 分钟">−</button>
         <input type="range" min="5" max="240" step="5" aria-label="整盘同步周期（分钟）">
         <button data-more aria-label="增加 5 分钟">+</button>
         <output></output><button data-apply>应用周期</button>

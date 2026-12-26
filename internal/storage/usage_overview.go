@@ -22,13 +22,15 @@ type usageOverview struct {
 
 type usageDisk struct {
 	Filesystem
-	Groups      []*usageGroup `json:"groups"`
-	Pending     int           `json:"pending"`
-	Gaps        int           `json:"gaps"`
-	Difference  int64         `json:"difference"`
-	Missing     int           `json:"missing,omitempty"`
-	Unavailable []string      `json:"unavailable,omitempty"`
-	byName      map[string]*usageGroup
+	Groups              []*usageGroup  `json:"groups"`
+	Pending             int            `json:"pending"`
+	Gaps                int            `json:"gaps"`
+	Difference          int64          `json:"difference"`
+	Missing             int            `json:"missing,omitempty"`
+	Unavailable         []string       `json:"unavailable,omitempty"`
+	GapReasons          map[string]int `json:"gap_reasons,omitempty"`
+	VanishedDirectories int            `json:"vanished_directories,omitempty"`
+	byName              map[string]*usageGroup
 }
 
 type usageGroup struct {
@@ -81,6 +83,22 @@ func (b *attribution) prepare(disks []Filesystem, resources []diskResource) []*u
 	return result
 }
 
+func (d *usageDisk) addReason(reason string, count int) {
+	if d.GapReasons == nil {
+		d.GapReasons = make(map[string]int)
+	}
+	d.GapReasons[reason] += count
+}
+
+func (d *usageDisk) coverage(lane *scanLane) {
+	d.VanishedDirectories += lane.vanished
+	for i, count := range lane.issues {
+		if count > 0 {
+			d.addReason(scanReasons[i], count)
+		}
+	}
+}
+
 func (d *usageDisk) unmounted(r diskResource, admin bool) {
 	if r.missing {
 		d.Missing++
@@ -90,6 +108,10 @@ func (d *usageDisk) unmounted(r diskResource, admin bool) {
 	if !admin {
 		return
 	}
+	if r.issue == scanOK {
+		r.issue = scanMount
+	}
+	d.addReason(scanReasons[r.issue], 1)
 	if r.kind == "宿主路径" {
 		d.Unavailable = append(d.Unavailable, r.kind+" · "+r.charge.name)
 	} else if r.id != "" {
@@ -249,6 +271,11 @@ func (b *attribution) summarize(a *tallyIndex) {
 	}
 	shared := a.charges.sharedBytes(a.files, groups)
 	for n, refs := range sources {
+		if b.member == "" && (n.gaps != 0 || n.lane.vanished != 0) {
+			if disk := b.disks[refs[0].mount]; disk != nil {
+				disk.coverage(n.lane)
+			}
+		}
 		deduct := shared[n.lane]
 		if deduct != 0 {
 			b.add(refs, sourceGroup{"shared", "跨用户共享"}, deduct, 0, 0, "跨用户硬链接")
@@ -267,6 +294,9 @@ func (a *tallyIndex) overview(s *workspaceSession, disks []Filesystem, owners ma
 	for _, d := range result.Disks {
 		if s.Changed {
 			d.Gaps++
+			if member == "" {
+				d.addReason("changed", 1)
+			}
 		}
 		slices.SortFunc(d.Groups, func(x, y *usageGroup) int {
 			if x.Allocated != y.Allocated {

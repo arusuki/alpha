@@ -3,7 +3,9 @@ package storage
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type diskStat struct {
@@ -164,6 +166,11 @@ func (t *diskTree) replace(parent *diskEntry, entries []diskStat) {
 	seen := make(map[string]bool, len(entries))
 	for _, s := range entries {
 		if s.Name == "." {
+			if parent.inode != 0 && parent.inode != s.Inode {
+				for _, child := range parent.children {
+					t.remove(child)
+				}
+			}
 			parent.inode = s.Inode
 			t.stat(parent, s)
 			continue
@@ -200,8 +207,24 @@ func (t *diskTree) put(parent *diskEntry, s diskStat) {
 	}
 }
 
-func (n *diskEntry) row() object {
-	return object{"name": n.name, "kind": n.kind, "allocated": n.total, "errors": n.errors, "mtime": n.modified, "pending": n.pending, "gaps": n.gaps}
+func (n *diskEntry) expandable(path string) bool {
+	return n.kind == "directory" && !n.expanded && !n.failed &&
+		utf8.ValidString(n.name) && len(path)+1+len(n.name) <= browserPathLimit
+}
+
+func browserName(path, name, kind string) (string, string) {
+	if !utf8.ValidString(name) {
+		return strconv.QuoteToASCII(name), "unavailable"
+	}
+	if kind == "directory" && len(path)+1+len(name) > browserPathLimit {
+		return name, "unavailable"
+	}
+	return name, kind
+}
+
+func (n *diskEntry) row(path string) object {
+	name, kind := browserName(path, n.name, n.kind)
+	return object{"name": name, "kind": kind, "allocated": n.total, "errors": n.errors, "mtime": n.modified, "pending": n.pending, "gaps": n.gaps}
 }
 
 func (n *diskEntry) sorted() []*diskEntry {
@@ -225,12 +248,12 @@ func (n *diskEntry) sorted() []*diskEntry {
 	return ordered
 }
 
-func (n *diskEntry) page(offset int) object {
+func (n *diskEntry) page(path string, offset int) object {
 	ordered := n.sorted()
 	rows := func(entries []*diskEntry) []object {
 		out := make([]object, 0, len(entries))
 		for _, child := range entries {
-			out = append(out, child.row())
+			out = append(out, child.row(path))
 		}
 		return out
 	}

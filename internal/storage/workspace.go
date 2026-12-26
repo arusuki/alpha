@@ -197,8 +197,14 @@ func (h *Handler) stopWorkspace(ctx context.Context, actor string, s *workspaceS
 	return h.db.Audit(actor, "storage.workspace.close", s.Session)
 }
 
+const browserPathLimit = 4096
+
 func validWorkspacePath(path string) bool {
-	return path == "" || (len(path) <= 4096 && utf8.ValidString(path) && !strings.ContainsRune(path, 0) && filepath.IsLocal(path) && filepath.Clean(path) == path && path != ".")
+	return len(path) <= browserPathLimit && utf8.ValidString(path) && validRelativePath(path)
+}
+
+func validRelativePath(path string) bool {
+	return path == "" || (!strings.ContainsRune(path, 0) && filepath.IsLocal(path) && filepath.Clean(path) == path && path != ".")
 }
 
 func (q workspaceRequest) validRead() bool {

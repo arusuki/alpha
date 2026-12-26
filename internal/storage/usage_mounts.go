@@ -2,7 +2,6 @@ package storage
 
 import (
 	"fmt"
-	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 type diskResource struct {
 	path, alias, kind, destination, id, mount string
 	stopped, missing                          bool
+	issue                                     scanIssue
 	source                                    int
 	charge                                    sourceGroup
 	object                                    fileKey
@@ -108,7 +108,7 @@ func (plan *workspacePlan) hostRoots(disks []Filesystem, rules attributionRules,
 		r := diskResource{path: path, mount: mount, charge: rules[path], kind: "宿主路径", source: -1}
 		object, err := hostObject(path, mount)
 		if err != nil {
-			log.Printf("%s 跳过宿主路径 %q：%v", attributionConfig, path, err)
+			r.issue = scanFailure(err, scanMount)
 		} else {
 			r.object = object
 			r.alias = plan.usageAlias(path, aliases)

@@ -21,7 +21,7 @@ const OnlineDisk = (() => {
             <div><span>已识别</span><strong data-slot="measured"></strong><small data-slot="fraction"></small></div>
             <details class="usage-difference">
               <summary><span data-slot="gapLabel"></span><strong data-slot="gapValue"></strong></summary>
-              <div>已用量减去已识别量。差额可能来自待统计目录、未覆盖的文件、文件系统开销、已删除仍打开的文件或采样时差。差额不等于没有关联成员的容器用量。</div>
+              <div>差额 = 分区已用 − 已识别。可能来自待统计或未覆盖的文件、系统开销、已删仍打开的文件和采样时差。</div>
             </details>
           </div>
           <div data-slot="poll" hidden></div>
@@ -42,7 +42,7 @@ const OnlineDisk = (() => {
         <div class="usage-figure" data-slot="distribution"></div>
         <section class="usage-ranking" hidden>
           <div class="rank-tools"><span role="status"></span></div>
-          <div class="rank-columns" aria-hidden="true"><span></span><span>相对大小</span><span>占用量</span><span></span></div>
+          <div class="rank-columns" aria-hidden="true"><span></span><span>用量占比</span><span>占用量</span><span></span></div>
           <div class="rank-list"></div>
           <nav aria-label="排行翻页"><button data-step="-1">上一页</button><span></span><button data-step="1">下一页</button></nav>
         </section>
@@ -86,9 +86,25 @@ const OnlineDisk = (() => {
   function sourceMatches(row,query){
     return row.name.toLowerCase().includes(query)||row.container?.toLowerCase().includes(query);
   }
-  function matchedSource(row,query){
-    if(!query||sourceMatches(row,query))return;
-    return row.lines?.find(line=>sourceMatches(line,query));
+  function matchingLines(row,query){
+    if(!query||sourceMatches(row,query))return [];
+    return row.lines?.filter(line=>sourceMatches(line,query))||[];
+  }
+  function matchingRows(rows,query){
+    if(!query)return rows;
+    const results=[];
+    for(const row of rows){
+      if(sourceMatches(row,query)){
+        results.push(row);
+        continue;
+      }
+      const lines=matchingLines(row,query);
+      if(!lines.length)continue;
+      const {name,container}=lines[0];
+      const label=(container?short(container)+' · ':'')+name+(lines.length>1?' 等 '+lines.length+' 项':'');
+      results.push({...row,...subtotal(lines),hint:label+' · 整组 '+Usage.amount(row)});
+    }
+    return results.sort((a,b)=>b.allocated-a.allocated);
   }
   function ranking(root,startSearch){
     const panel=root.querySelector('.usage-ranking'),list=panel.querySelector('.rank-list');
@@ -98,21 +114,21 @@ const OnlineDisk = (() => {
     let rows,total,state;
     function draw(){
       const query=state.query.trim().toLowerCase();
-      const matched=rows.filter(row=>sourceMatches(row,query)||matchedSource(row,query));
+      const matched=matchingRows(rows,query);
       const pages=Math.ceil(matched.length/pageSize);
       state.page=Math.min(state.page,Math.max(0,pages-1));
-      const start=state.page*pageSize,peak=matched[0]?.allocated;
-      const count=matched.some(r=>matchedSource(r,query))?' 个归属 · 按整组合计 ':' 项 · 合计 ';
+      const start=state.page*pageSize;
+      const filtered=matched.some(row=>row.hint);
+      const count=filtered?' 个归属 · 命中 ':' 项 · 合计 ';
       status.textContent=matched.length?matched.length+count+Usage.amount(subtotal(matched)):'没有匹配项';
+      columns.children[2].textContent=filtered?'命中用量':'占用量';
       columns.hidden=!matched.length;
-      Usage.sync(list,matched.slice(start,start+pageSize),rankRow,(el,row)=>{
+      Usage.sync(list,matched.slice(start,start+pageSize),rankRow,(el,row,i)=>{
         if(row.pick!=null)el.dataset.pick=row.pick;
-        Usage.text(el.firstElementChild,String(row.rank));
-        const source=matchedSource(row,query);
-        const hint=source?`匹配来源 ${source.container?short(source.container)+' · ':''}${source.name}`:'';
+        Usage.text(el.firstElementChild,String(start+i+1));
         Usage.text(el.querySelector('span>span'),row.name);
-        Usage.text(el.querySelector('.rank-match'),hint);
-        el.querySelector('b').style.width=DiskCapacity.percent(row.allocated,peak)+'%';
+        Usage.text(el.querySelector('.rank-match'),row.hint||'');
+        el.querySelector('b').style.width=DiskCapacity.percent(row.allocated,total)+'%';
         Usage.text(el.querySelector('strong'),Usage.amount(row));
         Usage.text(el.lastElementChild,DiskCapacity.percentLabel(row.allocated,total));
       });
@@ -138,7 +154,7 @@ const OnlineDisk = (() => {
       },
       show(items,size,view,detail){
         state=view;total=size;
-        rows=items.map((row,i)=>({...row,rank:i+1}));
+        rows=items;
         panel.hidden=false;
         if(search.value!==state.query)search.value=state.query;
         columns.firstElementChild.textContent=detail?'排名 · 来源':'排名 · 归属';
@@ -168,6 +184,16 @@ const OnlineDisk = (() => {
       levels.pop();
     }
     return rows;
+  }
+  function coverageIssues({pending,gaps,gap_reasons,missing,unavailable}){
+    const labels={mount:'挂载不可用',access:'权限不足',path:'路径或类型变化',read:'读取失败',changed:'挂载待更新'};
+    const counts=Object.entries(labels).filter(([key])=>gap_reasons?.[key]).map(([key,label])=>label+' '+gap_reasons[key].toLocaleString());
+    if(unavailable?.length)counts.push(unavailable.slice(0,3).join('、')+(unavailable.length>3?' 等':''));
+    return [
+      pending?`${pending.toLocaleString()} 个目录待统计`:'',
+      gaps?`${gaps.toLocaleString()} 处无法完整核验`+(counts.length?'（'+counts.join('，')+'）':''):'',
+      missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:''
+    ].filter(Boolean).join(' · ');
   }
   function overview(root,admin,targets,showSource){
     const canOpen=g=>admin||g.kind==='owner'&&g.lines.some(line=>targets().some(t=>t.id===line.container));
@@ -233,7 +259,7 @@ const OnlineDisk = (() => {
       }
     }
     function coverage(disk){
-      const {used,difference,pending,gaps,missing,unavailable}=disk;
+      const {used,difference,vanished_directories:gone}=disk;
       const measured=used-difference;
       metric('measures').hidden=metric('selected').hidden=false;
       Usage.text(metric('selected'),`${disk.mount} · ${disk.fs} · 共 ${fmt(disk.total)} · 可用 ${fmt(disk.available)}`);
@@ -242,13 +268,9 @@ const OnlineDisk = (() => {
       Usage.text(metric('gapLabel'),difference<0?'已识别量超出当前已用':'未识别差额');
       Usage.text(metric('gapValue'),fmt(Math.abs(difference)));
       accounting.dataset.gap=difference<0?'over':difference?'positive':'none';
-      const issues=unavailable?.length?'（'+unavailable.slice(0,3).join('、')+(unavailable.length>3?' 等':'')+'）':'';
-      Usage.text(metric('issues'),[
-        pending?`${pending.toLocaleString()} 个目录待统计`:'',
-        gaps?`${gaps.toLocaleString()} 处无法完整核验`+issues+'，请检查挂载和权限':'',
-        missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:''
-      ].filter(Boolean).join(' · '));
-      Usage.text(note,'按实际分配块去重，后台定期复查'+(data.updated?' · 归属变更于 '+Usage.time(data.updated):''));
+      Usage.text(metric('issues'),coverageIssues(disk));
+      const changes=gone?` · 本轮 ${gone.toLocaleString()} 个目录在扫描前已消失，已扣除旧记录`:'';
+      Usage.text(note,'按实际分配块去重，后台定期复查'+(data.updated?' · 归属变更于 '+Usage.time(data.updated):'')+changes);
     }
     function configureModes(rows){
       modes.hidden=!rows.length||(!admin&&rows.length<=chartLimit);
@@ -283,7 +305,8 @@ const OnlineDisk = (() => {
       const top=visible.length>chartLimit?visible.slice(0,chartLimit-1):visible;
       remainder=visible.slice(top.length);
       if(remainder.length){
-        top.push({...subtotal(remainder),name:'其余 '+remainder.length+' 项合计',color:'#8c98a2',pick:'more'});
+        const label='其余 '+remainder.length+' 项合计'+(remainder.some(r=>r.kind==='unknown')?'（含未识别差额）':'');
+        top.push({...subtotal(remainder),name:label,color:'#8c98a2',pick:'more'});
       }
       Usage.drawChart(chart,{...sum,items:top,caption:nested?'本组合计':title});
     }
@@ -292,7 +315,7 @@ const OnlineDisk = (() => {
         parent=view;
         view={group:g.kind+'/'+g.name,levels:[]};
         const query=parent.rank?.query.trim().toLowerCase();
-        if(matchedSource(g,query))view.rank={query:parent.rank.query,page:0};
+        if(matchingLines(g,query).length)view.rank={query:parent.rank.query,page:0};
         update(data);
       }:null);
       const colors=['#bb5734','#5b866e','#6c6b94','#b78578','#74885b','#87647f','#b69d5a'];
@@ -410,7 +433,11 @@ const OnlineDisk = (() => {
         }
         if(admin)document.getElementById('nodeDisks').hidden=true;
         session=data;
-        if(admin)action('connect').textContent=action('connect').title='刷新容器列表';
+        if(admin){
+          const refresh=action('connect');
+          refresh.textContent=refresh.title='刷新容器列表';
+          refresh.setAttribute('aria-label',refresh.title);
+        }
         if(data.changed)admin?.mountChange(view.mounts,session);
         if(admin&&data.usage?.poll)tuning=admin.pollControl(view.poll,session);
         const choices=data.targets.filter(t=>t.sources.length);
@@ -466,7 +493,8 @@ const OnlineDisk = (() => {
       target=t;
       if(admin){
         view.target.value=t.id;
-        view.target.title=view.fullName.textContent=view.target.selectedOptions[0].text;
+        view.target.title=view.target.selectedOptions[0].text;
+        view.fullName.textContent=view.target.title.length>10?view.target.title:'';
       }else view.diskTitle.hidden=action('mine').hidden=true;
       admin?.ownerControl(view.owner,t);
       view.browser.hidden=false;

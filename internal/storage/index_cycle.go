@@ -38,6 +38,7 @@ func (a *tallyIndex) beginPass(now time.Time) {
 	a.cycle.begin(now)
 	for _, root := range a.roots {
 		l := root.lane
+		l.vanished = 0
 		if l.busy != 0 || len(l.queue) > 0 || l.image && root.gaps == 0 {
 			continue
 		}

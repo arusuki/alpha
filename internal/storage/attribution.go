@@ -100,7 +100,7 @@ func hostObject(path, mount string) (fileKey, error) {
 		return fileKey{}, err
 	}
 	if resolved != path {
-		return fileKey{}, fmt.Errorf("不允许符号链接")
+		return fileKey{}, unix.ELOOP
 	}
 	var st, root unix.Statx_t
 	const mask = unix.STATX_TYPE | unix.STATX_INO | unix.STATX_MNT_ID
@@ -108,7 +108,7 @@ func hostObject(path, mount string) (fileKey, error) {
 		return fileKey{}, err
 	}
 	if mode := st.Mode & unix.S_IFMT; mode != unix.S_IFDIR && mode != unix.S_IFREG {
-		return fileKey{}, fmt.Errorf("只支持目录和普通文件")
+		return fileKey{}, unix.ENOTDIR
 	}
 	if err := unix.Statx(unix.AT_FDCWD, mount, unix.AT_SYMLINK_NOFOLLOW, mask, &root); err != nil {
 		return fileKey{}, err

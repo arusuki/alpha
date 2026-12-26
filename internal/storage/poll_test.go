@@ -46,7 +46,7 @@ func pollRoots(t *testing.T, a *tallyIndex, samples map[string]tallySample) {
 func TestStablePollDoesNotPublishAndRetriesFailures(t *testing.T) {
 	a := newTally()
 	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}, {path: "/layer", alias: "/mnt/l", kind: "镜像层"}})
-	s := map[string]tallySample{"/mnt/d": {Dirs: map[string]uint64{"files": 1}}, "/mnt/d/files": {Direct: 4096}, "/mnt/l": {Failed: true}}
+	s := map[string]tallySample{"/mnt/d": {Dirs: map[string]uint64{"files": 1}}, "/mnt/d/files": {Direct: 4096}, "/mnt/l": {Issue: scanRead}}
 	pollRoots(t, a, s)
 	s["/mnt/l"] = tallySample{Direct: 512}
 	pollRoots(t, a, s)
@@ -60,7 +60,7 @@ func TestStablePollDoesNotPublishAndRetriesFailures(t *testing.T) {
 		t.Fatal("unchanged poll signaled or lost image")
 	}
 	root := a.roots["/data"]
-	pollRoots(t, a, map[string]tallySample{"/mnt/d": {Failed: true}})
+	pollRoots(t, a, map[string]tallySample{"/mnt/d": {Issue: scanRead}})
 	if root.bytes != 4096 || root.gaps != 1 || a.revision == v {
 		t.Fatal("failed read lost last credit")
 	}
@@ -314,7 +314,7 @@ func TestShortPauseOnlyForLightBackgroundBatches(t *testing.T) {
 	if batchPause(time.Millisecond, batch) != lightPause || batchPause(lightPause, batch) != scanPause {
 		t.Fatal("slow batches must keep the normal pause")
 	}
-	for _, heavy := range []tallySample{{Seen: scanNames}, {Failed: true}, {More: true}, {Entries: []diskStat{{Name: "."}}}} {
+	for _, heavy := range []tallySample{{Seen: scanNames}, {Issue: scanRead}, {More: true}, {Entries: []diskStat{{Name: "."}}}} {
 		batch[0] = heavy
 		if batchPause(time.Millisecond, batch) != scanPause {
 			t.Fatal("reduced pause for busy batch", heavy)

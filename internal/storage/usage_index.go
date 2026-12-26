@@ -2,21 +2,24 @@ package storage
 
 import (
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
 // The worker retains one subtotal per directory. Detailed file rows are
 // materialized only in the separate, on-demand directory browser.
 type usageDir struct {
-	parent           *usageDir
-	name             string
-	children         map[string]*usageDir
-	inode            uint64
-	own, bytes       int64
-	pending, gaps    int
-	lane             *scanLane
-	links            map[fileKey]int64
-	ready, dead, gap bool
+	parent        *usageDir
+	name          string
+	children      map[string]*usageDir
+	inode         uint64
+	own, bytes    int64
+	pending, gaps int
+	lane          *scanLane
+	links         map[fileKey]int64
+	issue         scanIssue
+	ready, dead   bool
 }
 
 func (n *usageDir) root() *usageDir {
@@ -27,12 +30,14 @@ func (n *usageDir) root() *usageDir {
 }
 
 func (n *usageDir) location() tallyPath {
-	path := ""
+	var local [16]string
+	parts := local[:0]
 	for n.parent != nil {
-		path = filepath.Join(n.name, path)
+		parts = append(parts, n.name)
 		n = n.parent
 	}
-	return tallyPath{Alias: n.name, Path: path}
+	slices.Reverse(parts)
+	return tallyPath{Alias: n.name, Path: strings.Join(parts, "/")}
 }
 
 func (n *usageDir) adjust(bytes int64, pending, gaps int) {
@@ -206,8 +211,30 @@ func (a *tallyIndex) linkFiles(n *usageDir, links map[fileKey]int64) {
 	n.links = links
 }
 
+func (n *usageDir) setIssue(issue scanIssue) {
+	if n.issue == issue {
+		return
+	}
+	delta := 0
+	if n.issue != scanOK {
+		n.lane.issues[n.issue]--
+		delta--
+	}
+	if issue != scanOK {
+		n.lane.issues[issue]++
+		delta++
+	}
+	n.issue = issue
+	if delta == 0 {
+		n.lane.mark()
+	} else {
+		n.adjust(0, 0, delta)
+	}
+}
+
 func (a *tallyIndex) remove(n *usageDir) {
 	n.dead = true
+	n.setIssue(scanOK)
 	for _, child := range n.children {
 		a.remove(child)
 	}
@@ -222,26 +249,32 @@ func (a *tallyIndex) update(n *usageDir, s tallySample) {
 		return
 	}
 
+	if s.Issue == scanGone {
+		if n.parent != nil {
+			n.lane.vanished++
+			n.lane.mark()
+			a.remove(n)
+			return
+		}
+		s.Issue = scanMount
+	}
 	if !n.ready {
 		n.adjust(0, -1, 0)
 		n.ready = true
 	}
-	if gap := s.Failed; gap != n.gap {
-		n.gap = gap
-		if gap {
-			n.adjust(0, 0, 1)
-		} else {
-			n.adjust(0, 0, -1)
-		}
-	}
-	if s.Failed {
+	n.setIssue(s.Issue)
+	if s.Issue != scanOK {
 		return
+	}
+	replaced := s.Inode != 0 && n.inode != s.Inode
+	if replaced {
+		n.inode = s.Inode
 	}
 	n.adjust(s.Direct-n.own, 0, 0)
 	n.own = s.Direct
 	a.linkFiles(n, s.Links)
 	for name, child := range n.children {
-		if s.Dirs[name] != child.inode {
+		if replaced || s.Dirs[name] != child.inode {
 			a.remove(child)
 		}
 	}

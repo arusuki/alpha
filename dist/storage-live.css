@@ -32,16 +32,20 @@
   .app-shell[data-page=overview] .heading:has(#storageTools [data-owner]) { flex-wrap:wrap; }
   .app-shell[data-page=overview] .heading:has(#storageTools [data-owner]) #storageTools { flex-basis:100%; }
   #storageTools .live-top { gap:8px; }
-  #storageTools [data-action=connect] { min-width:42px; min-height:42px; font-size:0; }
-  #storageTools [data-action=connect]::before { content:"↻"; font-size:18px; line-height:1; }
+  #storageTools [data-action=connect] { min-height:42px; font-size:0; }
+  #storageTools [data-action=connect]::before { content:"刷新列表"; font-size:12px; line-height:1; }
   #storageTools .live-top>label { max-width:none; flex:1; }
   #storageTools :is(button,select) { min-height:42px; padding:8px 10px; }
   #storageTools .live-top select { font-size:16px; padding-inline:8px 4px; }
   #storageTools [data-slot=owner]:not(:empty) { order:3; }
   #storageTools [data-owner] { font-size:.76rem; }
 }
+@media(max-width:359px) {
+  .app-shell[data-page=overview] .heading:has(#storageTools:not([hidden])) { flex-wrap:wrap; }
+  .app-shell[data-page=overview] #storageTools { flex-basis:100%; }
+}
 @media(max-width:410px) {
-  #storageTools .live-top:has([data-owner])>label { flex-basis:calc(100% - 54px); order:-1; }
+  #storageTools .live-top:has([data-owner])>label { flex-basis:calc(100% - 84px); order:-1; }
   #storageTools .live-top:has([data-owner]) [data-action=connect] { order:-1; }
   #storageTools [data-action=home] { margin-right:auto; }
 }
@@ -137,6 +141,10 @@
   .live-top>label{flex-basis:100%}
   .live-target-name:not(:empty){display:block;margin-top:8px}
   .live-path nav{gap:2px}
+  .live-panel>[data-slot=browser]{display:flex;flex-direction:column}
+  [data-slot=browser] .usage-figure{order:1;border-top:1px solid var(--line);padding-block:16px}
+  [data-slot=browser] .live-caption{padding:6px 0 10px}
+  .live-list-title{padding-block:12px 8px}
   .live-path button{font-size:12px;padding:5px 7px}
   .live-list-title span{order:3;flex-basis:100%}
 }
@@ -333,10 +341,11 @@
 .poll-setting [role=status] { flex-basis:100%; color:var(--quiet); }
 .poll-setting [role=status]:empty { display:none; }
 @container(max-width:640px) {
-  .poll-setting { gap:6px 8px; justify-content:flex-start; }
-  .poll-timing { min-width:0; font-size:12px; }
-  .poll-setting:has([aria-expanded=true]) .poll-timing { flex-basis:100%; }
-  .poll-setting:has([aria-expanded=false]) :is(.poll-timing small,[data-recheck]) { display:none; }
+  .poll-setting { gap:6px 8px; justify-content:space-between; }
+  .poll-setting [data-tune] { margin-right:auto; }
+  .poll-setting [data-recheck]:enabled { color:var(--accent); }
+  .poll-timing { min-width:0; font-size:12px; flex-basis:100%; }
+  .poll-setting:has([aria-expanded=false]) .poll-timing small { display:none; }
   .poll-setting button { font-size:12px; min-height:40px; }
   .poll-value>span { flex-basis:100%; }
 }

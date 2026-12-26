@@ -30,6 +30,8 @@ type scanJob struct {
 
 type scanLane struct {
 	object                *fileKey
+	issues                [len(scanReasons)]int
+	vanished              int
 	busy                  int
 	files                 map[fileKey]*usageLink
 	dirty, image, browser bool
@@ -185,7 +187,9 @@ func (j *scanJob) merge(s tallySample) {
 	}
 	prev := &j.sample
 	prev.Direct += s.Direct
-	prev.Failed = prev.Failed || s.Failed
+	if prev.Issue == scanOK || s.Issue == scanGone {
+		prev.Issue = s.Issue
+	}
 	prev.More = s.More
 	prev.Entries = append(prev.Entries, s.Entries...)
 	if prev.Dirs == nil {
@@ -209,7 +213,7 @@ func batchPause(elapsed time.Duration, samples []tallySample) time.Duration {
 	seen := 0
 	for _, s := range samples {
 		seen += s.Seen
-		if s.More || s.Failed || seen > scanNames || len(s.Entries) != 0 {
+		if s.More || s.Issue != scanOK || seen > scanNames || len(s.Entries) != 0 {
 			return scanPause
 		}
 	}
@@ -219,6 +223,11 @@ func batchPause(elapsed time.Duration, samples []tallySample) time.Duration {
 func (a *tallyIndex) complete(samples []tallySample) bool {
 	if len(a.flight) == 0 || len(samples) != len(a.flight) {
 		return false
+	}
+	for _, sample := range samples {
+		if sample.Issue > scanRead {
+			return false
+		}
 	}
 	changed := false
 	for i, slot := range a.flight {

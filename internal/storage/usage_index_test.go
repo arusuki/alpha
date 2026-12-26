@@ -119,7 +119,7 @@ func TestTallyRoundsAndHardLinkOwnership(t *testing.T) {
 	if view().Pending != 1 {
 		t.Fatal("unmeasured directory was shown as complete")
 	}
-	a.update(na.children["deep"], tallySample{Failed: true})
+	a.update(na.children["deep"], tallySample{Issue: scanRead})
 	if view().Gaps != 1 {
 		t.Fatal("missing coverage not reported")
 	}
@@ -175,7 +175,7 @@ func TestFailedDirectoryRetainsCreditUntilRecovery(t *testing.T) {
 	a.start([]diskResource{{path: "/data", alias: "/mnt/d"}})
 	root := a.roots["/data"]
 	a.update(root, tallySample{Direct: 512})
-	a.update(root, tallySample{Failed: true})
+	a.update(root, tallySample{Issue: scanRead})
 	if root.gaps != 1 || root.bytes != 512 {
 		t.Fatal(root)
 	}

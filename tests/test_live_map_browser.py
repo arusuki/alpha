@@ -133,6 +133,10 @@ try:
         page.locator('.usage-difference summary').click()
         dial=page.locator('.poll-value input')
         expect(dial).to_be_hidden()
+        page.set_viewport_size(dict(width=390,height=844))
+        expect(page.get_by_role('button',name='立即同步')).to_be_visible()
+        expect(page.get_by_role('button',name='刷新容器列表')).to_be_visible()
+        page.set_viewport_size(dict(width=1280,height=720))
         page.locator('[data-tune]').click()
         expect(dial).to_be_focused()
         dial.press('ArrowLeft')
@@ -299,6 +303,7 @@ try:
         overview['revision']='two'
         disk['used']=3000
         groups[15]['allocated']=31
+        groups[15]['lines'][0]['allocated']=2
         expect(ranks.first.locator('strong')).to_have_text('31 B',timeout=5000)
         assert row_bar.evaluate('el=>el===document.querySelector(".usage-rank b")')
         assert disk_bar.evaluate('el=>el===document.querySelector(".usage-volumes u") && el.style.width==="30%"')
@@ -319,16 +324,25 @@ try:
         page.locator('[data-part="0"]').click()
         more.click()
         expect(heading).to_have_text('其余 38 项')
+        disk.update(difference=1,used=1036)
+        page.locator('[data-action=all]').click()
+        expect(more).to_contain_text('含未识别差额')
+        more.click()
+        expect(heading).to_have_text('其余 39 项')
+        disk['difference']=0
         disk['groups']=groups[:7]
         expect(heading).to_have_text('按归属查看')
         expect(keys).to_have_count(7)
         expect(back).to_be_hidden()
         targets[1].pop('owner')
         targets[1]['accounting']='旧项目'
-        disk.update(used=1000, difference=100, missing=3, gaps=1,
+        disk.update(used=1000, difference=100, missing=3, gaps=6,
+                    gap_reasons=dict(mount=1,access=2,path=1,read=1,changed=1),vanished_directories=42,
                     unavailable=['宿主路径 · 未挂载'],
                     groups=[dict(name='Host',kind='host',allocated=600,
-                                 lines=[dict(name='旧系统交换文件',source=-1,allocated=600)]),
+                                 lines=[dict(name='旧系统交换文件',source=-1,allocated=95),
+                                        dict(name='应用交换文件',source=-1,allocated=5),
+                                        dict(name='镜像与卷',source=-1,allocated=500)]),
                             dict(name='旧项目',kind='group',allocated=300,
                                  lines=[dict(name='宿主路径',source=-1,allocated=300)])])
         page.reload()
@@ -339,7 +353,22 @@ try:
         limits=page.locator('[data-slot=issues]')
         expect(limits).to_contain_text('3 个挂载源已不存在')
         expect(limits).to_contain_text('宿主路径 · 未挂载')
+        for reason in ('6 处无法完整核验','挂载不可用 1','权限不足 2','路径或类型变化 1','读取失败 1','挂载待更新 1'):
+            expect(limits).to_contain_text(reason)
+        notes=page.locator('[data-slot=limits]')
+        expect(notes).to_contain_text('42 个目录在扫描前已消失')
+        disk.update(gap_reasons={},gaps=0,unavailable=[],vanished_directories=0)
+        expect(limits).not_to_contain_text('无法完整核验')
+        expect(notes).not_to_contain_text('已消失')
+        page.set_viewport_size(dict(width=390,height=844))
+        search.fill('交换')
+        expect(ranks.first.locator('strong')).to_have_text('100 B')
+        expect(ranks.first.locator('.rank-match')).to_contain_text('整组 600 B')
+        expect(page.locator('.rank-tools [role=status]')).to_contain_text('命中 100 B')
         search.fill('系统交换')
+        expect(ranks.first.locator('strong')).to_have_text('95 B')
+        expect(ranks.first.locator('small').last).to_have_text('9.5%')
+        assert ranks.first.locator('b').evaluate('el=>el.style.width')=='9.5%'
         expect(ranks).to_have_count(1)
         expect(ranks.first).to_contain_text('Host')
         expect(ranks.first.locator('.rank-match')).to_contain_text('旧系统交换文件')
@@ -352,7 +381,8 @@ try:
         back.click()
         chart_mode.click()
         keys.filter(has_text='Host').click()
-        expect(keys).to_contain_text('旧系统交换文件')
+        expect(keys).to_have_count(3)
+        expect(keys.filter(has_text='旧系统交换文件')).to_contain_text('95 B')
         expect(page.locator('button.usage-key')).to_have_count(0)
         back.click()
         keys.filter(has_text='旧项目').click()

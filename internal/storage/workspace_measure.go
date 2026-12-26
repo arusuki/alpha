@@ -158,7 +158,7 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	}
 	if q.Refresh {
 		idx.reload(q.Path)
-	} else if !n.expanded && !n.failed || q.Expand && n.hasFrontier() {
+	} else if !n.expanded && !n.failed || q.Expand && n.hasFrontier(q.Path) {
 		idx.enqueue(q.Path)
 	}
 	version := idx.version(q.Path)
@@ -168,16 +168,16 @@ func (idx *mountIndex) view(q workspaceRequest) (object, string, string) {
 	if !n.expanded {
 		return nil, version, ""
 	}
-	result := n.page(q.Offset)
+	result := n.page(q.Path, q.Offset)
 	result["revision"] = version
-	result["can_expand"] = n.hasFrontier()
+	result["can_expand"] = n.hasFrontier(q.Path)
 	result["measuring"] = idx.pending[q.Path]
 	return result, version, ""
 }
 
-func (n *diskEntry) hasFrontier() bool {
+func (n *diskEntry) hasFrontier(path string) bool {
 	for _, child := range n.children {
-		if child.kind == "directory" && !child.expanded && !child.failed {
+		if child.expandable(path) {
 			return true
 		}
 	}

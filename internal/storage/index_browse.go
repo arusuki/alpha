@@ -49,7 +49,7 @@ func (idx *mountIndex) enqueue(path string) {
 func (idx *mountIndex) children(path string, n *diskEntry) {
 	count := 0
 	for name, c := range n.children {
-		if c.kind != "directory" || c.expanded || c.failed {
+		if !c.expandable(path) {
 			continue
 		}
 		child := filepath.Join(path, name)
@@ -81,11 +81,17 @@ func (idx *mountIndex) refresh(j *scanJob) {
 		idx.signal()
 		return
 	}
-	j.checked = time.Now()
-	idx.requeue(j)
 	idx.tree.at = platform.Now()
 	idx.tree.revision++
-	if j.sample.Failed {
+	if j.sample.Issue == scanGone && n.parent != nil {
+		idx.tree.remove(n)
+		delete(idx.pages, path)
+		idx.signal()
+		return
+	}
+	j.checked = time.Now()
+	idx.requeue(j)
+	if j.sample.Issue != scanOK {
 		if path == "" {
 			idx.failure = "挂载不可读取，等待复查"
 			idx.ready = false
