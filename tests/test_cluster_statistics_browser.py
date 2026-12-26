@@ -55,6 +55,46 @@ def check_motion(page, toggle):
     assert toggle.evaluate("e=>!e.closest('[data-flow]').querySelector('.fold-clip').getAnimations().length")
 
 
+def check_gpu_map(page):
+    extra = copy.deepcopy(node)
+    extra.update(id='f'*32, name='GPU 02')
+    extra['inventory'].update(containers=[], filesystems=[])
+    extra['inventory']['gpu']['devices'] = extra['inventory']['gpu']['devices'][:2]
+    data['nodes'].append(extra)
+    data['online'] = 2
+    page.evaluate('ClusterUI.refresh()')
+    idle = page.locator('[data-highlight="idle"]')
+    expect(idle.locator('strong')).to_have_text('2')
+    expect(page.locator('[data-highlight="busy"] strong')).to_have_text('8')
+    idle.press('Enter')
+    expect(idle).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('#gpuSelection')).to_have_text('空闲 · GPU 01 #0 · GPU 02 #0')
+    extra['inventory']['gpu']['devices'][0].update(memory_used_mib=4096, memory_total_mib=4096)
+    page.evaluate('ClusterUI.refresh()')
+    expect(idle).to_be_focused()
+    expect(page.locator('.port-value').nth(8)).to_have_text('0.0')
+    expect(page.locator('.port-value').first).to_have_text('—')
+    expect(page.locator('.port-value').nth(1)).to_have_text('3.0')
+    page.locator('#gpuClear').click()
+    expect(idle).to_have_attribute('aria-pressed', 'false')
+    expect(page.locator('#gpuSelection')).to_be_empty()
+    expect(page.locator('#gpuClear')).to_be_hidden()
+    for width in (1280, 390, 1440):
+        page.set_viewport_size(dict(width=width, height=844))
+        page.wait_for_function("""() => {
+            const slots = document.querySelectorAll('.node-gpu-icon');
+            const wires = document.querySelectorAll('.flow-canvas .wire');
+            return slots.length === wires.length && [...wires].every((wire,i) => {
+                const slot = slots[i].getBoundingClientRect();
+                const point = wire.getPointAtLength(0).matrixTransform(wire.getScreenCTM());
+                return Math.abs(point.y - slot.top - slot.height / 2) < 1;
+            });
+        }""", timeout=3000)
+    data['nodes'].pop()
+    data['online'] = 1
+    page.evaluate('ClusterUI.refresh()')
+
+
 class Handler(BrowserHandler):
     def do_GET(self):
         if self.path == '/api/session':
@@ -113,6 +153,7 @@ try:
         expect(page.locator('.node-gpu-icon').first).to_have_attribute('href', f'/nodes/{node_id}/?gpu=0#gpus')
         expect(page.locator('.node-gpus img')).to_have_count(0)
         assert page.locator('.node-card').bounding_box()['height'] < 160
+        check_gpu_map(page)
         page.screenshot(path='/tmp/project-alpha-node-resources-desktop.png', full_page=True)
         page.locator('.node-gpu-icon').nth(1).hover()
         card = page.locator('.node-gpu-info').nth(1)
@@ -140,6 +181,8 @@ try:
             device['state'] = 'unknown'
         page.evaluate('ClusterUI.refresh()')
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)
+        expect(page.locator('[data-highlight="idle"]')).to_have_count(0)
+        expect(page.locator('[data-highlight="unknown"] strong')).to_have_text('8')
         expect(page.locator('.node-gpus')).to_contain_text('GPU 数据已过期')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('/almost-full')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('95.0%')

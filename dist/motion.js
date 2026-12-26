@@ -71,39 +71,47 @@ const Motion=(()=>{
   }
 
   function layout(list){
+    const origin=list.getBoundingClientRect();
     const groups=list.querySelectorAll('[data-flow-group]'),result=new Map();
     for(const group of groups.length?groups:[list]){
-      const {top,height}=group.getBoundingClientRect();
+      const {top,left,height}=group.getBoundingClientRect();
       const rows=new Map();
       for(const el of group.querySelectorAll('[data-flow]')){
         const box=el.getBoundingClientRect();
-        rows.set(el.dataset.flow,{el,y:box.top-top,height:box.height});
+        rows.set(el.dataset.flow,{el,x:box.left-left+origin.left,y:box.top-top+origin.top,width:box.width,height:box.height});
       }
       result.set(group.dataset.flowGroup,{group,height,rows});
     }
     return result;
   }
+  function flowFrames(prev,row,edge){
+    const dx=(prev?.x??row.x)-row.x;
+    const dy=(prev?.y??edge)-row.y;
+    const travel=Math.hypot(dx/innerWidth,dy/innerHeight);
+    if(!Number.isFinite(travel)||travel>.85)return {opacity:[0,1],transform:['translateY(9px)','none']};
+    const bottom=Math.max(0,row.height-(prev?.height||0));
+    const right=Math.max(0,row.width-(prev?.width||row.width));
+    if(prev&&Math.abs(dx)<1&&Math.abs(dy)<1&&bottom<1&&right<1)return;
+    const frames={transform:[`translate(${dx}px,${dy}px)`,'none']};
+    if(!prev)frames.opacity=[0,1];
+    if(bottom||right)frames.clipPath=[`inset(0 ${right}px ${bottom}px 0)`,'inset(0)'];
+    return frames;
+  }
   function moveRows(first,last,timing){
-    const limit=Math.min(innerHeight/3,240);
-    const distance=d=>Math.max(-limit,Math.min(limit,d));
     const el=last.group;
     if(!first)return el.animate({opacity:[0,1],transform:['translateY(9px)','none']},timing);
     if(first.height!==last.height&&el.localName!=='tbody'){
-      const start=last.height+distance(first.height-last.height);
+      const limit=Math.min(innerHeight/3,240);
+      const start=last.height+Math.max(-limit,Math.min(limit,first.height-last.height));
       el.animate({height:[start+'px',last.height+'px'],overflow:['clip','clip']},timing);
     }
     const overlap=[...last.rows.keys()].some(key=>first.rows.has(key));
-    let edge=first.rows.values().next().value?.y||0;
+    let edge=overlap?first.rows.values().next().value.y:undefined;
     for(const [key,row] of last.rows){
       const prev=first.rows.get(key);
       if(prev)edge=prev.y+prev.height;
-      const dy=overlap?distance((prev?.y??edge)-row.y):9;
-      const clip=overlap?Math.max(0,row.height-(prev?.height||0)):0;
-      if(prev&&Math.abs(dy)<1&&clip<1)continue;
-      const frames={transform:[`translateY(${dy}px)`,'none']};
-      if(!prev)frames.opacity=[0,1];
-      if(clip)frames.clipPath=[`inset(0 0 ${clip}px)`,'inset(0)'];
-      row.el.animate(frames,timing);
+      const frames=flowFrames(prev,row,edge);
+      if(frames)row.el.animate(frames,timing);
     }
   }
 
@@ -111,9 +119,7 @@ const Motion=(()=>{
   function reflow(list,render){
     if(!enabled?.matches||!list.animate||!list.getClientRects().length)return render();
     const first=layout(list);
-    for(const {group} of first.values()){
-      group.getAnimations().forEach(a=>{if(a.id==='alpha-flow')a.cancel();});
-    }
+    list.getAnimations({subtree:true}).forEach(a=>{if(a.id==='alpha-flow')a.cancel();});
     render();
     const options=timing(list,'flow','flow');
     const last=layout(list);

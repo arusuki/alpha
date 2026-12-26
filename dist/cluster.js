@@ -121,16 +121,22 @@ function nodeGpuCard(node,d,unknown){
   const title=esc(`GPU ${d.index} · ${d.name} · ${status}${owners}`);
   const valid=n=>Number.isFinite(n)&&n>=0;
   const used=d.memory_used_mib,total=d.memory_total_mib;
-  const memory=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
+  const known=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0;
+  const memory=known?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
+  const ratio=known?(total-used)/total:0;
+  const left=known?((total-used)/1024).toFixed(1):'—';
   const id=esc(node.id),key=esc(node.id+':'+d.uuid);
   const href=`data-open-node="${id}" href="/nodes/${id}/?gpu=${esc(d.index)}#gpus"`;
   return `<span class="node-gpu-cell">
     <a class="node-gpu-icon gpu-occupancy" data-node-gpu="${key}" data-state="${esc(state)}"
-      ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}">${esc(d.index)}</a>
+      ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}"><span class="port-id">${esc(d.index)}</span>
+      <span class="port-meter" aria-hidden="true" data-unknown="${!known}"><i style="--free:${ratio*100}%"></i></span>
+      <span class="port-value">${left}</span><i class="port-led" aria-hidden="true"></i>
+    </a>
     <span class="node-gpu-info">
       <strong>GPU ${esc(d.index)} · ${esc(d.name)}</strong>
       <span>${esc(status+owners)}</span>
-      <span id="gpu-memory-${key}">显存 ${memory}</span>
+      <span id="gpu-memory-${key}">显存 ${memory}${known?' · 剩余 '+left+' GiB':''}</span>
       <a ${href} data-node-gpu-more="${key}">查看 GPU ${esc(d.index)} ↗</a>
     </span>
   </span>`;
@@ -138,10 +144,12 @@ function nodeGpuCard(node,d,unknown){
 function renderNodeGPUs(n){
   const {devices,unavailable:unknown,note}=GPUUI.view(n.inventory.gpu,state.refreshFailed?'刷新失败，状态待确认':!n.online?'节点离线':'');
   const busy=devices.filter(d=>d.state==='busy').length;
-  const summary=unknown?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU';
+  const summary=unknown||devices.some(d=>d.state==='unknown')?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU';
   const icons=devices.map(d=>nodeGpuCard(n,d,unknown)).join('');
+  const names=new Set(devices.map(d=>d.name.replace(/^NVIDIA /,'')));
+  const model=names.size===1?[...names][0]:names.size?'多种型号':'';
   return `<section class="node-gpus" aria-label="GPU 使用情况">
-    <span class="node-gpu-total"><span class="node-mobile-label">GPU </span>${summary}</span>
+    <span class="device-model">${esc(model)}</span><span class="node-gpu-total">${summary}</span>
     <span class="node-gpu-icons">${icons}</span>${note?`<small>${esc(note)}</small>`:''}
   </section>`;
 }
@@ -175,7 +183,7 @@ function nodeTools(n){
   const open=state.expandedNodes.has(n.id),id=esc(n.id);
   return `<div class="node-tools">${reconnectButton(n)}
     <button class="node-toggle" data-toggle-node="${id}" aria-expanded="${open}" aria-controls="node-extra-${id}" aria-label="${esc(n.name)} 详情">
-      详情 <span aria-hidden="true">›</span>
+      <span aria-hidden="true">›</span>
     </button>
   </div>`;
 }
@@ -242,15 +250,99 @@ function registryNode(n){
 function nodeDirectory(nodes){
   const workers=nodes.filter(n=>n.kind!=='registry');
   const registries=nodes.filter(n=>n.kind==='registry');
-  const heading=`<div class="node-columns worker-grid" aria-hidden="true">
-    <span>计算节点</span><span>容器与使用者</span>
-    <span class="node-color-key">GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
-    <span>磁盘已用</span><span>节点服务</span>
-  </div>`;
-  return (workers.length?`<section class="node-directory" data-flow-group="worker" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
+  return (workers.length?`<section class="node-directory hardware" data-flow-group="worker" aria-label="计算节点">
+      <svg class="flow-canvas" fill="none" aria-hidden="true"></svg>
+      <div class="flow-targets"></div>${workers.map(workerNode).join('')}</section>`:'')+
     (registries.length?`<section class="node-directory" data-flow-group="registry" aria-label="注册入口">${registries.map(registryNode).join('')}</section>`:'');
 }
-function renderNodes(){
+function connectCards(root){
+  const titles={idle:'空闲',busy:'使用中',unknown:'未知'};
+  let observer,selected='',targets=[],entered=false;
+  function draw(){
+    const canvas=root.querySelector('.flow-canvas');
+    if(!canvas?.clientWidth)return;
+    const {width,top}=canvas.getBoundingClientRect();
+    const mid=el=>{const r=el.getBoundingClientRect();return r.top-top+r.height/2;};
+    const paths=targets.flatMap(({button,ports})=>{
+      const gap=Math.min(14,(button.offsetHeight-4)/ports.length);
+      const center=mid(button);
+      return ports.map(({slot,route},i)=>{
+        const y=mid(slot),end=center+(i-(ports.length-1)/2)*gap;
+        return {route,d:`M0 ${y}C${width*.42} ${y} ${width*.55} ${end} ${width} ${end}`};
+      });
+    });
+    for(const {route,d} of paths)for(const path of route.children)path.setAttribute('d',d);
+  }
+  function signal(){
+    const target=targets.find(t=>t.key===selected);
+    if(!target)selected='';
+    root.dataset.signal=selected;
+    for(const t of targets)t.button.setAttribute('aria-pressed',String(t===target));
+    $('gpuSelection').textContent=target?target.summary:'';
+  }
+  function makeTarget(map,key,ports){
+    const hosts=new Map();
+    for(const {slot} of ports){
+      const host=slot.closest('.node-card');
+      if(!hosts.has(host))hosts.set(host,[]);
+      hosts.get(host).push('#'+slot.querySelector('.port-id').textContent);
+    }
+    const label=titles[key];
+    const summary=label+' · '+[...hosts].map(([host,cards])=>host.querySelector('h3').textContent+' '+cards.join(' ')).join(' · ');
+    const button=document.createElement('button');
+    button.className='flow-total gpu-occupancy';
+    button.dataset.state=key;
+    button.dataset.highlight=key;
+    button.style.setProperty('--cards',ports.length);
+    button.setAttribute('aria-label',`高亮${label} GPU，共 ${ports.length} 张，分布在 ${hosts.size} 台节点`);
+    button.setAttribute('aria-controls','gpuSelection');
+    if(key==='idle')button.setAttribute('aria-describedby','gpuIdleRule');
+    button.title=`高亮${label} GPU`;
+    button.innerHTML=`<strong>${ports.length}</strong><span>${label}<span> GPU</span></span><small>${hosts.size} 台节点</small>`;
+    button.addEventListener('click',()=>{
+      selected=selected===key?'':key;
+      signal();
+      if(selected)Motion.arrive($('gpuSelection'));
+    });
+    map.querySelector('.flow-targets').append(button);
+    return {key,ports,button,summary};
+  }
+  function attach(animated){
+    observer?.disconnect();
+    targets=[];
+    const map=root.querySelector('.hardware');
+    const cards=[...root.querySelectorAll('.node-gpu-icon')];
+    if(!map||!cards.length)return signal();
+    const canvas=map.querySelector('.flow-canvas');
+    canvas.innerHTML=cards.map(a=>`<g data-state="${esc(a.dataset.state)}" class="gpu-occupancy"><path/><path class="wire"/></g>`).join('');
+    const ports=cards.map((slot,i)=>{
+      const route=canvas.children[i];
+      const indicate=()=>route.classList.toggle('linked',slot.matches(':hover,:focus'));
+      for(const event of ['mouseenter','mouseleave','focus','blur'])slot.addEventListener(event,indicate);
+      return {slot,route};
+    });
+    for(const key of Object.keys(titles)){
+      const group=ports.filter(p=>p.slot.dataset.state===key);
+      if(group.length)targets.push(makeTarget(map,key,group));
+    }
+    signal();
+    observer??=new ResizeObserver(draw);
+    observer.observe(map);
+    for(const node of map.querySelectorAll('.node-card,.worker-grid,.flow-total'))observer.observe(node);
+    draw();
+    if(!entered||animated)map.classList.add('map-arrival');
+    entered=true;
+  }
+  $('gpuClear').addEventListener('click',()=>{
+    targets.find(t=>t.key===selected)?.button.focus({preventScroll:true});
+    selected='';
+    signal();
+  });
+  function reset(){observer?.disconnect();selected='';targets=[];entered=false;signal();}
+  return {attach,reset};
+}
+const gpuMap=connectCards($('clusterNodes'));
+function renderNodes(animated=false){
   const data=state.data;if(!data)return;
   for(const n of data.nodes)if(nodeAvailable(n))state.reconnectErrors.delete(n.id);
   const query=$('clusterSearch').value.trim().toLowerCase();
@@ -264,9 +356,10 @@ function renderNodes(){
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
   const active=document.activeElement;
-  const keys=['data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
+  const keys=['data-highlight','data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
   const focus=container.contains(active)&&keys.find(attr=>active.hasAttribute(attr));
   container.innerHTML=html;
+  gpuMap.attach(animated);
   state.nodesHTML=html;
   if(focus){
     const target=[...container.querySelectorAll(`[${focus}]`)].find(el=>el.getAttribute(focus)===active.getAttribute(focus));
@@ -594,7 +687,7 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   state.epoch++;state.opening=false;state.unavailableTarget=null;$('nodeUnavailableRetry').disabled=false;state.data=null;state.refreshFailed=false;state.pending=null;state.editing=null;state.removing=null;state.filter='all';state.nodesHTML='';busy(false);
   state.reconnecting.clear();state.reconnectErrors.clear();state.expandedNodes.clear();
   document.body.classList.remove('control-room');
-  collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
+  gpuMap.reset();collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
   $('clusterSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
   for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationAssigned','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
   $('allocationResultCount').textContent='';$('allocationStatus').textContent='';$('allocationStatus').title='';delete $('allocationStatus').dataset.state;
@@ -629,7 +722,7 @@ $('allocationRows').addEventListener('click',event=>{
 });
 $('clusterRefresh').addEventListener('click',refresh);$('allocationsRefresh').addEventListener('click',refresh);
 function filterNodes(){
-  Motion.reflow($('clusterNodes'),renderNodes);
+  Motion.reflow($('clusterNodes'),()=>renderNodes(true));
   Motion.select($('page-cluster').querySelector('.cluster-filters'));
 }
 Motion.select($('page-cluster').querySelector('.cluster-filters'));
