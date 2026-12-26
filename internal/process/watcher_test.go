@@ -260,6 +260,11 @@ func TestWatcherAppliesLiveEvents(t *testing.T) {
 	watcher := NewWatcher(context.Background(), src)
 	defer watcher.Close()
 
+	waitFor(t, "an observed empty cache", func() bool {
+		forest, status := watcher.Snapshot(false)
+		return status.Bootstrapped && !status.LastObservedAt.IsZero() && len(forest.Containers) == 0
+	})
+	_, initial := watcher.Snapshot(false)
 	parent := proc("parent", "", "/bin/bash", "", "abc123", 100, 0)
 	child := proc("child", "parent", "/bin/sh", "-c run", "abc123", 200, time.Second)
 	src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{execEvent(parent), execEvent(child)}}
@@ -269,6 +274,10 @@ func TestWatcherAppliesLiveEvents(t *testing.T) {
 		return container != nil && container.ProcessCount == 2
 	})
 
+	_, running := watcher.Snapshot(false)
+	if !running.LastObservedAt.After(initial.LastObservedAt) {
+		t.Fatal("exec did not advance observation time")
+	}
 	src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{exitEvent(parent)}}
 	waitFor(t, "the parent exit to splice its child", func() bool {
 		forest, _ := watcher.Snapshot(false)
@@ -276,6 +285,10 @@ func TestWatcherAppliesLiveEvents(t *testing.T) {
 		return container != nil && container.ProcessCount == 1 &&
 			len(container.Roots) == 1 && container.Roots[0].ExecID == "child"
 	})
+	_, exited := watcher.Snapshot(false)
+	if !exited.LastObservedAt.After(running.LastObservedAt) {
+		t.Fatal("exit did not advance observation time")
+	}
 }
 
 // A broken stream must reconnect and rebuild from a fresh listing rather than
@@ -426,6 +439,7 @@ func TestWatcherAlignmentFailureIsNotFatal(t *testing.T) {
 		return execIDs(containerOf(forest, "abc123"))["a"]
 	})
 
+	_, before := watcher.Snapshot(false)
 	src.setBootstrapError(errors.New("tetragon unreachable"))
 	watcher.reconcile(context.Background())
 
@@ -433,8 +447,14 @@ func TestWatcherAlignmentFailureIsNotFatal(t *testing.T) {
 	if status.Alignment == nil || status.Alignment.Error == "" {
 		t.Fatalf("alignment = %+v, want the failure recorded", status.Alignment)
 	}
-	if !status.Connected {
-		t.Fatal("a failed alignment must not report the watcher as disconnected")
+	if !status.Connected || !status.LastObservedAt.Equal(before.LastObservedAt) {
+		t.Fatal("a failed alignment changed connection or observation time", status)
+	}
+	src.setBootstrapError(nil)
+	watcher.reconcile(t.Context())
+	_, status = watcher.Snapshot(false)
+	if !status.LastObservedAt.After(before.LastObservedAt) || !status.LastObservedAt.Equal(status.Alignment.At) {
+		t.Fatal("a successful alignment did not update the observation time", status)
 	}
 }
 
@@ -638,7 +658,7 @@ func TestCollectRetainsEventsOnCacheAndStreamFailures(t *testing.T) {
 	}, err: broken}
 	b := NewBuilder()
 	stats, err := Collect(t.Context(), src, b)
-	if !errors.Is(err, broken) || stats.BootstrapError != cacheErr.Error() || stats.Exec != 2 || stats.Exit != 1 {
+	if !errors.Is(err, broken) || !errors.Is(stats.BootstrapError, cacheErr) || stats.Exec != 2 || stats.Exit != 1 {
 		t.Fatal(stats, err)
 	}
 	ids := execIDs(containerOf(b.Snapshot(Options{}), "abc123"))

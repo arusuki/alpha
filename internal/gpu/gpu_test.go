@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -271,5 +272,23 @@ func TestMonitorStops(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("monitor did not stop")
+	}
+}
+
+func TestMissingGPUCommands(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	m := testMonitor(t)
+	_, _, err := collect(t.Context(), m.db, containers.RootlessControlSocket)
+	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "PATH") || strings.Count(err.Error(), "nvidia-smi") != 1 || strings.Contains(err.Error(), "exec:") {
+		t.Error("GPU sample", err)
+	}
+	_, err = RootlessContainers(t.Context(), m.db, containers.RootlessControlSocket)
+	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "Docker CLI") || strings.Contains(err.Error(), "exec:") {
+		t.Error("rootless Docker", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := collect(ctx, m.db, containers.RootlessControlSocket); !errors.Is(err, context.Canceled) {
+		t.Error("canceled sample", err)
 	}
 }

@@ -98,7 +98,7 @@ func collectLive(ctx context.Context, socket string, duration time.Duration, bui
 
 func report(output string, forest *Forest, stats Stats, elapsed time.Duration, live bool) {
 	switch {
-	case stats.BootstrapError != "":
+	case stats.BootstrapError != nil:
 		log.Printf("未能读取 Tetragon 进程缓存，仅统计采集窗口内的事件：%v", stats.BootstrapError)
 	case stats.Bootstrapped > 0:
 		log.Printf("Tetragon 进程缓存：%d 个已有进程", stats.Bootstrapped)

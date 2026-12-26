@@ -118,7 +118,7 @@ func (t *Tetragon) Close() error { return t.conn.Close() }
 type Stats struct {
 	BootstrapOK    bool
 	Bootstrapped   int
-	BootstrapError string
+	BootstrapError error
 	Exec           int
 	Exit           int
 }
@@ -133,7 +133,7 @@ func bootstrapInto(ctx context.Context, src Source, builder *Builder) Stats {
 	switch {
 	case errors.Is(err, ErrNoBootstrap):
 	case err != nil:
-		stats.BootstrapError = err.Error()
+		stats.BootstrapError = err
 	default:
 		stats.BootstrapOK = true
 		stats.Bootstrapped = len(processes)

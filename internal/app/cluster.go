@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"sort"
 	"time"
@@ -19,7 +20,10 @@ func inventory(ctx context.Context, db *platform.Database) (cluster.Inventory, e
 		out.Filesystems = append(out.Filesystems, cluster.Filesystem{Mount: fs.Mount, FS: fs.FS, Total: &fs.Total, Used: &fs.Used, Available: &fs.Available})
 	}
 	live, err := storage.Containers(ctx)
-	if err != nil {
+	var missing *platform.MissingExecutable
+	if errors.As(err, &missing) {
+		out.DockerError = missing.Hint
+	} else if err != nil {
 		out.DockerError = "无法读取 Docker 运行状态"
 	}
 	ownerMap, names, err := platform.ContainerInventory(ctx, db.SQL)

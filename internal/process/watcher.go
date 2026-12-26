@@ -3,9 +3,15 @@ package process
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"math"
+	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -44,12 +50,13 @@ type Alignment struct {
 // Status reports how the resident watcher is doing, so a reader can tell an
 // empty forest from a disconnected one and judge how current it is.
 type Status struct {
-	Connected    bool       `json:"connected"`
-	Bootstrapped bool       `json:"bootstrapped"`
-	Error        string     `json:"error,omitempty"`
-	Since        time.Time  `json:"since"`
-	Reconnects   int        `json:"reconnects"`
-	Alignment    *Alignment `json:"alignment,omitempty"`
+	Connected      bool       `json:"connected"`
+	Bootstrapped   bool       `json:"bootstrapped"`
+	Error          string     `json:"error,omitempty"`
+	Since          time.Time  `json:"since"`
+	LastObservedAt time.Time  `json:"last_observed_at,omitzero"`
+	Reconnects     int        `json:"reconnects"`
+	Alignment      *Alignment `json:"alignment,omitempty"`
 }
 
 // Watcher keeps a container process forest in memory for the lifetime of the
@@ -151,7 +158,10 @@ func (w *Watcher) session(ctx context.Context) error {
 			}
 			if ctx.Err() == nil {
 				w.mu.Lock()
-				builder.Apply(event.Response)
+				if w.builder.Apply(event.Response) {
+					w.status.LastObservedAt = time.Now()
+					w.status.Connected = true
+				}
 				w.mu.Unlock()
 			}
 		case <-ticker.C:
@@ -160,18 +170,53 @@ func (w *Watcher) session(ctx context.Context) error {
 	}
 }
 
-// publish swaps in a freshly built tree and records the bootstrap result. A
-// failed bootstrap means the agent was unreachable, so the stream is reported
-// as disconnected until the next session succeeds. The alignment estimate
-// describes the tree that was just replaced, so it is dropped here.
+// A failed cache read must not erase the last observation. Live events can
+// still update that tree while waiting for the next successful reconciliation.
 func (w *Watcher) publish(builder *Builder, stats Stats) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.builder = builder
+	if stats.BootstrapOK {
+		w.builder = builder
+		w.status.LastObservedAt = time.Now()
+	}
 	w.status.Bootstrapped = stats.BootstrapOK
-	w.status.Connected = stats.BootstrapError == ""
-	w.status.Error = stats.BootstrapError
+	w.status.Connected = stats.BootstrapError == nil
+	w.status.Error = monitorError(stats.BootstrapError)
 	w.status.Alignment = nil
+}
+
+// gRPC wraps Unix dial errors as status text, including private socket paths.
+// Keep the actionable reason in the API and unexpected details in worker logs.
+func monitorError(err error) string {
+	if err == nil {
+		return ""
+	}
+	s, ok := status.FromError(err)
+	if !ok {
+		return err.Error()
+	}
+	detail := strings.ToLower(s.Message())
+	switch {
+	case s.Code() == codes.PermissionDenied || s.Code() == codes.Unauthenticated || strings.Contains(detail, "permission denied"):
+		return "worker 无权访问 Tetragon，请检查服务授权和套接字权限。"
+	case s.Code() == codes.DeadlineExceeded || strings.Contains(detail, "timeout"):
+		return "Tetragon 响应超时，请检查节点服务状态和负载。"
+	case s.Code() == codes.ResourceExhausted:
+		return "Tetragon 已达到资源限制，请检查节点负载和监控服务配置。"
+	case s.Code() == codes.Unimplemented:
+		return "Tetragon 不支持所需的监控接口，请核对节点服务版本。"
+	case s.Code() == codes.Unavailable && strings.Contains(detail, "no such file or directory"):
+		return "未找到 Tetragon 套接字，请检查节点服务是否已启动，并核对 --tetragon-socket 配置。"
+	case s.Code() == codes.Unavailable && strings.Contains(detail, "connection refused"):
+		return "Tetragon 拒绝连接，请检查节点服务是否正在监听配置的套接字。"
+	case s.Code() == codes.Unavailable && strings.Contains(detail, "dial unix") && strings.Contains(detail, "invalid argument"):
+		return "Tetragon 套接字路径无效，请核对 --tetragon-socket 配置和路径长度。"
+	case s.Code() == codes.Unavailable:
+		return "Tetragon 连接中断，请检查节点服务状态和套接字配置。"
+	default:
+		log.Printf("Tetragon: %v", err)
+		return fmt.Sprintf("Tetragon 请求失败（%s），请查看 worker 日志。", s.Code())
+	}
 }
 
 // disconnected records why a session ended. A clean end of stream is still a
@@ -182,10 +227,10 @@ func (w *Watcher) disconnected(err error) {
 	w.status.Connected = false
 	w.status.Reconnects++
 	if err == nil {
-		w.status.Error = "事件流已结束，正在重连"
+		w.status.Error = "Tetragon 事件流已结束，正在重连。"
 		return
 	}
-	w.status.Error = err.Error()
+	w.status.Error = monitorError(err)
 }
 
 // reconcile aligns the forest with a fresh dump of the agent's process cache
@@ -200,12 +245,16 @@ func (w *Watcher) reconcile(ctx context.Context) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if err != nil {
-		w.status.Alignment = &Alignment{At: time.Now(), Error: err.Error()}
+		w.status.Alignment = &Alignment{At: time.Now(), Error: monitorError(err)}
 		return
 	}
 	drift := w.builder.Reconcile(live, w.alignInterval, w.prober)
+	w.status.Connected = true
+	w.status.Bootstrapped = true
+	w.status.Error = ""
+	w.status.LastObservedAt = time.Now()
 	w.status.Alignment = &Alignment{
-		At:      time.Now(),
+		At:      w.status.LastObservedAt,
 		Matched: drift.Matched,
 		Added:   drift.Added,
 		Ghosts:  drift.Ghosts,
@@ -230,8 +279,8 @@ func alignedPercent(drift Drift) float64 {
 	return math.Round(1000*float64(drift.Matched)/float64(total)) / 10
 }
 
-// Snapshot renders the current forest and the watcher status. Children are
-// ordered and every container appears once, since it reuses Builder.Snapshot.
+// CapturedAt is when this snapshot was rendered. Only cache reads and
+// lifecycle events advance LastObservedAt, never a browser refresh.
 func (w *Watcher) Snapshot(includeHost bool) (*Forest, Status) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

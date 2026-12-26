@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -31,6 +32,12 @@ func runLinkHelper(ctx context.Context, req link.Request) (link.Status, error) {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return status, fmt.Errorf("互联请求已取消或超时，请刷新状态确认结果: %w", ctx.Err())
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return status, &platform.MissingExecutable{Hint: "worker 找不到 sudo 命令，请管理员安装 sudo、检查服务的 PATH 并确认已执行 interconnect init", Err: err}
+	}
 	if err != nil {
 		return status, fmt.Errorf("互联 helper 执行失败，请核对 interconnect init 和服务用户 sudo 权限: %w: %.800s", err, stderr.String())
 	}

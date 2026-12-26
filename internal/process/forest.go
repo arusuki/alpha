@@ -84,20 +84,18 @@ func NewBuilder() *Builder {
 	return &Builder{nodes: map[string]*node{}, pending: map[string][]*node{}, byPID: map[uint32][]*node{}}
 }
 
-// Apply dispatches one lifecycle event. Process execution adds or refreshes a
-// node; process exit removes it and splices its children to the closest
-// surviving ancestor.
-func (b *Builder) Apply(resp *tetragon.GetEventsResponse) {
-	if resp == nil {
-		return
+// Apply reports whether a lifecycle event identified a process. Heartbeats
+// and incomplete messages are not evidence of a successful observation.
+func (b *Builder) Apply(resp *tetragon.GetEventsResponse) bool {
+	if p := resp.GetProcessExec().GetProcess(); p.GetExecId() != "" {
+		b.Observe(p)
+		return true
 	}
-	if exec := resp.GetProcessExec(); exec != nil {
-		b.Observe(exec.GetProcess())
-		return
+	if p := resp.GetProcessExit().GetProcess(); p.GetExecId() != "" {
+		b.ObserveExit(p)
+		return true
 	}
-	if exit := resp.GetProcessExit(); exit != nil {
-		b.ObserveExit(exit.GetProcess())
-	}
+	return false
 }
 
 // Observe adds or refreshes a process. Matching PID, container and start time

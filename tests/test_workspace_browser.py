@@ -8,6 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 user = None
 calls = []
 unavailable = False
+process_snapshot = None
 managed = []
 settings = dict(endpoint='unix:///var/run/docker.sock', image='train:test', base_dir='/docker',
                 start_port=2222, ssh_host='host.example', proxy_jump='')
@@ -37,6 +38,8 @@ class Handler(NodeHandler):
             return self.respond(dict(username='worker', uid=1001, endpoint=settings['endpoint'], base_dir='/docker',
                                      directory_writable=True, docker_available=True, group_member=True))
         if path == '/api/process/forest':
+            if process_snapshot is not None:
+                return self.respond(process_snapshot)
             if unavailable:
                 return self.respond(dict(error='未启用容器进程监控'), 503)
             forest = dict(captured_at='2026-09-14T08:30:00Z', containers=[
@@ -46,7 +49,8 @@ class Handler(NodeHandler):
                 dict(id='web-container', name='Alpha-web', process_count=1, roots=[process(201, '/usr/bin/nginx')])])
             if 'host=1' in self.path:
                 forest['host'] = dict(id='', process_count=1, roots=[process(1, '/sbin/init')])
-            return self.respond(dict(status=dict(connected=True, bootstrapped=True), forest=forest))
+            return self.respond(dict(status=dict(connected=True, bootstrapped=True,
+                                                 last_observed_at='2026-09-14T08:29:50Z'), forest=forest))
 
         if path == '/api/users':
             return self.respond(dict(users=[dict(user, enabled=True)]))
@@ -182,7 +186,7 @@ try:
         summary = rows.first.locator('summary')
         hardware = summary.locator('.managed-spec small')
         expect(hardware).to_be_visible()
-        expect(hardware).to_have_text('bridge · GPU 全部')
+        expect(hardware).to_have_text('bridge · 全部 GPU')
         original = summary.bounding_box()['height']
         for opened in (False, True):
             summary.press('Enter')
@@ -191,7 +195,7 @@ try:
             expect(summary).to_be_focused()
             expect(hardware).to_be_visible()
             assert abs(summary.bounding_box()['height'] - original) < 1, 'container summary jumped'
-        assert rows.first.inner_text().count('bridge · GPU 全部') == 1
+        assert rows.first.inner_text().count('bridge · 全部 GPU') == 1
         expect(rows.first.locator('dl')).to_contain_text(managed[-1]['spec']['image'])
         expect(rows.first.locator('summary')).to_contain_text(managed[-1]['owner'])
         page.set_viewport_size(dict(width=1440, height=1080))
@@ -236,6 +240,25 @@ try:
         assert page.locator('#processTreeTitle').inner_text() == '宿主机'
         page.locator('[data-process-group="training-container"]').click()
         page.screenshot(path='/tmp/project-alpha-processes.png', full_page=True, animations='disabled')
+        observed = page.locator('#processCaptured')
+        last = page.evaluate("new Date('2026-09-14T08:29:50Z').toLocaleTimeString('zh-CN')")
+        expect(observed).to_have_text(last)
+        disconnected = dict(connected=False, bootstrapped=False, reconnects=1, error='未找到 Tetragon 套接字。')
+        process_snapshot = dict(status=dict(disconnected, last_observed_at='2026-09-14T08:29:50Z'),
+                                forest=dict(captured_at='2026-09-14T09:00:00Z', containers=[]))
+        page.locator('#processRefresh').click()
+        expect(page.locator('#processConnection')).to_have_text('正在重连')
+        expect(page.locator('#processTotalCount')).to_have_text('0')
+        expect(observed).to_have_text(last)
+        assert '快照生成' in observed.get_attribute('title')
+        process_snapshot = dict(status=disconnected, forest=dict(captured_at='2026-09-14T09:01:00Z', containers=[]))
+        page.locator('#processRefresh').click()
+        expect(page.locator('#processStatusHint')).to_contain_text('尚未成功采集')
+        for selector in ['#processCaptured', '#processTotalCount', '#processContainerCount']:
+            expect(page.locator(selector)).to_have_text('—')
+        process_snapshot = None
+        page.locator('#processRefresh').click()
+        expect(page.locator('#processTotalCount')).to_have_text('5')
         unavailable = True
         page.locator('#processRefresh').click()
         page.wait_for_function('processView.error !== ""')

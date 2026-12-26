@@ -51,17 +51,38 @@ function processRow({node,depth}) {
   <td class="mono">${node.pid}</td><td class="mono">${node.uid}</td>
   <td>${node.started_at?esc(new Date(node.started_at).toLocaleString('zh-CN')):'—'}</td></tr>`;
 }
+function processConnectionText(status) {
+  if(processView.error)return '连接不可用';
+  if(!status?.connected)return status?.reconnects?'正在重连':'等待连接';
+  if(status.bootstrapped)return '监控已连接';
+  return status.last_observed_at?'进程同步不完整':'正在同步进程';
+}
+function processStatusHint(status) {
+  if(processView.error)return processView.error;
+  if(!status)return '正在读取进程监控状态…';
+  if(!status.connected){
+    const detail=status.error||'正在连接 Tetragon。';
+    return detail+(status.last_observed_at?' 当前显示上次成功采集的数据。':' 尚未成功采集进程信息。');
+  }
+  if(!status.bootstrapped)return [status.error,'进程缓存尚未同步，实时事件可能无法覆盖所有进程。'].filter(Boolean).join(' ');
+  const alignment=status.alignment;
+  if(alignment?.error)return '最近一次进程校准失败。'+alignment.error;
+  const hint='实时观测容器进程，退出的进程会自动移出列表。';
+  return alignment?hint+` 最近校准一致率 ${Number(alignment.aligned_percent).toLocaleString('zh-CN',{maximumFractionDigits:1})}%（估计值）`:hint;
+}
 function renderProcessStatus(groups) {
   const data=processView.data,status=data?.status;
-  const connected=!!status?.connected,ready=connected&&status.bootstrapped;
-  $('processConnection').textContent=processView.error?'连接不可用':ready?'监控已连接':connected?'正在同步进程':'正在重连';
+  const ready=!!status?.connected&&status.bootstrapped;
+  $('processConnection').textContent=processConnectionText(status);
   $('processConnection').dataset.state=processView.error?'error':ready?'connected':'pending';
-  const alignment=status?.alignment;
-  $('processStatusHint').textContent=processView.error||(status?.error?`连接提示：${status.error}`:!ready?'正在等待进程监控完成同步。':'实时观测容器进程，退出的进程会自动移出列表。');
-  if(alignment&&ready)$('processStatusHint').textContent+=` 最近校准一致率 ${Number(alignment.aligned_percent).toLocaleString('zh-CN',{maximumFractionDigits:1})}%（估计值）${alignment.error?' · 校准异常：'+alignment.error:''}`;
-  $('processContainerCount').textContent=data?String(data.forest.containers?.length||0):'—';
-  $('processTotalCount').textContent=data?groups.reduce((sum,g)=>sum+g.process_count,0).toLocaleString('zh-CN'):'—';
-  $('processCaptured').textContent=data?new Date(data.forest.captured_at).toLocaleTimeString('zh-CN'):'—';
+  $('processStatusHint').textContent=processStatusHint(status);
+  const observed=status?.last_observed_at;
+  $('processContainerCount').textContent=observed?String(data.forest.containers.length):'—';
+  $('processTotalCount').textContent=observed?groups.reduce((sum,g)=>sum+g.process_count,0).toLocaleString('zh-CN'):'—';
+  const captured=$('processCaptured');
+  captured.textContent=observed?new Date(observed).toLocaleTimeString('zh-CN'):'—';
+  const latest=observed?'最近成功采集 '+new Date(observed).toLocaleString('zh-CN'):'尚未成功采集';
+  captured.title=data?latest+' · 快照生成 '+new Date(data.forest.captured_at).toLocaleString('zh-CN'):'';
   return ready;
 }
 function renderProcessEmpty(ready) {
@@ -85,7 +106,7 @@ function renderProcesses() {
   }
   $('processTreeTitle').textContent=processGroupName(selected.group);
   $('processTreeID').textContent=selected.group.id==='@host'?'':selected.group.id;
-  $('processTreeHint').textContent=processView.error||!ready?'上次采集的数据 · 连接恢复后更新':processView.query?'搜索结果保留父进程，方便追踪关系。':'按父子关系排列 · 点击箭头收起分支';
+  $('processTreeHint').textContent=processView.error||!processView.data.status.connected?'上次采集的数据 · 连接恢复后更新':!ready?'实时事件更新中 · 等待进程缓存同步':processView.query?'搜索结果保留父进程，方便追踪关系。':'按父子关系排列 · 点击箭头收起分支';
   const limit=500,rows=selected.rows.slice(0,limit);
   updateProcessHTML('processTree',rows.map(processRow).join(''));
   $('processTreeFoot').textContent=`显示 ${rows.length} 个进程${selected.rows.length>limit?`（共 ${selected.rows.length} 个，请搜索缩小范围）`:''} · 进程数据来自实时观测，不保证覆盖所有系统进程。`;

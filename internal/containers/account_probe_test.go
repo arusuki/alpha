@@ -3,15 +3,19 @@ package containers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"project-alpha/internal/httpapi"
+	link "project-alpha/internal/interconnect"
 )
 
 func TestDockerOutageKeepsManagedRecordsAndRedactsErrors(t *testing.T) {
@@ -105,5 +109,49 @@ func TestUnmappedWorkerPermissions(t *testing.T) {
 	var started bool
 	if err := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM audit WHERE action='container.permissions.start')").Scan(&started); err != nil || started {
 		t.Fatal("attempted a repair for an unmapped account", started, err)
+	}
+}
+
+func TestMissingWorkerCommands(t *testing.T) {
+	h, _, cfg := fixture(t)
+	t.Setenv("PATH", t.TempDir())
+	h.run = runDocker
+	want := dockerUnavailable(exec.ErrNotFound)
+	if _, err := runServiceDocker(t.Context(), cfg.Endpoint, []string{"exec", "test"}, permissionTestPassword); !errors.Is(err, exec.ErrNotFound) || err.Error() != want {
+		t.Error("service Docker", err)
+	}
+	if status, body := call(h, "POST", servicesPath+"/tetragon/start", "", admin); status != 409 || body != want {
+		t.Error("service action", status, body)
+	}
+	c := emptyLinkConfig()
+	if _, err := h.db.SQL.Exec("INSERT INTO service_identity VALUES(1,'worker',?)", c.Node); err != nil {
+		t.Fatal(err)
+	}
+	req := link.Request{Operation: "check", Config: c}
+	_, err := runLinkHelper(t.Context(), req)
+	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "sudo") || !strings.Contains(err.Error(), "PATH") || strings.Contains(err.Error(), "exec:") {
+		t.Error("link helper", err)
+	}
+	if status, body := call(h, "POST", link.WorkerPath, httpapi.JSONText(req), admin); status != 409 || err == nil || body != err.Error() {
+		t.Error("link check", status, body)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runLinkHelper(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Error("canceled helper", err)
+	}
+}
+
+func TestDockerExecFailureKeepsCauseAndRedactsInput(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	script := "#!/bin/sh\nread -r secret\necho \"$secret\" >&2\nexit 7\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runServiceDocker(t.Context(), "unix:///test.sock", []string{"exec", "test"}, permissionTestPassword+"\n")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 7 || strings.Contains(err.Error(), permissionTestPassword) || strings.Contains(err.Error(), "Docker CLI") {
+		t.Fatal("failed to distinguish a command exit from a lookup failure or leaked input")
 	}
 }

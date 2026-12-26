@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -43,6 +44,9 @@ func runDocker(ctx context.Context, args []string, timeout int) (string, error) 
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("docker %s: %w", args[0], ctx.Err())
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", &platform.MissingExecutable{Hint: platform.MissingDockerCLI, Err: err}
 	}
 	if err != nil {
 		return "", fmt.Errorf("docker %s failed: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))

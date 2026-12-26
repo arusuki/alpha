@@ -3,6 +3,7 @@ package containers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"project-alpha/internal/containerorigin"
+	"project-alpha/internal/platform"
 )
 
 type dockerClient struct{ run command }
@@ -38,6 +40,9 @@ func runServiceDocker(ctx context.Context, endpoint string, args []string, input
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("Docker %s 超时或取消；请刷新状态确认结果: %w", args[0], ctx.Err())
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", &platform.MissingExecutable{Hint: platform.MissingDockerCLI, Err: err}
 	}
 	if err != nil {
 		// Password-bearing exec failures must never echo stdin back through the API.

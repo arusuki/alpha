@@ -4,6 +4,7 @@ package gpu
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -119,7 +120,14 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 200 * time.Millisecond
-	return cmd.Output()
+	raw, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if name == "docker" && errors.Is(err, exec.ErrNotFound) {
+		return nil, &platform.MissingExecutable{Hint: platform.MissingDockerCLI, Err: err}
+	}
+	return raw, err
 }
 
 var containerPattern = regexp.MustCompile(`(?:^|[/:-])([a-f0-9]{64})(?:\.scope)?(?:/|$)`)
@@ -179,6 +187,12 @@ type RootlessSocket func(*platform.Database) (string, error)
 
 func collect(ctx context.Context, db *platform.Database, rootlessSocket RootlessSocket) ([]Device, string, error) {
 	raw, err := command(ctx, "nvidia-smi", "-q", "-x")
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, "", &platform.MissingExecutable{Hint: "worker 找不到 nvidia-smi 命令，请检查节点 NVIDIA 驱动和服务的 PATH", Err: err}
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return nil, "", err
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("无法读取 NVIDIA GPU，请检查节点驱动和 nvidia-smi: %w", err)
 	}

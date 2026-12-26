@@ -2,10 +2,12 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -492,5 +494,23 @@ func TestWorkspaceReadinessRejectsReplacedContainer(t *testing.T) {
 	_, _, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"})
 	if err == nil || d.starts != 1 || d.stops != 1 || p.api.workspaceNode.current.Load() != nil {
 		t.Fatal("accepted replaced helper", err, d.starts, d.stops)
+	}
+}
+
+func TestMissingWorkspaceDocker(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	_, err := Containers(t.Context())
+	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "Docker CLI") || strings.Contains(err.Error(), "exec:") {
+		t.Error("inventory", err)
+	}
+	p := newTestPlatform(t)
+	_, _, openErr := p.api.manageWorkspace(t.Context(), "admin", workspaceRequest{Action: "open"})
+	if openErr == nil || err == nil || openErr.Error() != err.Error() {
+		t.Error("workspace", openErr)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Containers(ctx); !errors.Is(err, context.Canceled) {
+		t.Error("canceled query", err)
 	}
 }

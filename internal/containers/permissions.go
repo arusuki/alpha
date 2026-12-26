@@ -57,7 +57,7 @@ func groupMembership(u *user.User, group *user.Group, active []int, primary int)
 func dockerUnavailable(err error) string {
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
-		return "worker 找不到 docker 命令，请安装 Docker CLI 并检查服务的 PATH"
+		return platform.MissingDockerCLI
 	case errors.Is(err, context.DeadlineExceeded):
 		return "连接 Docker 超时，请检查节点 Docker 服务是否响应"
 	case errors.Is(err, context.Canceled):

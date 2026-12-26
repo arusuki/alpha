@@ -46,6 +46,11 @@ func TestInventoryUsesLiveDockerAndCurrentOwner(t *testing.T) {
 	if err != nil || inv.DockerError == "" || len(inv.Containers) != 1 || inv.Containers[0].Name != "train" || inv.Containers[0].Owner != "alice" {
 		t.Fatal("incomplete inventory", inv, err)
 	}
+	t.Setenv("PATH", t.TempDir())
+	inv, err = inventory(t.Context(), db)
+	if err != nil || inv.DockerError != platform.MissingDockerCLI || len(inv.Containers) != 1 || inv.Containers[0].Owner != "alice" {
+		t.Fatal("missing Docker CLI", inv, err)
+	}
 }
 
 func TestUnassignPreservesOtherOwnerOverrides(t *testing.T) {
