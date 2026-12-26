@@ -61,6 +61,7 @@ def check_columns(page):
     titles = page.locator('#allocationRows .site-title')
     for count in (1, 4, 8, 16):
         workers = [dict(node, id=f'{index:032x}', name=f'节点 {index:02d} ' + 'long-label-' * 8) for index in range(count)]
+        workers[0]['name'] = '计算节点 · 北京'
         if count > 1:
             workers[1].update(online=False, inventory=None)
         slots = [dict(id=n['id'], name=n['name'], containers=containers[:1]) for n in workers if n['online']]
@@ -73,6 +74,14 @@ def check_columns(page):
             page.locator('#allocationSearch').fill('')
             page.evaluate('ClusterUI.refresh()')
             expect(titles).to_have_count(min(count, size))
+            if width == 320:
+                expect(page.locator('.site-axis .tap-hint')).to_be_visible()
+                assert titles.first.locator('b').evaluate('''el => {
+                    const word = document.createRange();
+                    word.setStart(el.firstChild, 0);
+                    word.setEnd(el.firstChild, 4);
+                    return word.getClientRects().length === 1;
+                }'''), '计算节点 should fit on one line'
             if count > 1:
                 expect(titles.nth(1)).to_contain_text('不可用')
                 expect(page.locator('details[data-owner="bob"] summary')).to_contain_text('尚未确认')
@@ -115,6 +124,46 @@ def follow_gpu_link(page, index):
     page.mouse.move(0, 0)
 
 
+def check_phone_routes(page):
+    slots = page.locator('.node-gpu-icon')
+    wires = page.locator('.flow-canvas .bundle .wire')
+    expect(slots).to_have_count(10)
+    expect(wires).to_have_count(4)
+    assert slots.evaluate_all("""cards => cards.every(card => {
+        const box = card.getBoundingClientRect();
+        return box.width >= 40 && box.height >= 44 &&
+            parseFloat(getComputedStyle(card.querySelector('.port-value')).fontSize) >= 14;
+    })""")
+    page.wait_for_function("""() => {
+        const racks = document.querySelectorAll('.node-gpu-icons');
+        const shown = [...document.querySelectorAll('.flow-canvas g')].filter(g=>getComputedStyle(g).display!=='none');
+        return shown.length===4 && shown.every((g,i)=>{
+            const path=g.querySelector('.wire'), rack=racks[Math.floor(i/2)].getBoundingClientRect();
+            const target=document.querySelector('[data-highlight="'+g.dataset.state+'"]').getBoundingClientRect();
+            const point=s=>path.getPointAtLength(s).matrixTransform(path.getScreenCTM());
+            const a=point(0), b=point(path.getTotalLength());
+            return Math.abs(a.x-rack.right)<1 && a.y>rack.top && a.y<rack.bottom &&
+                   Math.abs(b.x-target.left)<1 && b.y>target.top && b.y<target.bottom;
+        });
+    }""", timeout=3000)
+    widths = page.locator('.flow-canvas .bundle[data-state="busy"] .wire').evaluate_all(
+        "lines => lines.map(line=>parseFloat(getComputedStyle(line).strokeWidth))")
+    assert widths[0] > widths[1] > 0, widths
+    slots.nth(7).focus()
+    expect(page.locator('.flow-canvas .linked:visible')).to_have_attribute('data-state', 'busy')
+    device = data['nodes'][1]['inventory']['gpu']['devices'][0]
+    device['memory_used_mib'] = 4096 - device['memory_used_mib']
+    page.evaluate('ClusterUI.refresh()')
+    expect(slots.nth(8).locator('.port-value')).to_have_text('0.0' if device['memory_used_mib'] else '4.0')
+    expect(slots.nth(7)).to_be_focused()
+    expect(page.locator('.node-gpu-info:visible a')).to_have_attribute('href', slots.nth(7).get_attribute('href'))
+    page.locator('#clusterSearch').fill('GPU 02')
+    expect(wires).to_have_count(2)
+    expect(page.locator('[data-highlight="idle"] strong')).to_have_text('1')
+    page.locator('#clusterSearch').fill('')
+    expect(wires).to_have_count(4)
+
+
 def check_gpu_map(page):
     toggle = page.locator('.node-toggle')
     summary = page.locator('.flow-total').first
@@ -148,8 +197,11 @@ def check_gpu_map(page):
     expect(idle).to_have_attribute('aria-pressed', 'false')
     expect(page.locator('#gpuSelection')).to_be_empty()
     expect(page.locator('#gpuClear')).to_be_hidden()
-    for width in (1280, 390, 1440):
+    for width in (1280, 390, 860, 320, 1440):
         page.set_viewport_size(dict(width=width, height=844))
+        if width <= 390:
+            check_phone_routes(page)
+            continue
         page.wait_for_function("""() => {
             const slots = document.querySelectorAll('.node-gpu-icon');
             const wires = document.querySelectorAll('.flow-canvas .wire');

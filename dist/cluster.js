@@ -258,20 +258,30 @@ function nodeDirectory(nodes){
 function connectCards(root){
   const titles={idle:'空闲',busy:'使用中',unknown:'未知'};
   let observer,selected='',targets=[],entered=false;
+  const wires=new WeakMap();
+  function trace(){
+    const slot=root.querySelector('.node-gpu-icon:focus-visible')||root.querySelector('.node-gpu-icon:hover')||root.querySelector('.node-gpu-cell:focus-within .node-gpu-icon');
+    root.querySelector('.flow-canvas .linked')?.classList.remove('linked');
+    wires.get(slot)?.classList.add('linked');
+  }
   function draw(){
     const canvas=root.querySelector('.flow-canvas');
     if(!canvas?.clientWidth)return;
     const {width,top}=canvas.getBoundingClientRect();
     const mid=el=>{const r=el.getBoundingClientRect();return r.top-top+r.height/2;};
-    const paths=targets.flatMap(({button,ports})=>{
-      const gap=Math.min(14,(button.offsetHeight-4)/ports.length);
-      const center=mid(button);
-      return ports.map(({slot,route},i)=>{
-        const y=mid(slot),end=center+(i-(ports.length-1)/2)*gap;
+    const grouped=getComputedStyle(canvas).getPropertyValue('--grouped').trim()==='1';
+    const paths=targets.flatMap(({button,ports,bundles},index)=>{
+      const lanes=grouped?bundles:ports;
+      const gap=Math.min(14,(button.offsetHeight-4)/lanes.length);
+      const center=mid(button),offset=grouped?(index-(targets.length-1)/2)*14:0;
+      return lanes.map(({slot,route,members},i)=>{
+        for(const member of members||[slot])wires.set(member,route);
+        const y=mid(slot)+offset,end=center+(i-(lanes.length-1)/2)*gap;
         return {route,d:`M0 ${y}C${width*.42} ${y} ${width*.55} ${end} ${width} ${end}`};
       });
     });
     for(const {route,d} of paths)for(const path of route.children)path.setAttribute('d',d);
+    trace();
   }
   function signal(){
     const target=targets.find(t=>t.key===selected);
@@ -282,13 +292,20 @@ function connectCards(root){
   }
   function makeTarget(map,key,ports){
     const hosts=new Map();
-    for(const {slot} of ports){
+    for(const {slot,route} of ports){
       const host=slot.closest('.node-card');
-      if(!hosts.has(host))hosts.set(host,[]);
-      hosts.get(host).push('#'+slot.querySelector('.port-id').textContent);
+      if(!hosts.has(host)){
+        route.classList.add('bundle');
+        hosts.set(host,{slot:slot.closest('.node-gpu-icons'),route,members:[],labels:[]});
+      }
+      const group=hosts.get(host);
+      group.members.push(slot);
+      group.labels.push('#'+slot.querySelector('.port-id').textContent);
     }
+    const bundles=[...hosts.values()];
+    for(const group of bundles)group.route.style.setProperty('--count',group.members.length);
     const label=titles[key];
-    const summary=label+' · '+[...hosts].map(([host,cards])=>host.querySelector('h3').textContent+' '+cards.join(' ')).join(' · ');
+    const summary=label+' · '+[...hosts].map(([host,{labels}])=>host.querySelector('h3').textContent+' '+labels.join(' ')).join(' · ');
     const button=document.createElement('button');
     button.className='flow-total gpu-occupancy';
     button.dataset.state=key;
@@ -305,7 +322,7 @@ function connectCards(root){
       if(selected)Motion.arrive($('gpuSelection'));
     });
     map.querySelector('.flow-targets').append(button);
-    return {key,ports,button,summary};
+    return {key,ports,button,summary,bundles};
   }
   function attach(animated){
     observer?.disconnect();
@@ -317,8 +334,7 @@ function connectCards(root){
     canvas.innerHTML=cards.map(a=>`<g data-state="${esc(a.dataset.state)}" class="gpu-occupancy"><path/><path class="wire"/></g>`).join('');
     const ports=cards.map((slot,i)=>{
       const route=canvas.children[i];
-      const indicate=()=>route.classList.toggle('linked',slot.matches(':hover,:focus'));
-      for(const event of ['mouseenter','mouseleave','focus','blur'])slot.addEventListener(event,indicate);
+      for(const event of ['mouseenter','mouseleave','focusin','focusout'])slot.parentElement.addEventListener(event,trace);
       return {slot,route};
     });
     for(const key of Object.keys(titles)){
@@ -589,7 +605,7 @@ function allocationMap(members,previous,expand,visible){
   if(members.length===1)return allocationRow(members[0],previous.get(members[0].username),expand,null);
   const {sites,controls}=allocationAxes(visible);
   return `${controls}<div class="allocation-grid site-axis" aria-hidden="true">
-      <span>使用者</span><span title="所有节点合计的容器数">总计</span>${sites.map(siteHeading).join('')}
+      <span>使用者<small class="tap-hint">点按展开</small></span><span title="所有节点合计的容器数">总计</span>${sites.map(siteHeading).join('')}
     </div>
     ${members.map((m,i)=>allocationRow(m,previous.get(m.username),expand&&i===0,sites)).join('')}
     ${sites.length?`<div class="site-key">

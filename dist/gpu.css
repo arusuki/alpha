@@ -75,7 +75,7 @@
 .gpu-vram,.gpu-names { color:var(--gpu-quiet); font-size:.76rem; }
 .gpu-stat>span small,#gpuBack { display:none; }
 .gpu-meter { grid-row:3; height:4px; background:#e2e2d9; }
-.gpu-meter i { display:block; height:100%; background:#5f7964; }
+.gpu-meter i { display:block; height:100%; background:#535850; }
 .gpu-meter[data-unknown] { background:transparent; border-top:1px dashed #aaa99f; }
 .gpu-names { margin-top:2px; flex-wrap:wrap; gap:3px 9px; overflow-wrap:anywhere; }
 .gpu-names:empty { margin:0; height:0; }
@@ -110,6 +110,11 @@
 .gpu-ruler { grid-area:1/2/2/3; width:0; top:0; height:100%; border-left:1px solid #484e40; }
 .gpu-ruler span,.gpu-reading { display:block; width:max-content; padding:3px 7px; border-radius:4px; background:#383c33; }
 .gpu-ruler span { margin-top:-23px; }
+.gpu-touch-tip { display:none; }
+@media(max-width:750px),(pointer:coarse) {
+  .gpu-key-tip { display:none; }
+  .gpu-touch-tip { display:block; }
+}
 .gpu-reading { top:8px; margin-inline:5px; max-width:calc(50% - 6px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gpu-cards:not(.gpu-probing) .gpu-reading { display:none; }
 .gpu-backwards .gpu-ruler span { transform:translateX(-100%); }
@@ -171,7 +176,7 @@
 .gpu-legend button[aria-pressed=true] i { outline:1px solid var(--ink); outline-offset:2px; }
 .gpu-monitor[data-tracing] .gpu-lane:not(.gpu-traced) { opacity:.2; }
 .gpu-monitor[data-tracing] .gpu-traced { transform:scaleY(1.45); }
-.gpu-monitor[data-tracing] .gpu-chart:not(:has(.gpu-traced)) .gpu-trend { opacity:.5; }
+.gpu-monitor[data-tracing] .gpu-chart:not(:has(.gpu-traced)) .gpu-plot { opacity:.5; }
 .gpu-ranking{display:grid;gap:13px;max-height:265px;overflow:auto;padding:8px 0}
 .gpu-rank-row{display:grid;grid-template-columns:minmax(86px,1fr) minmax(50px,1fr) 50px;align-items:center;gap:10px;font-size:.81rem}
 .gpu-rank-row strong{text-align:right;font-weight:550}
@@ -260,7 +265,7 @@
   .gpu-id b { font-size:.8rem; }
 }
 @media (prefers-reduced-motion:no-preference) {
-  .gpu-area,.gpu-trend { transition:opacity .18s; }
+  .gpu-area,.gpu-plot { transition:opacity .18s; }
   .gpu-lane { transition:transform .18s,opacity .18s; }
   .gpu-meter i { transition:width .25s; }
   .gpu-rank-track i { transition:width .25s; }

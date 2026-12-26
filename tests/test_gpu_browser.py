@@ -2,6 +2,7 @@
 import copy
 import math
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 from browser_support import NodeHandler, NODE_PATH, PROXY_PATH, launch_options, start_server
@@ -9,13 +10,14 @@ from playwright.sync_api import sync_playwright
 
 calls=[]
 mode='normal'
+server_time=datetime(2026,12,26,20,tzinfo=timezone.utc).timestamp()
 unowned_name='training-<unowned>&experiment'
 unowned_label='未归属容器 · '+unowned_name
 past_unowned_label='未归属容器 · completed-training'
 
 
 def overview(query):
-    now=time.time()
+    now=server_time if mode=='clock' else time.time()
     hours=float(query.get('hours',['6'])[0])
     end=min(float(query.get('end',[now])[0]),now)
     start=max(now-72*3600,end-hours*3600)
@@ -43,6 +45,7 @@ def overview(query):
         devices[0].update(state='idle',processes=[],process_count=0,owners=[],memory_used_mib=4,utilization=0)
     if mode=='missing':
         devices[0].update(memory_used_mib=None,memory_total_mib=None,utilization=None)
+    if mode=='clock' and end<=now-58*3600:series=[]
     if mode=='empty':devices=[];series=[]
     if mode=='eight':
         for i in range(4,8):
@@ -70,6 +73,44 @@ class Handler(NodeHandler):
             data=overview(parse_qs(urlsplit(self.path).query));data['history']['from']=data['history'].pop('from_')
             return self.respond(data)
         self.serve_asset()
+
+def check_clock(browser,zone,skew,oldest,last_minute):
+    page=browser.new_page(timezone_id=zone,locale='zh-CN',viewport=dict(width=390,height=844),has_touch=True)
+    page.clock.set_fixed_time(datetime.fromtimestamp(server_time+skew*3600,tz=timezone.utc))
+    page.goto(f'http://127.0.0.1:{server.server_port}{NODE_PATH}#gpus')
+    page.wait_for_selector('.gpu-card')
+    pan=page.locator('#gpuPan')
+    def change(action):
+        with page.expect_response(lambda r:'/api/gpu/overview?' in r.url) as response:
+            action()
+        page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
+        return parse_qs(urlsplit(response.value.url).query)
+    change(lambda:page.locator('[data-gpu-hours="1"]').click())
+    assert '点 GPU 查看进程' in page.locator('.gpu-monitor .gpu-footnote').inner_text()
+    assert '左右键' not in page.locator('.gpu-monitor .gpu-footnote').inner_text()
+    card=page.locator('.gpu-card').first
+    card.press('End')
+    for seconds in (30,15):
+        card.press('ArrowLeft')
+        assert page.locator('.gpu-ruler').inner_text()==f'{last_minute}:{seconds}'
+        assert f'{last_minute}:{seconds} — {last_minute}:{seconds+15}' in page.locator('#gpuReading').inner_text()
+    for hours in (1,3,6):
+        if hours>1:change(lambda:page.locator('[data-gpu-hours="6"]').click())
+        if hours==3:change(page.locator('#gpuZoomIn').click)
+        q=change(lambda:pan.press('Home'))
+        assert float(q['end'][0])==server_time-(72-hours)*3600
+        assert pan.input_value()=='0'
+        assert pan.get_attribute('aria-valuetext').startswith(oldest)
+        assert page.locator('#gpuResolution').inner_text().startswith(oldest)
+        assert page.locator('.gpu-missing').count()==4
+        card.press('Home')
+        assert '无采样' in page.locator('#gpuReading').inner_text()
+        assert 'end' not in change(lambda:pan.press('End'))
+    for _ in range(4):change(page.locator('#gpuZoomIn').click)
+    assert pan.input_value()==pan.get_attribute('max')=='71.625'
+    assert page.locator('#gpuResolution').inner_text().startswith(pan.get_attribute('aria-valuetext'))
+    page.close()
+
 
 server=start_server(Handler)
 with sync_playwright() as p:
@@ -133,6 +174,13 @@ with sync_playwright() as p:
     legend=page.locator('#gpuLegend span').evaluate_all(
         'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])')
     assert len(set(c for _,c in legend))==len(legend)
+    assert '左右键' in page.locator('.gpu-monitor .gpu-footnote').inner_text()
+    for name,color in page.locator('.gpu-lane').evaluate_all(
+            'els=>els.map(el=>[el.innerText,getComputedStyle(el.querySelector("svg")).fill])'):
+        assert dict(legend)[name]==color
+    for name,color in page.locator('#gpuProcessRows .gpu-owner').evaluate_all(
+            'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])'):
+        assert dict(legend)[name]==color
     for name,color in page.locator('#gpuRanking .gpu-owner').evaluate_all(
             'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])'):
         if name in dict(legend):
@@ -154,6 +202,8 @@ with sync_playwright() as p:
     assert '<img src=x onerror=alert(1)>' in page.locator('#gpuProcessRows').inner_text()
     assert page.locator('#gpuProcessRows img').count()==0
     assert unowned_name in page.locator('#gpuProcessRows').inner_text()
+    for marker in ('#gpuProcessRows .gpu-owner i','.gpu-graduation i','.gpu-card[aria-pressed=true] .gpu-names i'):
+        assert page.locator(marker).evaluate('el=>getComputedStyle(el).backgroundColor')==dict(legend)[unowned_label]
     assert unowned_label in page.locator('[data-gpu-select="GPU-test-2"]').inner_text()
     for label in (unowned_label,past_unowned_label):
         assert label in page.locator('#gpuLegend').inner_text()
@@ -302,6 +352,10 @@ with sync_playwright() as p:
     page.wait_for_selector('[data-gpu-select="GPU-test-2"][aria-pressed=true]')
     assert unowned_name in page.locator('#gpuProcessRows').inner_text()
     assert not errors,errors
+    page.close()
+    mode='clock'
+    check_clock(browser,'Asia/Shanghai',2,'12/24 04:00','12/27 03:59')
+    check_clock(browser,'UTC',-2,'12/23 20:00','12/26 19:59')
     browser.close()
 server.shutdown()
 print('GPU browser checks passed; screenshots:',screenshot,'/tmp/project-alpha-gpu-mobile.png')

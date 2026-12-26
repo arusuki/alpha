@@ -190,24 +190,38 @@
  .node-extra { grid-template-columns:minmax(0,1fr); }
 }
 @container(max-width:600px) {
- .hardware { --entry:66%; --exit:84%; }
- .hardware .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 36%; column-gap:2px; row-gap:1px; padding-block:4px; }
- .node-open h3 { font-size:.9rem; text-wrap:balance; word-break:keep-all; }
- .node-open { gap:3px; min-height:26px; }
- .node-status { font-size:.72rem; }
- .node-identity { gap:1px 4px; }
- .node-gpu-icons { margin-left:9px; padding:3px; box-shadow:none; }
- .node-gpu-icon { grid-template-columns:13px 1fr; gap:2px; padding-inline:2px; }
- .port-id,.port-value { font-size:.68rem; }
- .port-meter,.port-led { display:none; }
- .flow-total span { font-size:.72rem; white-space:nowrap; }
- .flow-total span span { display:none; }
- .flow-total small { display:none; }
+ .hardware { --entry:70%; --exit:min(86%,100% - 44px); row-gap:3px; }
+ .flow-canvas { --grouped:1; }
+ .flow-canvas .bundle { --weight:min(6px,1.5px + var(--count)*.55px); }
+ .flow-canvas g:not(.bundle) { display:none; }
+ .flow-canvas .bundle path { stroke-width:calc(var(--weight) + 3px); }
+ .flow-canvas .bundle .wire { stroke-width:var(--weight); }
+ .hardware .worker-grid { grid-template-columns:minmax(0,1fr) auto auto; grid-template-rows:auto; gap:2px 4px; padding:4px 0 9px; min-height:0; }
+ .hardware .node-card+.node-card .worker-grid { border-top:1px solid var(--line); }
+ .node-open h3 { font-size:1rem; text-wrap:balance; word-break:keep-all; }
+ .node-open { gap:4px; min-height:32px; }
+ .node-identity { gap:2px 5px; }
+ .node-status { font-size:.74rem; }
+ .node-metrics { grid-area:2/1; }
+ .node-service-health { grid-area:2/2/3/4; justify-self:end; }
+ .device-model { display:inline; grid-area:3/1; }
+ .node-gpu-total { grid-area:3/2/4/4; justify-self:end; }
+ .node-gpu-icons { grid-area:4/1/5/4; grid-template-columns:repeat(auto-fit,minmax(37px,1fr)); margin:2px 0; padding:0; gap:1px; background:none; border:none; box-shadow:none; }
+ .node-gpu-icons:before,.port-led,.port-meter,.flow-total small,.flow-total span span { display:none; }
  .node-gpu-cell { position:static; }
- .node-gpu-info { top:100%; left:auto; right:-15cqi; width:min(240px,80cqi); transform:none; }
+ .node-gpu-icon { grid-template-columns:1fr; grid-template-rows:24px auto; height:53px; margin:0; padding:2px 0; gap:2px; border:none; background:none; }
+ .flow-total span { font-size:.72rem; white-space:nowrap; }
+ .port-id { justify-self:center; display:grid; place-items:center; min-width:23px; height:23px; font-size:.85rem; line-height:1; }
+ .node-gpu-icon[data-state=idle] .port-id { color:white; background:var(--gpu-state-color); border-radius:50%; }
+ .port-value { text-align:center; font-size:.9rem; font-weight:550; }
+ .node-gpu-icon[data-state=idle] .port-value { color:var(--gpu-state-color); }
+ #clusterNodes .node-gpu-cell:focus-within .node-gpu-icon { opacity:1; outline:2px solid var(--gpu-state-color); background:var(--gpu-state-bg); }
+ .node-gpu-info { top:100%; left:0; width:min(295px,calc(100cqi - 46px)); transform:none; }
  .node-gpu-info a { grid-area:auto; min-height:42px; }
+ .node-disks { grid-area:5/1/6/4; margin-top:0; }
  .node-disk { gap:2px 5px; }
- .node-disk .node-free { grid-column:1/-1; }
+ .node-disk .node-free { grid-column:4; font-size:.68rem; }
+ .node-disk code { max-width:43px; }
  .node-card .node-tools .node-toggle { width:27px; }
  .node-tools { gap:1px; }
  .node-tools [data-reconnect-node] { padding:5px; font-size:.74rem; }
@@ -219,6 +233,12 @@
  .registry-address { grid-area:2/1/3/3; }
  .registry-seen { grid-area:3/1/4/3; justify-self:start; }
  .registry-invite { grid-row:4; justify-self:start; padding-left:0; }
+}
+@container(max-width:430px) {
+ .node-gpu-icons:has(.node-gpu-cell:nth-child(7)) { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+@container(max-width:325px) {
+ .node-gpu-icons:has(.node-gpu-cell:nth-child(6):last-child) { grid-template-columns:repeat(3,minmax(0,1fr)); }
 }
 @container(min-width:751px) {
  .hardware:has(.node-card:only-of-type) { --entry:76%; }
@@ -234,7 +254,7 @@
  .node-card:only-of-type .node-gpu-info a { grid-area:auto; }
 }
 .hardware:not(:has(.node-gpu-icon)) { --entry:100%; }
-.hardware:not(:has(.node-gpu-icon)) .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 0; }
+@container(min-width:601px) { .hardware:not(:has(.node-gpu-icon)) .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 0; } }
 @container(min-width:751px) {
  .hardware:not(:has(.node-gpu-icon)) .worker-grid { grid-template-columns:minmax(0,1fr) auto auto 55%; }
  .hardware:not(:has(.node-gpu-icon)) .node-disks { grid-area:1/4/5/5; align-self:center; padding-left:32px; }
@@ -389,6 +409,9 @@
   align-items:center; text-align:center; font-size:.85rem;
 }
 .allocation-grid>:first-child { text-align:left; }
+@media(max-width:1099px) {
+  .site-axis { padding-right:24px; }
+}
 .site-axis { min-height:44px; color:var(--muted); font-size:.78rem; }
 .site-axis>span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
 .site-title b { display:block; color:#42483f; font-weight:600; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
@@ -490,15 +513,15 @@
   .allocation-metrics strong { font-size:1.32rem; }
   .allocation-metrics span { font-size:.73rem; line-height:1.4; }
   .allocation-metrics { gap:4px; }
-  .site-title b { text-wrap:balance; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
+  .site-title b { text-wrap:balance; word-break:keep-all; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere; }
   .site-nav button { min-width:44px; min-height:44px; }
   #page-allocations:has(.allocation-user[data-owner=""]:only-of-type) #allocationResultCount { display:none; }
-  .allocation-user:only-of-type summary { font-size:.78rem; padding:6px 0; }
+  .allocation-user:only-of-type summary { font-size:.78rem; padding-block:6px; }
   .allocation-user:only-of-type .record-title { font-size:.92rem; }
   .allocation-user:only-of-type summary>.container-state { font-size:.76rem; }
   #allocationUnassignedJump>span:last-child { display:flex; align-items:baseline; gap:3px; }
   #allocationUnassignedJump { gap:4px; }
-  .allocation-grid { grid-template-columns:minmax(0,29%) 34px; }
+  .allocation-grid { grid-template-columns:minmax(0,30%) 34px; }
   .site-axis { font-size:.7rem; }
   .site-pin { padding:3px; }
   .allocation-node td:first-of-type { grid-area:2/1/3/-1; }

@@ -177,11 +177,17 @@ try:
         expect(page.locator('#managedOther')).to_have_text('2')
         expect(rows.first.locator('summary button')).to_have_count(0)
         expect(rows.first).to_have_attribute('open', '')
+        taps = rows.locator('.managed-tap code').evaluate_all(
+            'els => els.map(e => [Number(e.lastChild.textContent), e.getBoundingClientRect().y])')
+        assert all(a[0] < b[0] and a[1] < b[1] for a, b in zip(taps, taps[1:])), taps
         rows.first.locator('summary').press('ArrowRight')
         expect(rows.nth(1).locator('summary')).to_be_focused()
         expect(rows.nth(1)).to_have_attribute('open', '')
         assert rows.first.evaluate('el=>!el.open')
-        rows.nth(1).locator('summary').press('ArrowLeft')
+        for key, index in [('ArrowDown', 2), ('ArrowUp', 1), ('ArrowLeft', 0)]:
+            page.keyboard.press(key)
+            expect(rows.nth(index).locator('summary')).to_be_focused()
+            expect(rows.nth(index)).to_have_attribute('open', '')
         expect(rows.first.locator('[data-container-action=stop]')).to_be_visible()
         expect(rows.first.locator('[data-container-action=delete]')).to_have_count(0)
         expect(rows.first.locator('.managed-access')).to_contain_text('ssh -p 2200 root@host.example')
@@ -238,7 +244,9 @@ try:
         hardware = summary.locator('.managed-spec small')
         expect(hardware).to_be_visible()
         expect(hardware).to_have_text('bridge · 全部 GPU')
+        expect(page.locator('.managed-root .tap-hint')).to_be_visible()
         original = summary.bounding_box()['height']
+        arrows = []
         for opened in (False, True):
             summary.press('Enter')
             page.wait_for_function("!document.getAnimations().some(a=>a.id==='alpha-fold')")
@@ -246,6 +254,8 @@ try:
             expect(summary).to_be_focused()
             expect(hardware).to_be_visible()
             assert abs(summary.bounding_box()['height'] - original) < 1, 'container summary jumped'
+            arrows.append(summary.evaluate("el=>getComputedStyle(el,'::after').transform"))
+        assert arrows[0] != arrows[1]
         assert rows.first.inner_text().count('bridge · 全部 GPU') == 1
         expect(rows.first.locator('dl')).to_contain_text(managed[-1]['spec']['image'])
         expect(rows.first.locator('summary')).to_contain_text(managed[-1]['owner'])

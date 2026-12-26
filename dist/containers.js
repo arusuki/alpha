@@ -104,13 +104,12 @@ function linkInspector(list,wide){
   },true);
   list.addEventListener('keydown',event=>{
     if(!wide.matches||event.target.localName!=='summary'||event.altKey||event.metaKey||event.ctrlKey)return;
-    const step=list.id==='managedContainerRows'
-      ?{ArrowUp:-2,ArrowDown:2,ArrowRight:1,ArrowLeft:-1}[event.key]
-      :{ArrowUp:-1,ArrowDown:1}[event.key];
+    const rows=[...list.querySelectorAll('summary')];
+    const index=rows.indexOf(event.target),tree=list.id==='managedContainerRows';
+    const step={ArrowUp:-1,ArrowDown:1,ArrowLeft:tree&&index%2?-1:0,ArrowRight:tree&&index%2===0?1:0}[event.key];
     if(!step)return;
     event.preventDefault();
-    const rows=[...list.querySelectorAll('summary')];
-    const target=rows[rows.indexOf(event.target)+step];
+    const target=rows[index+step];
     if(target){target.focus();target.click();}
   });
 }
@@ -139,6 +138,7 @@ function managedRow(c,open){
   const origin=c.origin==='adopt'?'命令行导入':'平台创建';
   const title=c.owner||c.name;
   const gpu=gpus==='all'?'全部':gpus;
+  const detail=c.state!=='running'?containerStates[c.state]:gpus==='all'?'':`${gpus} 张 GPU`;
   return `<details class="managed-container" name="managed" data-id="${esc(c.id)}" ${open?'open':''}>
     <summary class="managed-grid" data-flow="${esc(c.id)}" data-ready="${!!port&&c.initialized&&!c.error&&c.state==='running'}"
       title="${esc(`${title} · ${containerStates[c.state]||c.state||'状态未知'} · ${image}`)} · ${hardware}">
@@ -150,6 +150,7 @@ function managedRow(c,open){
         <strong class="record-title" title="${esc(title)}">${esc(title)}</strong>
         <span class="sr-only">${containerStatus(c.state)}</span>
         ${note?`<span class="managed-note">${note}</span>`:''}
+        ${!note&&detail?`<span class="managed-extra" aria-hidden="true">${esc(detail)}</span>`:''}
         <small>${hardware}</small>
       </span>
     </summary>
@@ -204,6 +205,7 @@ function renderContainers(){
   const items=pager.slice(rows.sort((a,b)=>(sshPort(a)??Infinity)-(sshPort(b)??Infinity)));
   list.innerHTML=items.length?`<div class="managed-root">
     <svg aria-hidden="true"><use href="#container-box"/></svg>SSH 端口配置 ${esc(data.ssh_host||'')}
+    <small class="tap-hint" aria-hidden="true">点按展开</small>
   </div>${items.map(c=>managedRow(c,(target??active?.dataset?.id)===c.id)).join('')}`:`<p class="empty">${empty}</p>`;
   const selected=list.querySelector('details[open]');
   if(active?.hasAttribute?.('data-preview'))selected?.setAttribute('data-preview','');
