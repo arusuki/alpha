@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 import subprocess
 
+import frontend
 import relations
 
 
-def frontend(paths, rules, edge, emit):
+def scripts(paths, rules, edge, emit):
     if not paths:
         return []
     script = Path(__file__).with_name('frontend.js')
@@ -18,6 +19,12 @@ def frontend(paths, rules, edge, emit):
                  if len(line) > rules['long_js_line']]
         if sites:
             emit('LONG_JS', str(path), len(sites), sites, f'{len(sites)} 行超过 {rules["long_js_line"]} 字符')
+        minimum = rules.get('packed_min_statements', 6)
+        packed = [row for row in r['packedLines'] if row['count'] >= minimum]
+        if packed:
+            score = sum(row['count'] - (minimum - 1) for row in packed)
+            emit('JS_PACKED', str(path), score, [f"{path}:{row['line']}" for row in packed],
+                 f'{len(packed)} 行在同一语句块内写了至少 {minimum} 条语句。按操作分行。', lines=packed)
         hooks = defaultdict(list)
         for name, ui, method, line in r['hooks']:
             loc = f'{path}:{line}'
@@ -32,11 +39,10 @@ def frontend(paths, rules, edge, emit):
 
 def analyze(records, files, rules, edge, emit):
     sources = [(r['File'], r['Quality'] or []) for r in records]
-    scripts = [p for p in files if p.suffix == '.js']
-    reports = frontend(scripts, rules, edge, emit)
-    relations.frontend(reports, edge, emit, rules['max_api_domains'])
+    reports = scripts([p for p in files if p.suffix == '.js'], rules, edge, emit)
+    frontend.frontend(reports, edge, emit, rules)
     relations.client_models(records, reports, rules['shared_fields'], emit)
-    relations.state_groups(reports, rules['max_state_groups'], emit)
+    frontend.state_groups(reports, rules['max_state_groups'], emit)
     sources.extend((r['file'], r['metrics']) for r in reports)
     result = {}
     for path, metrics in sources:

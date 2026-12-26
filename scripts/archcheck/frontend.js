@@ -1,173 +1,176 @@
-// Parse source without loading application scripts. Keep the scanner runnable
-// on the Linux development host, whose Node is older than the frontend.
+// Scan scripts as data. Resolve bindings across the selected tree before linking calls.
 'use strict';
-const {bindings,key,prop}=require('./scope.js');
 const fs = require('fs');
 const acorn = require('../../bin/arch-tools/acorn.js');
-const functions = new Set(['FunctionDeclaration','FunctionExpression','ArrowFunctionExpression']);
-const controls = new Set(['IfStatement','ForStatement','ForOfStatement','ForInStatement',
-  'WhileStatement','DoWhileStatement','SwitchStatement','CatchClause','ConditionalExpression']);
+const {bindings, functions, key, line} = require('./scope.js');
+const {surfaces, collectTables} = require('./surfaces.js');
+const {requests} = require('./requests.js');
+const {linkLifecycle} = require('./lifecycle.js');
 
-function analyze(file) {
-  const code = fs.readFileSync(file,'utf8');
-  const program = acorn.parse(code, {ecmaVersion: 'latest', locations: true, sourceType: 'module'});
-  const metrics = [], hooks = [], names = new Map();
+const controls = new Set(['IfStatement', 'ForStatement', 'ForOfStatement', 'ForInStatement',
+  'WhileStatement', 'DoWhileStatement', 'SwitchStatement', 'CatchClause', 'ConditionalExpression']);
+const mutators = new Set(['push', 'pop', 'shift', 'unshift', 'splice', 'sort', 'reverse',
+  'fill', 'copyWithin', 'set', 'add', 'delete', 'clear']);
 
-  const {path,url,value,globalRead}=bindings(program,functions);
-  const writes=[], calls=[], objects=[], registrations=[], exports=[], arithmetic=[];
-  const bindingsUsed=[], exposed=[];
-  // Only closed, top-level object factories have a statically enumerable surface.
-  for(const stmt of program.body){
-    if(stmt.type!=='VariableDeclaration'||stmt.kind!=='const')continue;
-    for(const {id,init} of stmt.declarations){
-      if(id.type==='ObjectPattern' && init?.type==='Identifier'){
-        for(const p of id.properties)
-          if(p.value?.type==='Identifier')exposed.push([p.value.name,'',p.loc.start.line]);
-      }
-      if(id.type!=='Identifier')continue;
-      if(init?.type==='ObjectExpression')exposed.push([id.name,'',id.loc.start.line]);
-      if(init?.type!=='CallExpression'||!functions.has(init.callee.type))continue;
-      const body=init.callee.body;
-      const result=body.type==='BlockStatement'?body.body.at(-1)?.argument:body;
-      if(result?.type!=='ObjectExpression'||result.properties.some(p=>p.computed||!p.key))continue;
-      for(const p of result.properties)exposed.push([id.name,key(p.key),p.loc.start.line]);
-    }
-  }
-  function use(node,parent) {
-    if(!globalRead(node,parent))return;
-    if(parent.type==='VariableDeclarator' && parent.id.type==='ObjectPattern'){
-      for(const p of parent.id.properties)
-        bindingsUsed.push([node.name,p.computed?null:key(p.key)]);
-    }else{
-      const field=parent.type==='MemberExpression' && parent.object===node?prop(parent):null;
-      bindingsUsed.push([node.name,field]);
-    }
-  }
-  const uiName=n => n?.type==='MemberExpression' && ['window','globalThis'].includes(n.object.name)
-    ? prop(n) : null;
-  function write(target,current,line) {
-    const field=path(target);
-    if(field.includes('.'))writes.push([current.Name,field,line]);
-  }
-  function verbs(method,options,branch) {
-    if(method==='apiURL')return [];
-    if(['get','put','post','patch','delete'].includes(method))return [method.toUpperCase()];
-    if(!options)return ['GET'];
-    const obj=value(options);
-    if(obj.type!=='ObjectExpression')return ['?'];
-    for(const p of obj.properties.slice().reverse()){
-      if(p.type==='SpreadElement'||p.computed)return ['?'];
-      if(key(p.key)!=='method')continue;
-      const v=value(p.value);
-      let choices=[v];
-      if(v.type==='ConditionalExpression'){
-        choices=branch && v.test.type==='Identifier' && v.test.name===branch.name ?
-          [v[branch.arm]]:[v.consequent,v.alternate];
-      }
-      return choices.map(x=>typeof value(x)?.value==='string'?value(x).value.toUpperCase():'?');
-    }
-    return ['GET'];
-  }
-  function request(arg,current,line,method,options,prefix='',branch) {
-    if(!arg)return;
-    if(arg.type==='CallExpression' && arg.callee.name==='apiURL'){
-      request(arg.arguments[0],current,line,method,options,prefix,branch);
-      return;
-    }
-    if(arg.type==='ConditionalExpression'){
-      for(const arm of ['consequent','alternate'])
-        request(arg[arm],current,line,method,options,prefix,{name:arg.test.name,arm});
-      return;
-    }
-    if(arg.type==='BinaryExpression' && arg.operator==='+' && arg.right.type==='ConditionalExpression'){
-      request(arg.right,current,line,method,options,prefix+url(arg.left));
-      return;
-    }
-    const route=(prefix+url(arg)).split('?')[0];
-    if(route.startsWith('/api/'))calls.push([current.Name,route,line,verbs(method,options,branch)]);
-  }
-  function facts(node,current) {
-    const line=node.loc.start.line;
-    if(node.type==='AssignmentExpression'){
-      write(node.left,current,line);
-      const ui=uiName(node.left);
-      if(ui)exports.push([ui,(node.right.properties||[]).map(p=>key(p.key)),line]);
-      if(['+=','-=','*=','/='].includes(node.operator))arithmetic.push([current.Name,node.left.type==='MemberExpression'?prop(node.left):key(node.left),line]);
-    }
-    if(node.type==='UpdateExpression'||node.type==='UnaryExpression'&&node.operator==='delete')
-      write(node.argument,current,line);
-    if(node.type==='ObjectExpression'){
-      const fields=node.properties.filter(p=>p.type==='Property');
-      const calculated=fields.filter(p=>p.value.type==='BinaryExpression' &&
-        ['+','-','*','/','%'].includes(p.value.operator)).map(p=>key(p.key));
-      objects.push([current.Name,fields.map(p=>key(p.key)),line,calculated]);
-      for(const p of fields){
-        const ui=uiName(p.value);
-        if(typeof ui==="string")registrations.push([current.Name,key(p.key),ui,p.loc.start.line,node.start]);
-      }
-    }
-    if(node.type!=='CallExpression')return;
-    const c=node.callee;
-    const method=c.type==='MemberExpression'?prop(c):c.name;
-    if(['api','apiURL','fetch','request','get','put','post','patch','delete'].includes(method))
-      request(node.arguments[0],current,line,method,node.arguments[1]);
-    if(c.type!=='MemberExpression')return;
-    if(['push','pop','shift','unshift','splice','sort','reverse','fill','copyWithin','set','add','delete','clear'].includes(method))
-      write(c.object,current,line);
-    if(c.object.name==='Object' && method==='assign'){
-      const dest=path(node.arguments[0]);
-      if(dest)for(const obj of node.arguments.slice(1))for(const p of obj.properties||[])
-        if(p.key)writes.push([current.Name,dest+'.'+key(p.key),p.loc.start.line]);
-    }
-  }
-
-  function scope(name, node) {
-    const times = (names.get(name) || 0) + 1;
-    names.set(name, times);
-    if (times > 1) name += '@'+times;
-    const m = {Name: name, Line: node.loc.start.line, End: node.loc.end.line,
-               Depth: 0, Deepest: 0, Complexity: 1};
-    metrics.push(m);
-    return m;
-  }
-
-  function walk(node, parent, current, depth) {
-    if (!node || !node.type) return;
-    if (functions.has(node.type)) {
-      const id = node.id || parent.id || parent.key;
-      const label = id && id.name ? file+'/'+id.name : current.Name+'@func';
-      current = scope(label, node);
-      depth = 0;
-    }
-    use(node,parent);
-    facts(node,current);
-    if (controls.has(node.type)) {
-      if (node.type !== 'SwitchStatement') current.Complexity++;
-      if (!(parent.type === 'IfStatement' && parent.alternate === node && node.type === 'IfStatement')) depth++;
-      if (depth > current.Depth) {
-        current.Depth = depth;
-        current.Deepest = node.loc.start.line;
-      }
-    }
-    if ((node.type === 'SwitchCase' && node.test) || node.type === 'LogicalExpression') current.Complexity++;
-    if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
-      const obj = node.callee.object;
-      const method = node.callee.property.name;
-      if (obj.type === 'MemberExpression' && obj.object.name === 'window' &&
-          /UI$/.test(obj.property.name) && ['open','close','leave','reset'].includes(method)) {
-        hooks.push([current.Name,obj.property.name,method,node.loc.start.line]);
-      }
-    }
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) {
-        for (const x of child) walk(x,node,current,depth);
-      } else if (child && child.type) {
-        walk(child,node,current,depth);
-      }
-    }
-  }
-  walk(program, {}, scope(file,program), 0);
-  return {file, exposed, bindingsUsed, metrics, hooks, writes, calls, objects, registrations, exports, arithmetic};
+function parse(file) {
+  const ast = acorn.parse(fs.readFileSync(file, 'utf8'), {
+    ecmaVersion: 'latest', locations: true, sourceType: 'module'
+  });
+  const report = {file, exposed: [], bindingsUsed: [], metrics: [], hooks: [], writes: [],
+    calls: [], objects: [], registrations: [], exports: [], arithmetic: [], exportDetails: [],
+    registries: [], topDecls: [], packedLines: [], polls: [], domWrites: []};
+  return {ast, file, report, network: new Set()};
 }
 
-process.stdout.write(JSON.stringify(process.argv.slice(2).map(analyze)));
+function statementCounts(n, fn, packed) {
+  if (!['Program', 'BlockStatement', 'SwitchCase'].includes(n.type)) return;
+  const counts = new Map();
+  for (const stmt of n.body || n.consequent) {
+    const i = line(stmt);
+    if (stmt.type === 'EmptyStatement' || i !== stmt.loc.end.line) continue;
+    const count = (counts.get(i) || 0) + 1;
+    counts.set(i, count);
+    if (count > (packed.get(i)?.count || 1)) packed.set(i, {line: i, count, fn});
+  }
+}
+
+function metrics(unit, scope) {
+  const names = new Map(), owners = new Map(), depth = new WeakMap(), packed = new Map();
+  for (const n of unit.nodes) {
+    const p = scope.parent(n);
+    if (functions.has(n.type) || n === unit.ast) {
+      const id = n.id || p?.id || p?.key;
+      const outer = owners.get(scope.owner(p));
+      let name = id?.name ? unit.file + '/' + id.name : outer ? outer.Name + '@func' : unit.file;
+      const times = (names.get(name) || 0) + 1;
+      names.set(name, times);
+      if (times > 1) name += '@' + times;
+      owners.set(n, {Name: name, Line: line(n), End: n.loc.end.line, Depth: 0, Deepest: 0, Complexity: 1});
+    }
+    const m = owners.get(scope.owner(n));
+    statementCounts(n, m.Name, packed);
+    let d = functions.has(n.type) ? 0 : depth.get(p) || 0;
+    if (controls.has(n.type)) {
+      if (n.type !== 'SwitchStatement') m.Complexity++;
+      if (!(p.type === 'IfStatement' && p.alternate === n && n.type === 'IfStatement')) d++;
+      if (d > m.Depth) {
+        m.Depth = d;
+        m.Deepest = line(n);
+      }
+    }
+    if ((n.type === 'SwitchCase' && n.test) || n.type === 'LogicalExpression') m.Complexity++;
+    depth.set(n, d);
+  }
+  unit.label = n => owners.get(n).Name;
+  unit.report.metrics = [...owners.values()];
+  unit.report.packedLines = [...packed.values()].sort((a, b) => a.line - b.line);
+}
+
+function expose(unit, api) {
+  const declarations = unit.ast.body.filter(s => s.type === 'VariableDeclaration' && s.kind === 'const');
+  for (const {id, init} of declarations.flatMap(s => s.declarations)) {
+    if (id.type === 'ObjectPattern' && init?.type === 'Identifier') {
+      for (const p of id.properties) if (p.value?.type === 'Identifier')
+        unit.report.exposed.push([p.value.name, '', line(p)]);
+    }
+    if (id.type !== 'Identifier') continue;
+    if (init?.type === 'ObjectExpression') unit.report.exposed.push([id.name, '', line(id)]);
+    if (init?.type !== 'CallExpression' || !functions.has(init.callee.type)) continue;
+    const surface = api.shape(init);
+    if (surface.partial) continue;
+    for (const [name, item] of surface.fields)
+      unit.report.exposed.push([id.name, name, line(item)]);
+    if (!surface.fields.size) unit.report.exposed.push([id.name, '', line(id)]);
+  }
+}
+
+function reads(unit, scope, api) {
+  const {bindingsUsed, topDecls} = unit.report;
+  for (const n of unit.nodes) {
+    if (!scope.globalRead(n)) continue;
+    const p = scope.parent(n);
+    if (p.type === 'VariableDeclarator' && p.id.type === 'ObjectPattern') {
+      for (const item of p.id.properties)
+        bindingsUsed.push([n.name, item.computed ? null : key(item.key)]);
+    } else {
+      const field = p.type === 'MemberExpression' && p.object === n ? scope.field(p) : null;
+      bindingsUsed.push([n.name, field]);
+    }
+    const global = scope.globalObject(p);
+    if (global && scope.parent(p)?.left !== p) bindingsUsed.push([global, null]);
+  }
+  if (!unit.classic) return;
+  const used = new Set(bindingsUsed.map(([name]) => name));
+  for (const [name, {id, kind, init}] of unit.top) {
+    if (kind === 'class') continue;
+    const factory = init?.type === 'CallExpression' && functions.has(init.callee.type)
+      && !api.shape(init).partial;
+    topDecls.push({name, kind, line: line(id), localRead: used.has(name), factory});
+  }
+}
+
+function domId(n, scope) {
+  const call = scope.value(n);
+  if (call?.type !== 'CallExpression') return;
+  const callee = scope.path(call.callee);
+  if (callee !== '$' && callee !== 'document.getElementById') return;
+  const id = scope.value(call.arguments[0])?.value;
+  if (typeof id === 'string') return id;
+}
+
+function writes(unit, scope, api, n, fn) {
+  const {writes, domWrites, arithmetic} = unit.report;
+  function record(target) {
+    const path = scope.path(target);
+    if (path.includes('.')) writes.push([fn, path, line(n)]);
+    if (target.type !== 'MemberExpression') return;
+    const id = domId(target.object, scope), field = scope.field(target);
+    if (id && field) domWrites.push([fn, '#' + id + '.' + field, line(n)]);
+  }
+  if (n.type === 'AssignmentExpression') {
+    record(n.left);
+    if (['+=', '-=', '*=', '/=', '%='].includes(n.operator))
+      arithmetic.push([fn, n.left.type === 'MemberExpression' ? scope.field(n.left) : key(n.left), line(n)]);
+  }
+  if (n.type === 'UpdateExpression' || n.type === 'UnaryExpression' && n.operator === 'delete')
+    record(n.argument);
+  if (n.type !== 'CallExpression' || n.callee.type !== 'MemberExpression') return;
+  const method = scope.field(n.callee);
+  if (mutators.has(method)) record(n.callee.object);
+  if (['replaceChildren', 'append', 'prepend', 'reset', 'showModal', 'close'].includes(method)
+      && domId(n.callee.object, scope)) record(n.callee);
+  if (api.assignment(n)) {
+    const [target, ...sources] = n.arguments;
+    const dest = scope.path(target);
+    if (!dest) return;
+    for (const obj of sources) for (const p of obj.properties || [])
+      if (p.key) writes.push([fn, dest + '.' + key(p.key), line(p)]);
+  }
+}
+
+function collect(unit, scope, api) {
+  metrics(unit, scope);
+  expose(unit, api);
+  reads(unit, scope, api);
+  const request = requests(scope);
+  for (const n of unit.nodes) {
+    const owner = scope.owner(n), fn = unit.label(owner);
+    writes(unit, scope, api, n, fn);
+    if (n.type === 'ObjectExpression') {
+      const fields = n.properties.filter(p => p.type === 'Property');
+      const calculated = fields.filter(p => p.value.type === 'BinaryExpression' &&
+        ['+', '-', '*', '/', '%'].includes(p.value.operator)).map(p => key(p.key));
+      unit.report.objects.push([fn, fields.map(p => key(p.key)), line(n), calculated]);
+    }
+    if (n.type === 'CallExpression' && request(n, fn, unit.report.calls))
+      unit.network.add(owner);
+  }
+}
+
+const units = process.argv.slice(2).map(parse);
+const scope = bindings(units);
+const api = surfaces(units, scope);
+for (const unit of units) collect(unit, scope, api);
+collectTables(units, scope, api);
+linkLifecycle(units, scope, api);
+process.stdout.write(JSON.stringify(units.map(u => u.report)));

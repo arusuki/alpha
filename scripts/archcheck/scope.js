@@ -1,85 +1,141 @@
-// Lexical bindings for classic browser scripts. Never identify a parameter,
-// block-local object or imported binding by the name of a global store.
+// Bind identifiers to declarations before following any cross-script references.
 'use strict';
-const key = n => n?.type==='Identifier' ? n.name : n?.value;
-const prop = n => n.computed ? n.property.value : n.property.name;
 
-function bindings(program, functions) {
-  const scopes=new WeakMap();
-  const top=new Map(), declared=new WeakSet();
-  function declare(scope,node,value) {
-    if (!node) return;
-    if (node.type==='Identifier') {scope.set(node.name,value); declared.add(node);}
-    if (node.type==='AssignmentPattern') declare(scope,node.left);
-    if (node.type==='RestElement') declare(scope,node.argument);
-    for (const x of node.elements||[]) declare(scope,x);
-    for (const p of node.properties||[]) declare(scope,p.value||p.argument);
-  }
-  function index(node,scope,fn) {
-    if(!node?.type)return;
-    if(node.type==='FunctionDeclaration'||node.type==='ClassDeclaration')declare(scope,node.id);
-    if(functions.has(node.type)) {
-      fn=scope=Object.assign(new Map(),{outer:scope});
-      declare(scope,node.id);
-      for(const p of node.params)declare(scope,p);
-    } else if(['BlockStatement','CatchClause','ForStatement','ForOfStatement','ForInStatement'].includes(node.type)){
-      scope=Object.assign(new Map(),{outer:scope});
-      declare(scope,node.param);
+const functions = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+const blocks = new Set(['BlockStatement', 'CatchClause', 'ForStatement', 'ForOfStatement',
+  'ForInStatement', 'SwitchStatement']);
+const key = n => n?.type === 'Identifier' ? n.name : n?.value;
+const line = n => n.loc.start.line;
+
+function bindings(units) {
+  const globals = new Map(), scopes = new WeakMap(), parent = new WeakMap();
+  const owner = new WeakMap(), declared = new WeakSet(), returns = new WeakMap();
+
+  function declare(scope, id, init, kind) {
+    if (!id) return;
+    if (id.type === 'Identifier') {
+      scope.names.set(id.name, {id, init, kind, scope});
+      declared.add(id);
     }
-    scopes.set(node,scope);
-    if(node.type==='VariableDeclaration')
-      for(const d of node.declarations)declare(node.kind==='var'?fn:scope,d.id,node.kind==='const'?d.init:null);
-    if(node.type==='ImportDeclaration')for(const p of node.specifiers)declare(scope,p.local);
-    for(const child of Object.values(node)){
-      if(Array.isArray(child))for(const n of child)index(n,scope,fn);
-      else index(child,scope,fn);
+    if (id.type === 'AssignmentPattern') declare(scope, id.left, null, kind);
+    if (id.type === 'RestElement') declare(scope, id.argument, null, kind);
+    for (const n of id.elements || []) declare(scope, n, null, kind);
+    for (const p of id.properties || []) declare(scope, p.value || p.argument, null, kind);
+  }
+
+  function index(n, outer, scope, fnScope, fn) {
+    if (!n?.type) return;
+    parent.set(n, outer);
+    scope.unit.nodes.push(n);
+    if (n.type === 'FunctionDeclaration' || n.type === 'ClassDeclaration')
+      declare(scope, n.id, n, n.type === 'FunctionDeclaration' ? 'function' : 'class');
+    if (functions.has(n.type)) {
+      fn = n;
+      fnScope = scope = {unit: scope.unit, outer: scope, names: new Map()};
+      if (n.type === 'FunctionExpression') declare(scope, n.id, n, 'function');
+      for (const p of n.params) declare(scope, p, null, 'param');
+      returns.set(n, []);
+    } else if (blocks.has(n.type)) {
+      scope = {unit: scope.unit, outer: scope, names: new Map()};
+      declare(scope, n.param, null, 'catch');
+    }
+    scopes.set(n, scope);
+    owner.set(n, fn);
+    if (n.type === 'ReturnStatement') returns.get(fn).push(n.argument);
+    if (n.type === 'VariableDeclaration')
+      for (const d of n.declarations)
+        declare(n.kind === 'var' ? fnScope : scope, d.id, n.kind === 'const' ? d.init : null, n.kind);
+    if (n.type === 'ImportDeclaration')
+      for (const p of n.specifiers) declare(scope, p.local, null, 'import');
+    for (const child of Object.values(n)) {
+      if (Array.isArray(child)) for (const x of child) index(x, n, scope, fnScope, fn);
+      else if (child?.type) index(child, n, scope, fnScope, fn);
     }
   }
-  index(program,top,top);
+
+  for (const unit of units) {
+    unit.nodes = [];
+    unit.classic = !unit.ast.body.some(n => /^(Import|Export)/.test(n.type));
+    const top = {unit, names: new Map()};
+    unit.top = top.names;
+    index(unit.ast, null, top, top, unit.ast);
+    if (unit.classic) for (const [name, binding] of unit.top)
+      globals.set(name, globals.has(name) ? null : binding);
+  }
+
   function resolve(n) {
-    let scope=scopes.get(n);
-    while(scope && !scope.has(n.name))scope=scope.outer;
-    return scope;
+    if (n?.type !== 'Identifier') return;
+    const start = scopes.get(n);
+    for (let s = start; s; s = s.outer)
+      if (s.names.has(n.name)) return s.names.get(n.name);
+    if (start.unit.classic) return globals.get(n.name);
   }
-  function path(n,depth=0) {
-    if(!n || depth>12)return '';
-    if(n.type==='Identifier') {
-      const scope=resolve(n), alias=scope?.get(n.name);
-      if(['Identifier','MemberExpression'].includes(alias?.type))return path(alias,depth+1);
-      if(scope && scope!==top)return '';
-      return ['window','globalThis'].includes(n.name)?'@':n.name;
+
+  function value(n) {
+    const seen = new Set();
+    while (n?.type === 'Identifier' && !seen.has(n)) {
+      seen.add(n);
+      const init = resolve(n)?.init;
+      if (!init) break;
+      n = init;
     }
-    if(n.type!=='MemberExpression')return '';
-    const root=path(n.object,depth+1), field=prop(n);
-    if(!root || typeof field!=='string')return '';
-    if(root==='@' && ['location','history','document','navigator'].includes(field))return '';
-    return root==='@'?field:root+'.'+field;
+    return n;
   }
-  function url(n,depth=0) {
-    if(depth>10 || !n)return '{}';
-    if(n.type==='Identifier')return url(resolve(n)?.get(n.name),depth+1);
-    if(n.type==='Literal' && typeof n.value==='string')return n.value;
-    if(n.type==='BinaryExpression' && n.operator==='+')return url(n.left,depth+1)+url(n.right,depth+1);
-    if(n.type==='TemplateLiteral')return n.quasis.map((q,i)=>q.value.cooked+
-      (i<n.expressions.length?url(n.expressions[i],depth+1):'')).join('');
-    return '{}';
+
+  function field(n) {
+    if (!n.computed) return n.property.name;
+    const literal = value(n.property);
+    return literal?.type === 'Literal' ? literal.value : undefined;
   }
-  function value(node) {
-    const seen=new Set();
-    while(node?.type==='Identifier' && !seen.has(node)){
-      seen.add(node);
-      const init=resolve(node)?.get(node.name);
-      if(!init)break;
-      node=init;
+
+  function builtin(n, name) {
+    return n?.type === 'Identifier' && n.name === name && !resolve(n);
+  }
+
+  function browser(n) {
+    return builtin(n, 'window') || builtin(n, 'globalThis');
+  }
+
+  function globalObject(n) {
+    if (n?.type !== 'MemberExpression' || !browser(value(n.object))) return;
+    const name = field(n);
+    if (typeof name === 'string') return name;
+  }
+
+  function path(n, depth = 0) {
+    if (!n || depth > 12) return '';
+    if (n.type === 'Identifier') {
+      const binding = resolve(n);
+      if (['Identifier', 'MemberExpression'].includes(binding?.init?.type))
+        return path(binding.init, depth + 1);
+      if (binding && (binding.scope.outer || !binding.scope.unit.classic)) return '';
+      return browser(n) ? '@' : n.name;
     }
-    return node;
+    if (n.type !== 'MemberExpression') return '';
+    const root = path(n.object, depth + 1), name = field(n);
+    if (!root || typeof name !== 'string') return '';
+    if (root === '@' && ['location', 'history', 'document', 'navigator'].includes(name)) return '';
+    return root === '@' ? name : root + '.' + name;
   }
-  function globalRead(node,parent) {
-    if(node.type!=='Identifier'||declared.has(node))return false;
-    if(!parent.computed && (parent.property===node||parent.key===node))return false;
-    const scope=resolve(node);
-    return !scope||scope===top;
+
+  function globalRead(n) {
+    if (n.type !== 'Identifier' || declared.has(n)) return false;
+    const p = parent.get(n);
+    if (!p.computed && (p.property === n || p.key === n)) return false;
+    if (p.type === 'AssignmentExpression' && p.operator === '=' && p.left === n) return false;
+    const b = resolve(n);
+    return !b || (!b.scope.outer && b.scope.unit.classic);
   }
-  return {path,url,value,globalRead};
+
+  function result(fn) {
+    if (!functions.has(fn?.type)) return;
+    if (fn.body.type !== 'BlockStatement') return fn.body;
+    const args = returns.get(fn);
+    if (args.length === 1) return args[0];
+  }
+
+  return {resolve, value, field, builtin, globalObject, path, globalRead, result,
+          parent: n => parent.get(n), owner: n => owner.get(n), unit: n => scopes.get(n).unit};
 }
-module.exports={bindings,key,prop};
+
+module.exports = {bindings, functions, key, line};
