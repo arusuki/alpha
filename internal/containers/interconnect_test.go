@@ -55,6 +55,9 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	if _, err := h.linkApply(context.Background(), c, "admin"); !errors.Is(err, interrupted) || guards != 1 {
 		t.Fatal(err, guards)
 	}
+	if err := CheckLinkRemoval(h.db.SQL); err == nil {
+		t.Fatal("allowed removal during interrupted apply")
+	}
 	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='another'"); err == nil {
 		t.Fatal("transferred a pending endpoint")
 	}
@@ -71,6 +74,9 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	if err := h.db.SQL.QueryRow("SELECT applied FROM link_local").Scan(&applied); err != nil || applied != 1 {
 		t.Fatal(applied, err)
 	}
+	if err := CheckLinkRemoval(h.db.SQL); err == nil {
+		t.Fatal("allowed removal with an applied claim")
+	}
 	other := c
 	other.Endpoints = nil
 	if _, err := recovered.linkApply(context.Background(), other, "admin"); err == nil {
@@ -83,7 +89,22 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	if _, err := recovered.linkApply(context.Background(), c, "admin"); err == nil {
 		t.Fatal("stale grant restored")
 	}
+	if err := CheckLinkRemoval(h.db.SQL); err != nil {
+		t.Fatal("completed withdrawal did not release installation", err)
+	}
 	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='another'"); err != nil {
 		t.Fatal("claim not released", err)
+	}
+}
+
+func TestCheckLinkRemovalRequiresConfirmedWorkerState(t *testing.T) {
+	h, _, _ := fixture(t)
+	for _, stmt := range []string{"UPDATE link_local SET desired=1", "DELETE FROM link_local"} {
+		if _, err := h.db.SQL.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckLinkRemoval(h.db.SQL); err == nil {
+			t.Fatal("allowed removal without confirmed state", stmt)
+		}
 	}
 }

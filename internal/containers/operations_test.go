@@ -72,7 +72,7 @@ func addSecondContainer(t *testing.T, h *Handler, first *fakeDocker) (*fakeDocke
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.save(Record{ID: c.ID, Name: "bob", Owner: "bob", Endpoint: config.Endpoint, Daemon: bob.daemonID, Fingerprint: fingerprint(c), Initialized: true}, "admin"); err != nil {
+	if err := h.save(Record{ID: c.ID, Name: "bob", Owner: "bob", Endpoint: config.Endpoint, Daemon: bob.daemonID, Fingerprint: c.Fingerprint(), Initialized: true}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 

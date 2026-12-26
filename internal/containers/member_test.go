@@ -183,7 +183,7 @@ func TestMemberCannotClaimOtherManagedContainer(t *testing.T) {
 	id := strings.Repeat("f", 32)
 	f.c.Name = "/alpha-" + id
 	// A pre-existing record with a guessed allocation name is not an allocation.
-	r := Record{ID: f.c.ID, Endpoint: "unix:///var/run/docker.sock", Daemon: f.daemonID, Name: "alpha-" + id, Owner: "someone-else", Fingerprint: fingerprint(f.c), Origin: "create"}
+	r := Record{ID: f.c.ID, Endpoint: "unix:///var/run/docker.sock", Daemon: f.daemonID, Name: "alpha-" + id, Owner: "someone-else", Fingerprint: f.c.Fingerprint(), Origin: "create"}
 	if e := h.save(r, "admin"); e != nil {
 		t.Fatal(e)
 	}

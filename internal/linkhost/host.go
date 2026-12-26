@@ -18,7 +18,7 @@ import (
 	"strings"
 	"syscall"
 
-	"project-alpha/internal/containers"
+	"project-alpha/internal/containerorigin"
 	"project-alpha/internal/platform"
 
 	link "project-alpha/internal/interconnect"
@@ -199,6 +199,9 @@ func (h *host) info() (string, error) {
 }
 
 func (h *host) nic(addr netip.Addr) (string, error) {
+	if !addr.Is4() || !addr.IsGlobalUnicast() {
+		return "", fmt.Errorf("容器互联需要节点配置有效的内网 IPv4 地址")
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return "", err
@@ -245,6 +248,34 @@ func Serve(ctx context.Context, args []string, in io.Reader, out io.Writer) erro
 	if dec.Decode(new(any)) != io.EOF {
 		return fmt.Errorf("无效的 helper 请求")
 	}
+	if err := h.validateRequest(req); err != nil {
+		return err
+	}
+	if req.Operation == "apply" || req.Operation == "guard" {
+		if err = h.guard(nil); err != nil {
+			return err
+		}
+	}
+	status := link.Status{Protocol: link.Protocol}
+	if req.Operation != "guard" {
+		if err = h.verifyDaemon(); err != nil {
+			return err
+		}
+		if req.Operation != "apply" || len(req.Config.Endpoints) > 0 {
+			status.Interface, err = h.nic(req.Config.Internal)
+			if err != nil {
+				return err
+			}
+		}
+		if err = h.execute(req, status.Interface); err != nil {
+			return err
+		}
+		status.Daemon, status.Firewall, status.Applied = h.install.Daemon, "iptables", h.state.Revision
+	}
+	return json.NewEncoder(out).Encode(status)
+}
+
+func (h *host) validateRequest(req link.Request) error {
 	c := req.Config
 	if c.Protocol != link.Protocol {
 		return fmt.Errorf("helper 协议不匹配，请管理员运行 interconnect init 更新")
@@ -253,21 +284,17 @@ func Serve(ctx context.Context, args []string, in io.Reader, out io.Writer) erro
 		return fmt.Errorf("worker 身份不匹配")
 	}
 	if req.Operation == "apply" {
-		if err = c.Validate(); err != nil {
+		if err := c.Validate(); err != nil {
 			return err
 		}
 		if c.Revision < h.state.Revision || c.Revision < h.state.Pending.Revision || (c.Revision == h.state.Pending.Revision && !reflect.DeepEqual(c, h.state.Pending)) {
 			return fmt.Errorf("配置版本过期或内容不一致")
 		}
 	}
-	if req.Operation == "apply" || req.Operation == "guard" {
-		if err = h.guard(nil); err != nil {
-			return err
-		}
-	}
-	if req.Operation == "guard" {
-		return json.NewEncoder(out).Encode(link.Status{Protocol: link.Protocol})
-	}
+	return nil
+}
+
+func (h *host) verifyDaemon() error {
 	db, err := platform.OpenExistingDatabase(h.install.Directory, true)
 	if err != nil {
 		return err
@@ -287,44 +314,32 @@ func Serve(ctx context.Context, args []string, in io.Reader, out io.Writer) erro
 	if daemon != h.install.Daemon {
 		return fmt.Errorf("Docker daemon 身份已改变")
 	}
-	var nic string
-	if req.Operation != "apply" || len(c.Endpoints) > 0 {
-		if !c.Internal.Is4() || !c.Internal.IsGlobalUnicast() {
-			return fmt.Errorf("容器互联需要节点配置有效的内网 IPv4 地址")
-		}
-		nic, err = h.nic(c.Internal)
-		if err != nil {
-			return err
-		}
-	}
-	status := link.Status{Protocol: link.Protocol, Interface: nic, Daemon: daemon, Firewall: "iptables", Applied: h.state.Revision}
+	return nil
+}
+
+func (h *host) execute(req link.Request, nic string) error {
+	c := req.Config
 	switch req.Operation {
 	case "check":
 		if !link.ValidPool(c.Pool) {
 			return fmt.Errorf("无效的 IPv4 单播地址池")
 		}
-		err = h.conflicts(c.Pool)
-		if err == nil && len(h.state.Endpoints) > 0 {
-			if h.state.Guarded {
-				return fmt.Errorf("默认拒绝保护已启用，等待配置恢复")
-			}
-			err = h.observed()
+		if err := h.conflicts(c.Pool); err != nil || len(h.state.Endpoints) == 0 {
+			return err
 		}
+		if h.state.Guarded {
+			return fmt.Errorf("默认拒绝保护已启用，等待配置恢复")
+		}
+		return h.observed()
 	case "apply":
-		err = h.apply(c, nic, nil)
-		status.Applied = h.state.Revision
+		return h.apply(c, nic, nil)
 	case "refresh":
-		err = h.refresh(c, nic, req.Container)
-		status.Applied = h.state.Revision
+		return h.refresh(c, nic, req.Container)
 	case "probe":
-		err = h.probe(req.Probe, c)
+		return h.probe(req.Probe, c)
 	default:
 		return fmt.Errorf("未知的结构化网络操作")
 	}
-	if err != nil {
-		return err
-	}
-	return json.NewEncoder(out).Encode(status)
 }
 
 func (h *host) refresh(c link.Config, nic, container string) error {
@@ -345,9 +360,10 @@ func (h *host) refresh(c link.Config, nic, container string) error {
 	if err != nil || digest != h.state.FirewallHash {
 		return fmt.Errorf("互联防火墙需要完整恢复")
 	}
-	unchanged := liveConfig(c, func(e link.Endpoint) bool {
-		return e.Container != container && h.state.Sources[e.IP.String()] != ""
+	running := slices.DeleteFunc(c.Local(), func(e link.Endpoint) bool {
+		return e.Container == container || h.state.Sources[e.IP.String()] == ""
 	})
+	unchanged := liveConfig(c, running)
 	sources := make(map[link.Ref]string)
 	for _, e := range unchanged.Endpoints {
 		mac := h.state.Sources[e.IP.String()]
@@ -391,7 +407,14 @@ func (h *host) verifyRecord(e link.Endpoint) error {
 	if err != nil {
 		return err
 	}
-	return containers.VerifyLinkInspection(raw, e.Container, identity.Fingerprint)
+	c, err := containerorigin.ParseInspection(raw, e.Container)
+	if err != nil {
+		return err
+	}
+	if !c.MatchesFingerprint(identity.Fingerprint) {
+		return fmt.Errorf("已接管容器配置指纹不匹配")
+	}
+	return nil
 }
 
 func (h *host) guard(keep *firewallPolicy) error {

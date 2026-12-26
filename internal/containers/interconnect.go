@@ -273,10 +273,25 @@ func linkTargets(db *sql.DB, c link.Config) ([]string, error) {
 	return ids, rows.Err()
 }
 
+const linksInUse = "desired<>applied OR EXISTS(SELECT 1 FROM link_claims)"
+
+// CheckLinkRemoval shares the recovery predicate, but a missing worker
+// state row must never be interpreted as approval to uninstall.
+func CheckLinkRemoval(db *sql.DB) error {
+	var pending bool
+	if err := db.QueryRow("SELECT " + linksInUse + " FROM link_local WHERE id=1").Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return fmt.Errorf("worker 仍有互联配置待清理")
+	}
+	return nil
+}
+
 func linkStored(db *sql.DB) (link.Config, error) {
 	var c link.Config
 	var raw string
-	err := db.QueryRow("SELECT config FROM link_local WHERE id=1 AND (desired<>applied OR EXISTS(SELECT 1 FROM link_claims))").Scan(&raw)
+	err := db.QueryRow("SELECT config FROM link_local WHERE id=1 AND (" + linksInUse + ")").Scan(&raw)
 	if err == sql.ErrNoRows {
 		return c, nil
 	}

@@ -31,70 +31,35 @@ func (p *firewallPolicy) rules(parent string) []string {
 	return nil
 }
 
-// Replies and fragmentation-needed errors must belong to a direction that is
-// still authorized. Recompile all three paths when a rule changes, including
-// established flows; an old conntrack entry alone must never preserve a grant.
+type policyEndpoint struct {
+	ip, dev, mac string
+	local        bool
+}
+
 func policy(c link.Config, nic string, macs map[link.Ref]string) *firewallPolicy {
-	endpoints := map[link.Ref]link.Endpoint{}
+	endpoints := map[link.Ref]policyEndpoint{}
 	for _, e := range c.Endpoints {
-		endpoints[e.Ref] = e
+		peer := policyEndpoint{ip: e.IP.String(), dev: nic, mac: macs[e.Ref], local: e.Node == c.Node}
+		if peer.local {
+			peer.dev = e.Bridge()
+		}
+		endpoints[e.Ref] = peer
 	}
 	allow := &firewallPolicy{}
 	for _, l := range c.Connections {
 		if !l.Enabled {
 			continue
 		}
+		a, b := endpoints[l.A], endpoints[l.B]
 		for _, r := range l.Rules {
 			if !r.Enabled {
 				continue
 			}
-			directions := [][2]link.Ref{}
 			if r.Direction != "ba" {
-				directions = append(directions, [2]link.Ref{l.A, l.B})
+				allow.grant(a, b, r)
 			}
 			if r.Direction != "ab" {
-				directions = append(directions, [2]link.Ref{l.B, l.A})
-			}
-			for _, d := range directions {
-				a, b := endpoints[d[0]], endpoints[d[1]]
-				i, o := nic, nic
-				if a.Node == c.Node {
-					i = a.Bridge()
-				}
-				if b.Node == c.Node {
-					o = b.Bridge()
-				}
-				protocol, orig, reply, ctProtocol, ctPort := "", "", "", "", ""
-				if r.Protocol != "all" {
-					protocol = " -p " + r.Protocol
-					ctProtocol = " --ctproto " + r.Protocol
-				}
-				if r.First != 0 {
-					p := strconv.Itoa(int(r.First))
-					if r.Last != r.First {
-						p += ":" + strconv.Itoa(int(r.Last))
-					}
-					orig = " --dport " + p
-					reply = " --sport " + p
-					ctPort = " --ctorigdstport " + p
-				}
-				flow := func(in, out string, s, t link.Endpoint, ports, state, dir string) string {
-					return fmt.Sprintf("-i %s -o %s -s %s -d %s%s%s -m mac --mac-source %s -m conntrack --ctdir %s --ctstate %s", in, out, s.IP, t.IP, protocol, ports, macs[s.Ref], dir, state)
-				}
-				allow.forward = append(allow.forward, flow(i, o, a, b, orig, "NEW,ESTABLISHED", "ORIGINAL"), flow(o, i, b, a, reply, "ESTABLISHED", "REPLY"))
-				errors := func(in, out string, source, target link.Endpoint, dir string) {
-					// ICMP errors run opposite to the quoted packet. The outer
-					// source can be a router, so match its admitted ingress MAC
-					// and the connection's original tuple instead of its IP.
-					related := fmt.Sprintf("-d %s -p icmp --icmp-type fragmentation-needed -m conntrack --ctstate RELATED --ctdir %s --ctorigsrc %s --ctorigdst %s%s%s", target.IP, dir, a.IP, b.IP, ctProtocol, ctPort)
-					allow.forward = append(allow.forward, fmt.Sprintf("-i %s -o %s -m mac --mac-source %s %s", in, out, macs[source.Ref], related))
-					if target.Node == c.Node {
-						// Locally generated errors have no ingress interface or MAC.
-						allow.output = append(allow.output, "-o "+out+" "+related)
-					}
-				}
-				errors(o, i, b, a, "REPLY")
-				errors(i, o, a, b, "ORIGINAL")
+				allow.grant(b, a, r)
 			}
 		}
 	}
@@ -102,6 +67,41 @@ func policy(c link.Config, nic string, macs map[link.Ref]string) *firewallPolicy
 		return nil
 	}
 	return allow
+}
+
+// Replies and fragmentation-needed errors must belong to a direction that is
+// still authorized. An old conntrack entry alone must never preserve a grant.
+func (p *firewallPolicy) grant(a, b policyEndpoint, r link.Rule) {
+	protocol, orig, reply, ctProtocol, ctPort := "", "", "", "", ""
+	if r.Protocol != "all" {
+		protocol = " -p " + r.Protocol
+		ctProtocol = " --ctproto " + r.Protocol
+	}
+	if r.First != 0 {
+		port := strconv.Itoa(int(r.First))
+		if r.Last != r.First {
+			port += ":" + strconv.Itoa(int(r.Last))
+		}
+		orig = " --dport " + port
+		reply = " --sport " + port
+		ctPort = " --ctorigdstport " + port
+	}
+	flow := func(s, t policyEndpoint, ports, state, dir string) string {
+		return fmt.Sprintf("-i %s -o %s -s %s -d %s%s%s -m mac --mac-source %s -m conntrack --ctdir %s --ctstate %s", s.dev, t.dev, s.ip, t.ip, protocol, ports, s.mac, dir, state)
+	}
+	p.forward = append(p.forward, flow(a, b, orig, "NEW,ESTABLISHED", "ORIGINAL"), flow(b, a, reply, "ESTABLISHED", "REPLY"))
+	fragmentation := func(source, target policyEndpoint, dir string) {
+		// ICMP errors run opposite to the quoted packet. The outer source can be
+		// a router, so bind ingress MAC and the connection's original tuple.
+		related := fmt.Sprintf("-d %s -p icmp --icmp-type fragmentation-needed -m conntrack --ctstate RELATED --ctdir %s --ctorigsrc %s --ctorigdst %s%s%s", target.ip, dir, a.ip, b.ip, ctProtocol, ctPort)
+		p.forward = append(p.forward, fmt.Sprintf("-i %s -o %s -m mac --mac-source %s %s", source.dev, target.dev, source.mac, related))
+		if target.local {
+			// Locally generated errors have no ingress interface or MAC.
+			p.output = append(p.output, "-o "+target.dev+" "+related)
+		}
+	}
+	fragmentation(b, a, "REPLY")
+	fragmentation(a, b, "ORIGINAL")
 }
 
 type chain struct{ binary, table, parent, name string }

@@ -47,7 +47,7 @@ func (h *Handler) check(ctx context.Context, cfg Config, ref string) (Report, Re
 	}
 	record.ID = c.ID
 	record.Name = strings.TrimPrefix(c.Name, "/")
-	record.Fingerprint = fingerprint(c)
+	record.Fingerprint = c.Fingerprint()
 	report.add("容器身份", validName.MatchString(record.Name), "完整 ID: "+c.ID+"；名称: "+record.Name)
 	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {

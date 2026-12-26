@@ -309,7 +309,7 @@ func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) 
 	if err != nil {
 		return c, fmt.Errorf("无法核实原容器 %s（%s），不会使用同名容器替代: %w", r.Name, r.ID, err)
 	}
-	if !matchesFingerprint(c, r.Fingerprint) {
+	if !c.MatchesFingerprint(r.Fingerprint) {
 		return c, fmt.Errorf("容器 %s 配置已在平台外修改；请解除接管后用命令行重新导入", r.Name)
 	}
 	for _, m := range c.Mounts {
@@ -346,7 +346,7 @@ func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
 			continue
 		}
 		record.State = c.State.Status
-		if !matchesFingerprint(c, record.Fingerprint) {
+		if !c.MatchesFingerprint(record.Fingerprint) {
 			record.Error = "容器配置已在平台外修改，请解除接管后用命令行重新导入"
 		}
 	}

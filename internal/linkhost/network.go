@@ -97,20 +97,15 @@ func (h *host) conflicts(pool netip.Prefix) error {
 	}
 	bridges := map[string]netip.Prefix{}
 	for _, n := range nets {
-		owned := false
-		for _, e := range h.state.Endpoints {
-			if h.owned(n, e) {
-				owned = true
-				bridges[e.Bridge()] = e.Subnet()
-				for id := range n.Containers {
-					if id != e.Container {
-						return fmt.Errorf("专用网络 %s 接入了其他容器", n.Name)
-					}
+		i := slices.IndexFunc(h.state.Endpoints, func(e link.Endpoint) bool { return h.owned(n, e) })
+		if i >= 0 {
+			e := h.state.Endpoints[i]
+			bridges[e.Bridge()] = e.Subnet()
+			for id := range n.Containers {
+				if id != e.Container {
+					return fmt.Errorf("专用网络 %s 接入了其他容器", n.Name)
 				}
-				break
 			}
-		}
-		if owned {
 			continue
 		}
 		for _, p := range n.IPAM.Config {
@@ -217,40 +212,10 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 			}
 		}
 		if remove {
-			// Stopped containers retain NetworkSettings even when Docker removes
-			// their live endpoints from network inspect. Disconnect them by ID
-			// before deleting the network so their next start remains possible.
-			ref, err := h.docker("ps", "-aq", "--no-trunc", "--filter", "id="+e.Container)
-			if err != nil {
-				return n, err
-			}
-			attached := false
-			if strings.TrimSpace(ref) == e.Container {
-				ins, err := h.inspect(e.Container)
-				if err != nil {
-					return n, err
-				}
-				if endpoint, ok := ins.NetworkSettings.Networks[e.Network()]; ok {
-					if endpoint.NetworkID != n.ID {
-						return n, fmt.Errorf("待清理容器的网络身份已改变")
-					}
-					attached = true
-				}
-			}
-			if attached {
-				if _, err = h.docker("network", "disconnect", n.ID, e.Container); err != nil {
-					return n, err
-				}
-			}
-			_, err = h.docker("network", "rm", n.ID)
-			return n, err
+			return n, h.removeNetwork(e, n.ID)
 		}
-		if !remove && h.state.NetworkIDs[e.Container] == "" {
-			if h.state.NetworkIDs == nil {
-				h.state.NetworkIDs = map[string]string{}
-			}
-			h.state.NetworkIDs[e.Container] = n.ID
-			err = h.save()
+		if h.state.NetworkIDs[e.Container] == "" {
+			err = h.rememberNetwork(e.Container, n.ID)
 		}
 		return n, err
 	}
@@ -268,11 +233,40 @@ func (h *host) endpointNetwork(e link.Endpoint, remove bool) (network, error) {
 		return network{}, err
 	}
 	n := network{ID: strings.TrimSpace(id)}
+	return n, h.rememberNetwork(e.Container, n.ID)
+}
+
+func (h *host) rememberNetwork(container, id string) error {
 	if h.state.NetworkIDs == nil {
 		h.state.NetworkIDs = map[string]string{}
 	}
-	h.state.NetworkIDs[e.Container] = n.ID
-	return n, h.save()
+	h.state.NetworkIDs[container] = id
+	return h.save()
+}
+
+func (h *host) removeNetwork(e link.Endpoint, id string) error {
+	// Stopped containers retain NetworkSettings after Docker removes live
+	// endpoints. Disconnect by ID first so their next start remains possible.
+	ref, err := h.docker("ps", "-aq", "--no-trunc", "--filter", "id="+e.Container)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(ref) == e.Container {
+		ins, err := h.inspect(e.Container)
+		if err != nil {
+			return err
+		}
+		if endpoint, ok := ins.NetworkSettings.Networks[e.Network()]; ok {
+			if endpoint.NetworkID != id {
+				return fmt.Errorf("待清理容器的网络身份已改变")
+			}
+			if _, err = h.docker("network", "disconnect", id, e.Container); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = h.docker("network", "rm", id)
+	return err
 }
 
 func gatewayPriority(c inspect, e link.Endpoint) (int, error) {
@@ -470,44 +464,17 @@ func (h *host) route(ns *os.File, r ownedRoute, remove bool) error {
 	return err
 }
 
+type namespaces map[string]*os.File
+
+func (spaces namespaces) close() {
+	for _, ns := range spaces {
+		ns.Close()
+	}
+}
+
 func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
-	// Journal reservations before any external side effect. A retry sees resources
-	// from both the previous configuration and an interrupted operation.
-	h.state.Pending = c
-	if err := h.save(); err != nil {
-		return err
-	}
-	if len(c.Local()) > 0 {
-		if err := h.conflicts(c.Pool); err != nil {
-			return err
-		}
-	}
-	for _, e := range c.Local() {
-		if err := h.verifyRecord(e); err != nil {
-			return err
-		}
-		for _, old := range h.state.Endpoints {
-			if (old.Ref == e.Ref) != (old.IP == e.IP) {
-				return fmt.Errorf("请先退出原端点再分配新地址")
-			}
-		}
-		if !slices.ContainsFunc(h.state.Endpoints, func(old link.Endpoint) bool { return old.Ref == e.Ref && old.IP == e.IP }) {
-			nets, err := h.networks()
-			if err != nil {
-				return err
-			}
-			if slices.ContainsFunc(nets, func(n network) bool {
-				return n.Name == e.Network() || n.Options["com.docker.network.bridge.name"] == e.Bridge()
-			}) {
-				return fmt.Errorf("专用网络或接口名称已被占用: %s", e.Network())
-			}
-			if _, err = os.Stat("/sys/class/net/" + e.Bridge()); !os.IsNotExist(err) {
-				return fmt.Errorf("专用接口名称已被占用: %s", e.Bridge())
-			}
-			h.state.Endpoints = append(h.state.Endpoints, e)
-		}
-	}
-	if err := h.save(); err != nil {
+	local := c.Local()
+	if err := h.reserveEndpoints(c, local); err != nil {
 		return err
 	}
 	if err := h.firewall(keep, false); err != nil {
@@ -516,19 +483,12 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 	if err := h.firewall(keep, true); err != nil {
 		return err
 	}
-	spaces := map[string]*os.File{}
-	defer func() {
-		for _, f := range spaces {
-			f.Close()
-		}
-	}()
+
+	spaces := namespaces{}
+	defer spaces.close()
 	devs := map[string]string{}
-	byRef := map[link.Ref]link.Endpoint{}
-	for _, e := range c.Endpoints {
-		byRef[e.Ref] = e
-		if e.Node != c.Node {
-			continue
-		}
+	var running []link.Endpoint
+	for _, e := range local {
 		ns, dev, err := h.attach(e, c.Pool)
 		if err != nil {
 			return err
@@ -536,27 +496,96 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 		if ns != nil {
 			spaces[e.Container] = ns
 			devs[e.Container] = dev
+			running = append(running, e)
 		}
 	}
-	live := liveConfig(c, func(e link.Endpoint) bool { return spaces[e.Container] != nil })
+	live := liveConfig(c, running)
+	desired := plannedRoutes(live, devs, nic)
+	if err := h.applyRoutes(spaces, desired); err != nil {
+		return err
+	}
+	if err := h.withdrawNetworks(local); err != nil {
+		return err
+	}
+	if err := h.recheckNamespaces(local, spaces); err != nil {
+		return err
+	}
+	return h.activate(c, live, nic, desired)
+}
+
+func (h *host) reserveEndpoints(c link.Config, local []link.Endpoint) error {
+	// A retry must see resources from the previous and interrupted configurations.
+	h.state.Pending = c
+	if err := h.save(); err != nil {
+		return err
+	}
+	if len(local) > 0 {
+		if err := h.conflicts(c.Pool); err != nil {
+			return err
+		}
+	}
+	for _, e := range local {
+		if err := h.verifyRecord(e); err != nil {
+			return err
+		}
+		reserved := false
+		for _, old := range h.state.Endpoints {
+			if (old.Ref == e.Ref) != (old.IP == e.IP) {
+				return fmt.Errorf("请先退出原端点再分配新地址")
+			}
+			if old.Ref == e.Ref {
+				reserved = true
+			}
+		}
+		if reserved {
+			continue
+		}
+		nets, err := h.networks()
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(nets, func(n network) bool {
+			return n.Name == e.Network() || n.Options["com.docker.network.bridge.name"] == e.Bridge()
+		}) {
+			return fmt.Errorf("专用网络或接口名称已被占用: %s", e.Network())
+		}
+		if _, err = os.Stat("/sys/class/net/" + e.Bridge()); !os.IsNotExist(err) {
+			return fmt.Errorf("专用接口名称已被占用: %s", e.Bridge())
+		}
+		h.state.Endpoints = append(h.state.Endpoints, e)
+	}
+	return h.save()
+}
+
+func plannedRoutes(live link.Config, devs map[string]string, nic string) []ownedRoute {
+	byRef := map[link.Ref]link.Endpoint{}
+	for _, e := range live.Endpoints {
+		byRef[e.Ref] = e
+	}
 	var desired []ownedRoute
+	seen := map[ownedRoute]bool{}
 	add := func(r ownedRoute) {
-		if !slices.Contains(desired, r) {
+		if !seen[r] {
 			desired = append(desired, r)
+			seen[r] = true
 		}
 	}
 	for _, l := range live.Connections {
 		for _, pair := range [][2]link.Ref{{l.A, l.B}, {l.B, l.A}} {
 			a, b := byRef[pair[0]], byRef[pair[1]]
-			if a.Node != c.Node {
+			if a.Node != live.Node {
 				continue
 			}
 			add(ownedRoute{a.Container, b.IP.String(), a.Subnet().Addr().Next().String(), devs[a.Container], a.IP.String()})
-			if b.Node != c.Node {
+			if b.Node != live.Node {
 				add(ownedRoute{"", b.IP.String(), b.Internal.String(), nic, ""})
 			}
 		}
 	}
+	return desired
+}
+
+func (h *host) applyRoutes(spaces namespaces, desired []ownedRoute) error {
 	for _, old := range h.state.Routes {
 		if slices.Contains(desired, old) {
 			continue
@@ -589,15 +618,25 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func (h *host) withdrawNetworks(local []link.Endpoint) error {
 	for _, old := range h.state.Endpoints {
-		if _, ok := byRef[old.Ref]; ok {
+		if slices.ContainsFunc(local, func(e link.Endpoint) bool { return old.Ref == e.Ref }) {
 			continue
 		}
 		if _, err := h.endpointNetwork(old, true); err != nil {
 			return err
 		}
+		delete(h.state.NetworkIDs, old.Container)
 	}
-	for _, e := range c.Local() {
+	h.state.Endpoints = local
+	return nil
+}
+
+func (h *host) recheckNamespaces(local []link.Endpoint, spaces namespaces) error {
+	for _, e := range local {
 		ns, _, err := h.runningNamespace(e.Container)
 		if err != nil {
 			return err
@@ -618,17 +657,15 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 			return fmt.Errorf("准备过程中容器 namespace 已改变")
 		}
 	}
+	return nil
+}
+
+func (h *host) activate(c, live link.Config, nic string, desired []ownedRoute) error {
 	macs, err := h.sourceMACs(live, nic)
 	if err != nil {
 		return err
 	}
 	lines := policy(live, nic, macs)
-	for _, old := range h.state.Endpoints {
-		if _, keep := byRef[old.Ref]; !keep {
-			delete(h.state.NetworkIDs, old.Container)
-		}
-	}
-	h.state.Endpoints = c.Local()
 	if err = h.firewall(lines, true); err != nil {
 		return err
 	}
@@ -660,16 +697,13 @@ func (h *host) apply(c link.Config, nic string, keep *firewallPolicy) error {
 
 // Keep every local reservation in the ledger and deny rules, but only install
 // routes and grants for running local endpoints and their connected peers.
-func liveConfig(c link.Config, running func(link.Endpoint) bool) link.Config {
+func liveConfig(c link.Config, running []link.Endpoint) link.Config {
 	live := c
-	live.Endpoints = nil
+	live.Endpoints = slices.Clip(running)
 	live.Connections = nil
 	active := make(map[link.Ref]bool)
-	for _, e := range c.Local() {
-		if running(e) {
-			active[e.Ref] = true
-			live.Endpoints = append(live.Endpoints, e)
-		}
+	for _, e := range running {
+		active[e.Ref] = true
 	}
 	for _, l := range c.Connections {
 		if !l.Enabled || l.A.Node == c.Node && !active[l.A] || l.B.Node == c.Node && !active[l.B] {
@@ -724,12 +758,9 @@ func (h *host) observed() error {
 	if err != nil {
 		return err
 	}
-	spaces := map[string]*os.File{}
-	defer func() {
-		for _, f := range spaces {
-			f.Close()
-		}
-	}()
+	spaces := namespaces{}
+	defer spaces.close()
+	var running []link.Endpoint
 	for _, e := range h.state.Endpoints {
 		if err = h.verifyRecord(e); err != nil {
 			return err
@@ -745,6 +776,7 @@ func (h *host) observed() error {
 			continue
 		}
 		spaces[e.Container] = ns
+		running = append(running, e)
 		priority, priorityErr := gatewayPriority(c, e)
 		a := c.NetworkSettings.Networks[e.Network()]
 		if priorityErr != nil || a.IPAddress != e.IP.String() || a.GwPriority != priority || !slices.ContainsFunc(nets, func(n network) bool {
@@ -777,7 +809,7 @@ func (h *host) observed() error {
 	if err != nil {
 		return err
 	}
-	live := liveConfig(h.state.Config, func(e link.Endpoint) bool { return spaces[e.Container] != nil })
+	live := liveConfig(h.state.Config, running)
 	macs, err := h.sourceMACs(live, nic)
 	if err != nil {
 		return err

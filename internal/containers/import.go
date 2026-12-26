@@ -74,7 +74,7 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 		// and Docker labels must not implicitly claim a registered username.
 		report, record := h.check(ctx, cfg, c.ID)
 		// Bind the check to the daemon and configuration originally discovered.
-		if report.OK && (record.Daemon != daemon || record.Fingerprint != fingerprint(c)) {
+		if report.OK && (record.Daemon != daemon || record.Fingerprint != c.Fingerprint()) {
 			report.add("容器身份", false, "扫描期间 Docker daemon 或容器配置发生变化，请重试")
 		}
 		if !report.OK {

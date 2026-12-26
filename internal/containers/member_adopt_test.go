@@ -26,7 +26,7 @@ func adoptionCall(h *Handler, id, username, target string) (int, string) {
 func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
-	original := fingerprint(f.c)
+	original := f.c.Fingerprint()
 	id := strings.Repeat("1", 32)
 	f.calls = nil
 	f.inputs = nil
@@ -48,7 +48,7 @@ func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 			t.Fatalf("retry: %d %s", status, body)
 		}
 	}
-	if fingerprint(f.c) != original {
+	if f.c.Fingerprint() != original {
 		t.Fatal("adoption changed configuration")
 	}
 	for i, args := range f.calls {

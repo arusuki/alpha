@@ -47,7 +47,7 @@ func Run(ctx context.Context, args []string) error {
 			}
 			return containers.ServePermissionsHelper(ctx, os.Stdin, os.Stdout)
 		case "interconnect":
-			return linkhost.Init(ctx, args[1:], os.Stdout)
+			return linkhost.Init(ctx, args[1:], os.Stdout, containers.CheckLinkRemoval)
 		case "share-node":
 			return bastion.InitializeCLI(ctx, args[1:], os.Stdout)
 		case "bastion":

@@ -117,13 +117,21 @@ func (c Config) Validate() error {
 	if !ValidPool(c.Pool) {
 		return fmt.Errorf("互联地址池无效")
 	}
-	if len(c.Endpoints) > 0 && (!c.Internal.Is4() || !c.Internal.IsGlobalUnicast() || c.Pool.Contains(c.Internal)) {
+	if len(c.Endpoints) > 0 && !c.validInternal(c.Internal) {
 		return fmt.Errorf("互联地址池或节点 IPv4 无效")
 	}
 	if c.Subnet.Bits() != 24 || c.Subnet != c.Subnet.Masked() || !c.Pool.Contains(c.Subnet.Addr()) {
 		return fmt.Errorf("节点子网必须为地址池中的 /24")
 	}
 
+	return c.validateTopology()
+}
+
+func (c Config) validInternal(ip netip.Addr) bool {
+	return ip.Is4() && ip.IsGlobalUnicast() && !c.Pool.Contains(ip)
+}
+
+func (c Config) validateTopology() error {
 	refs := map[Ref]bool{}
 	ips := map[netip.Addr]bool{}
 	hops := map[string]netip.Addr{}
@@ -134,7 +142,7 @@ func (c Config) Validate() error {
 		if !c.Pool.Contains(e.IP) || e.IP != Offset(e.Subnet().Addr(), 2) {
 			return fmt.Errorf("端点地址不属于专用 /30 分配")
 		}
-		if !e.Internal.Is4() || !e.Internal.IsGlobalUnicast() || c.Pool.Contains(e.Internal) {
+		if !c.validInternal(e.Internal) {
 			return fmt.Errorf("对端内网 IPv4 地址无效")
 		}
 		local := e.Node == c.Node

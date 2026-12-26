@@ -218,7 +218,7 @@ func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor
 			if err := checkMemberContainer(c, plan, id); err != nil {
 				return Record{}, err
 			}
-			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{Image: plan.Request.Image, Network: plan.Request.Network, Port: plan.Request.Port, GPUs: plan.Request.GPUs, LocalProxy: plan.Request.LocalProxy, BaseDir: plan.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: plan.Gate}
+			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{Image: plan.Request.Image, Network: plan.Request.Network, Port: plan.Request.Port, GPUs: plan.Request.GPUs, LocalProxy: plan.Request.LocalProxy, BaseDir: plan.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: plan.Gate}
 			return record, h.save(record, actor)
 		}
 	}

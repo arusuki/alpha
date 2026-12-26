@@ -297,7 +297,7 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 	if err != nil {
 		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
 	}
-	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{Image: req.Image, Network: req.Network, Port: port, GPUs: req.GPUs, LocalProxy: req.LocalProxy, BaseDir: cfg.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: gate}
+	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{Image: req.Image, Network: req.Network, Port: port, GPUs: req.GPUs, LocalProxy: req.LocalProxy, BaseDir: cfg.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: gate}
 	if err = h.save(r, actor); err != nil {
 		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
 	}

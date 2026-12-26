@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/containerorigin"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
@@ -75,7 +76,7 @@ func (f *fakeDocker) run(_ context.Context, _ string, args []string, input strin
 			}
 			if a == "--mount" {
 				fields := strings.Split(args[i+1], ",")
-				f.c.Mounts = append(f.c.Mounts, mount{"bind", strings.TrimPrefix(fields[1], "src="), strings.TrimPrefix(fields[2], "dst="), true})
+				f.c.Mounts = append(f.c.Mounts, containerorigin.Mount{Type: "bind", Source: strings.TrimPrefix(fields[1], "src="), Destination: strings.TrimPrefix(fields[2], "dst="), RW: true})
 			}
 			if a == "--name" {
 				f.c.Name = "/" + args[i+1]
@@ -84,7 +85,7 @@ func (f *fakeDocker) run(_ context.Context, _ string, args []string, input strin
 				f.c.Config.Hostname = args[i+1]
 			}
 			if a == "--publish" {
-				f.c.HostConfig.PortBindings = map[string][]binding{"22/tcp": {{HostPort: strings.Split(args[i+1], ":")[0]}}}
+				f.c.HostConfig.PortBindings = map[string][]containerorigin.Binding{"22/tcp": {{HostPort: strings.Split(args[i+1], ":")[0]}}}
 			}
 		}
 		f.c.State.Status = "created"
@@ -148,8 +149,8 @@ func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 		Name       string
 		Soft, Hard int64
 	}{"memlock", -1, -1})
-	c.HostConfig.DeviceRequests = []device{{Driver: "nvidia", Count: -1, Capabilities: [][]string{{"gpu"}}}}
-	c.HostConfig.PortBindings = map[string][]binding{"22/tcp": {{HostPort: "2222"}}}
+	c.HostConfig.DeviceRequests = []containerorigin.Device{{Driver: "nvidia", Count: -1, Capabilities: [][]string{{"gpu"}}}}
+	c.HostConfig.PortBindings = map[string][]containerorigin.Binding{"22/tcp": {{HostPort: "2222"}}}
 	c.State.Running = true
 	c.State.Status = "running"
 	for _, dest := range []string{"home", "workspace", "data"} {
@@ -157,7 +158,7 @@ func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 		if dest == "data" {
 			source = filepath.Join(cfg.BaseDir, "data")
 		}
-		c.Mounts = append(c.Mounts, mount{"bind", source, "/" + dest, true})
+		c.Mounts = append(c.Mounts, containerorigin.Mount{Type: "bind", Source: source, Destination: "/" + dest, RW: true})
 	}
 	h := NewHandler(db)
 	h.run = f.run
@@ -245,7 +246,9 @@ func TestAdoptionFailureReasons(t *testing.T) {
 		{"paused", "运行状态", func(f *fakeDocker, _ Config) { f.c.State.Paused = true }},
 		{"mount", "挂载 /home", func(f *fakeDocker, _ Config) { f.c.Mounts[0].Source = "/wrong" }},
 		{"readonly", "挂载 /home", func(f *fakeDocker, _ Config) { f.c.Mounts[0].RW = false }},
-		{"extra mount", "挂载数量", func(f *fakeDocker, _ Config) { f.c.Mounts = append(f.c.Mounts, mount{Destination: "/etc"}) }},
+		{"extra mount", "挂载数量", func(f *fakeDocker, _ Config) {
+			f.c.Mounts = append(f.c.Mounts, containerorigin.Mount{Destination: "/etc"})
+		}},
 		{"missing directory", "宿主机目录 /home", func(_ *fakeDocker, cfg Config) { os.Remove(filepath.Join(cfg.BaseDir, "alice/home")) }},
 		{"network", "网络", func(f *fakeDocker, _ Config) { f.c.HostConfig.NetworkMode = "custom" }},
 		{"ports", "SSH 端口映射", func(f *fakeDocker, _ Config) { f.c.HostConfig.PortBindings = nil }},
@@ -506,7 +509,7 @@ func TestFingerprintIgnoresMountOrderButDetectsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fingerprint(first) != fingerprint(second) {
+	if first.Fingerprint() != second.Fingerprint() {
 		t.Fatal("mount ordering changed identity")
 	}
 	f.c.Mounts[0].RW = false
@@ -514,7 +517,7 @@ func TestFingerprintIgnoresMountOrderButDetectsChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fingerprint(second) == fingerprint(third) {
+	if second.Fingerprint() == third.Fingerprint() {
 		t.Fatal("mount permission change was ignored")
 	}
 }
@@ -529,7 +532,7 @@ func TestFingerprintEmptyDNS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := parseInspection(string(raw), id)
+		c, err := containerorigin.ParseInspection(string(raw), id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -551,7 +554,7 @@ func TestFingerprintEmptyDNS(t *testing.T) {
 			t.Fatal(err)
 		}
 		saved = append(saved, fmt.Sprintf("%x", sha256.Sum256(raw)))
-		got := fingerprint(inspect())
+		got := inspect().Fingerprint()
 		if mask == 0 {
 			canonical = got
 		}
@@ -560,22 +563,22 @@ func TestFingerprintEmptyDNS(t *testing.T) {
 		}
 	}
 	for _, digest := range saved {
-		if !matchesFingerprint(inspect(), digest) {
+		if !inspect().MatchesFingerprint(digest) {
 			t.Fatalf("did not recognize existing record %s", digest)
 		}
 	}
 	for _, key := range keys {
 		host[key] = []string{"first", "second"}
-		current := fingerprint(inspect())
-		if matchesFingerprint(inspect(), canonical) {
+		current := inspect().Fingerprint()
+		if inspect().MatchesFingerprint(canonical) {
 			t.Fatalf("ignored nonempty %s", key)
 		}
 		host[key] = []string{"second", "first"}
-		if matchesFingerprint(inspect(), current) {
+		if inspect().MatchesFingerprint(current) {
 			t.Fatalf("ignored order of %s", key)
 		}
 		delete(host, key)
-		if matchesFingerprint(inspect(), canonical) {
+		if inspect().MatchesFingerprint(canonical) {
 			t.Fatalf("treated missing %s as an empty list", key)
 		}
 		host[key] = nil
@@ -584,7 +587,7 @@ func TestFingerprintEmptyDNS(t *testing.T) {
 		before := host[key]
 		host[key] = changed
 		for _, digest := range saved {
-			if matchesFingerprint(inspect(), digest) {
+			if inspect().MatchesFingerprint(digest) {
 				t.Fatalf("ignored change to %s", key)
 			}
 		}

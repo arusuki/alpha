@@ -3,6 +3,7 @@ package linkhost
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -55,7 +56,7 @@ func secureDir(path string) error {
 	return nil
 }
 
-func Init(ctx context.Context, args []string, out io.Writer) error {
+func Init(ctx context.Context, args []string, out io.Writer, checkRemoval func(*sql.DB) error) error {
 	if len(args) == 0 || args[0] == "--help" {
 		fmt.Fprintln(out, "project-alpha interconnect init [--user USER] [--data-dir DIR] [--uninstall]")
 		return nil
@@ -77,20 +78,27 @@ func Init(ctx context.Context, args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("多余的参数")
 	}
+	if *remove && checkRemoval == nil {
+		return fmt.Errorf("缺少 worker 互联卸载检查")
+	}
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return fmt.Errorf("请管理员在 Linux worker 上运行此初始化命令")
 	}
 	if *remove {
-		return uninstall(ctx)
+		return uninstall(ctx, checkRemoval)
 	}
-	if !regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$").MatchString(*account) {
+	return initialize(ctx, *account, *dir)
+}
+
+func initialize(ctx context.Context, account, dir string) error {
+	if !regexp.MustCompile("^[a-z_][a-z0-9_-]{0,31}$").MatchString(account) {
 		return fmt.Errorf("服务用户名无效")
 	}
-	u, err := user.Lookup(*account)
+	u, err := user.Lookup(account)
 	if err != nil || u.Uid == "0" {
 		return fmt.Errorf("需要已存在的普通服务用户")
 	}
-	directory, err := filepath.Abs(*dir)
+	directory, err := filepath.Abs(dir)
 	if err != nil {
 		return err
 	}
@@ -107,12 +115,14 @@ func Init(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	h := host{ctx: ctx, install: installation{Socket: path}}
-	daemon, err := h.info()
-	if err != nil {
+	h := host{ctx: ctx, install: installation{Worker: id, Directory: directory, User: account, Socket: path}}
+	if h.install.Daemon, err = h.info(); err != nil {
 		return err
 	}
-	install := installation{Worker: id, Daemon: daemon, Directory: directory, User: *account, Socket: path}
+	return h.installHelper()
+}
+
+func (h *host) installHelper() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -132,57 +142,10 @@ func Init(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer lock.Close()
-	var old installation
-	err = read(stateDir+"/install.json", &old)
-	fresh := os.IsNotExist(err)
-	if !fresh && (err != nil || old.Worker != id || old.Daemon != daemon || old.User != *account || old.Directory != directory || old.Socket != path) {
-		return fmt.Errorf("已有安装记录不匹配，请先完成原节点清理")
-	}
-	for path, expected := range map[string]string{sudoers: sudoRule(*account), dropin: bootGuard, link.Helper: ""} {
-		b, e := os.ReadFile(path)
-		if os.IsNotExist(e) {
-			continue
-		}
-		if path == link.Helper {
-			install.PreviousDigest = fmt.Sprintf("%x", sha256.Sum256(b))
-		}
-		if e != nil || fresh || expected != "" && string(b) != expected || path == link.Helper && install.PreviousDigest != old.Digest && install.PreviousDigest != old.PreviousDigest {
-			return fmt.Errorf("安装路径已有其他内容: %s", path)
-		}
-	}
-	if _, err = h.run(nil, sudoRule(*account), "visudo", "-c", "-f", "-"); err != nil {
+	if err = h.prepareInstall(helper); err != nil {
 		return err
 	}
-	install.Digest = fmt.Sprintf("%x", sha256.Sum256(helper))
-	if fresh {
-		var initial ledger
-		err := read(stateDir+"/ledger.json", &initial)
-		switch {
-		case os.IsNotExist(err):
-			h.state.Format = ledgerFormat
-			if err = h.save(); err != nil {
-				return err
-			}
-		case err != nil || !reflect.DeepEqual(initial, ledger{Format: ledgerFormat}):
-			return fmt.Errorf("已有互联归属记录，请核实原安装，保留已有配置")
-		}
-	} else {
-		var current ledger
-		if err := read(stateDir+"/ledger.json", &current); err != nil || current.Format != ledgerFormat {
-			return fmt.Errorf("原互联归属记录缺失或格式不符，保留已有配置")
-		}
-		if old.Digest != install.Digest || install.PreviousDigest != install.Digest {
-			// Invalidate the old policy before replacing either installation
-			// record or binary. Keep live grants until the next check/retry
-			// reapplies them with the new helper's policy compiler. Comparing
-			// the actual binary also covers an interrupted installation retry.
-			h.state = current
-			h.state.FirewallHash = ""
-			if err = h.save(); err != nil {
-				return err
-			}
-		}
-	}
+	install := h.install
 	if err = writeInstall(install); err != nil {
 		return err
 	}
@@ -195,11 +158,72 @@ func Init(ctx context.Context, args []string, out io.Writer) error {
 	if _, err = h.run(nil, "", "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	if err = atomicFile(sudoers, []byte(sudoRule(*account)), 0o440); err != nil {
+	if err = atomicFile(sudoers, []byte(sudoRule(install.User)), 0o440); err != nil {
 		return err
 	}
 	install.PreviousDigest = ""
 	return writeInstall(install)
+}
+
+func (v installation) sameWorker(old installation) bool {
+	return v.Worker == old.Worker && v.Daemon == old.Daemon && v.User == old.User && v.Directory == old.Directory && v.Socket == old.Socket
+}
+
+func (v installation) ownsHelper(digest string) bool {
+	return digest != "" && (digest == v.Digest || digest == v.PreviousDigest)
+}
+
+func (h *host) prepareInstall(helper []byte) error {
+	var old installation
+	err := read(stateDir+"/install.json", &old)
+	fresh := os.IsNotExist(err)
+	if !fresh && (err != nil || !h.install.sameWorker(old)) {
+		return fmt.Errorf("已有安装记录不匹配，请先完成原节点清理")
+	}
+	rule := sudoRule(h.install.User)
+	for path, expected := range map[string]string{sudoers: rule, dropin: bootGuard, link.Helper: ""} {
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if path == link.Helper {
+			h.install.PreviousDigest = fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		if err != nil || fresh || expected != "" && string(data) != expected || path == link.Helper && !old.ownsHelper(h.install.PreviousDigest) {
+			return fmt.Errorf("安装路径已有其他内容: %s", path)
+		}
+	}
+	if _, err = h.run(nil, rule, "visudo", "-c", "-f", "-"); err != nil {
+		return err
+	}
+	h.install.Digest = fmt.Sprintf("%x", sha256.Sum256(helper))
+	return h.prepareLedger(old, fresh)
+}
+
+func (h *host) prepareLedger(old installation, fresh bool) error {
+	var current ledger
+	err := read(stateDir+"/ledger.json", &current)
+	if fresh {
+		if os.IsNotExist(err) {
+			h.state = ledger{Format: ledgerFormat}
+			return h.save()
+		}
+		if err != nil || !reflect.DeepEqual(current, ledger{Format: ledgerFormat}) {
+			return fmt.Errorf("已有互联归属记录，请核实原安装，保留已有配置")
+		}
+		return nil
+	}
+	if err != nil || current.Format != ledgerFormat {
+		return fmt.Errorf("原互联归属记录缺失或格式不符，保留已有配置")
+	}
+	if old.Digest == h.install.Digest && h.install.PreviousDigest == h.install.Digest {
+		return nil
+	}
+	// Invalidate the old policy before replacing the record or binary. Checking
+	// the actual helper digest also covers a retry after an interrupted install.
+	h.state = current
+	h.state.FirewallHash = ""
+	return h.save()
 }
 
 func writeInstall(v installation) error {
@@ -210,7 +234,7 @@ func writeInstall(v installation) error {
 	return atomicFile(stateDir+"/install.json", b, 0o600)
 }
 
-func uninstall(ctx context.Context) error {
+func uninstall(ctx context.Context, checkRemoval func(*sql.DB) error) error {
 	h, lock, err := load(ctx)
 	if err != nil {
 		return err
@@ -224,12 +248,8 @@ func uninstall(ctx context.Context) error {
 		return err
 	}
 	defer db.SQL.Close()
-	var pending bool
-	if err = db.SQL.QueryRow("SELECT desired<>applied OR EXISTS(SELECT 1 FROM link_claims) FROM link_local").Scan(&pending); err != nil {
+	if err = checkRemoval(db.SQL); err != nil {
 		return err
-	}
-	if pending {
-		return fmt.Errorf("worker 仍有互联配置待清理")
 	}
 	for path, expected := range map[string]string{sudoers: sudoRule(h.install.User), dropin: bootGuard} {
 		b, e := os.ReadFile(path)
@@ -246,7 +266,7 @@ func uninstall(ctx context.Context) error {
 	}
 	if e == nil {
 		actual := fmt.Sprintf("%x", sha256.Sum256(binary))
-		if actual != h.install.Digest && actual != h.install.PreviousDigest {
+		if !h.install.ownsHelper(actual) {
 			return fmt.Errorf("已安装的 helper 内容改变，请核实归属")
 		}
 	}
