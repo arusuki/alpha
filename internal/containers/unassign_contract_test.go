@@ -24,6 +24,12 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 		if err := platform.InstallRootlessOwners(tx); err != nil {
 			return err
 		}
+		if err := platform.InstallInterconnect(tx, "worker"); err != nil {
+			return err
+		}
+		if err := platform.InstallNodeServices(tx); err != nil {
+			return err
+		}
 		return platform.InstallContainerOwnership(tx)
 	})
 	if err != nil {
@@ -31,20 +37,20 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	}
 	defer db.SQL.Close()
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	if err = db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, a, "alice") }); err != nil {
+	if err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, a, "alice") }); err != nil {
 		t.Fatal(err)
 	}
-	err = db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, b, "alice") })
+	err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, b, "alice") })
 	if e, ok := err.(*httpapi.Error); !ok || e.Status != 409 {
 		t.Fatalf("duplicate assignment should conflict, got %v", err)
 	}
 	if _, err = db.SQL.Exec("INSERT INTO rootless_container_owners VALUES(?,?,1,'admin')", b, a); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, b, "bob") }); err == nil {
+	if err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, b, "bob") }); err == nil {
 		t.Fatal("rootless child took a primary slot")
 	}
-	if err = db.Transaction(func(tx *sql.Tx) error { return UnassignOwner(tx, "alice") }); err != nil {
+	if err = releaseMember(db, "member", "alice", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := platform.ContainerOwners(db.SQL)
@@ -60,7 +66,7 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	if owner, ok := rows[a]; !ok || owner != "" {
 		t.Fatal(rows)
 	}
-	if err = db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, b, "alice") }); err != nil {
+	if err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, b, "alice") }); err != nil {
 		t.Fatal("empty override ignored", err)
 	}
 }

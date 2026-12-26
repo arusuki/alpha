@@ -102,7 +102,7 @@ func TestRetiredStorageRoutes(t *testing.T) {
 func setDiskOwner(t *testing.T, p *testPlatform, id, owner string) {
 	t.Helper()
 	db := p.api.db
-	if err := db.Transaction(func(tx *sql.Tx) error { return db.SetContainerOwner(tx, id, owner) }); err != nil {
+	if err := db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, id, owner) }); err != nil {
 		t.Fatal(err)
 	}
 }

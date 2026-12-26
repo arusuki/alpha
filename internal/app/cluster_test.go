@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -30,7 +29,7 @@ func TestInventoryUsesLiveDockerAndCurrentOwner(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(path, "docker"), []byte("#!/bin/sh\necho '"+id+" live-name running'\necho 'ops ops running internal'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.SQL.Exec("INSERT INTO managed_containers VALUES(?,'unix:///test.sock','daemon','train','alice','{}','fp','adopt','',1,0)", id); err != nil {
+	if _, err = db.SQL.Exec("INSERT INTO owners VALUES(?,'alice'); INSERT INTO container_records VALUES(?,'unix:///test.sock','daemon','train','{}','fp','adopt','',1,0)", id, id); err != nil {
 		t.Fatal(err)
 	}
 	inv, err := inventory(t.Context(), db)
@@ -50,13 +49,13 @@ func TestUnassignPreservesOtherOwnerOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.SQL.Close()
-	if _, err = db.SQL.Exec("INSERT INTO managed_containers VALUES('reassigned','unix:///test.sock','daemon','reassigned','alice','{}','fingerprint','create','',1,3)"); err != nil {
+	if _, err = db.SQL.Exec("INSERT INTO owners VALUES('reassigned','alice'); INSERT INTO container_records VALUES('reassigned','unix:///test.sock','daemon','reassigned','{}','fingerprint','create','',1,3)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.SQL.Exec("INSERT INTO owners VALUES('reassigned','bob') ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner"); err != nil {
+	if _, err = db.SQL.Exec("UPDATE owners SET owner='bob' WHERE container_id='reassigned'"); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Transaction(func(tx *sql.Tx) error { return containers.UnassignOwner(tx, "alice") }); err != nil {
+	if err = db.Transaction(func(tx *sql.Tx) error { return platform.ClearContainerOwner(tx, "alice") }); err != nil {
 		t.Fatal(err)
 	}
 	var owner string

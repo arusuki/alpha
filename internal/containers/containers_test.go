@@ -207,7 +207,7 @@ func adopt(t *testing.T, h *Handler) {
 func TestAdoptAndLifecycle(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
-	rows, err := h.records()
+	rows, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(rows) != 1 || rows[0].Spec.Port != 2222 || rows[0].Spec.GPUs != "all" {
 		t.Fatalf("records: %+v %v", rows, err)
 	}
@@ -235,7 +235,7 @@ func TestAdoptAndLifecycle(t *testing.T) {
 	if status != 200 {
 		t.Fatal(body)
 	}
-	rows, _ = h.records()
+	rows, _ = platform.ManagedContainers(h.db.SQL)
 	if len(rows) != 0 {
 		t.Fatal("record survived delete")
 	}
@@ -287,7 +287,7 @@ func TestAdoptionFailureReasons(t *testing.T) {
 			if !found {
 				t.Fatalf("missing reason %s: %+v", tc.want, report)
 			}
-			rows, _ := h.records()
+			rows, _ := platform.ManagedContainers(h.db.SQL)
 			if len(rows) != 0 {
 				t.Fatal("failed check persisted a record")
 			}
@@ -345,7 +345,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 	if value["password"] != req.Password {
 		t.Fatal("password not returned")
 	}
-	rows, _ := h.records()
+	rows, _ := platform.ManagedContainers(h.db.SQL)
 	if len(rows) != 1 || !rows[0].Initialized {
 		t.Fatalf("not initialized: %+v", rows)
 	}
@@ -379,7 +379,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "重试初始化") {
 		t.Fatal(err)
 	}
-	rows, _ = h2.records()
+	rows, _ = platform.ManagedContainers(h2.db.SQL)
 	if len(rows) != 1 || rows[0].Initialized {
 		t.Fatalf("lost recovery record: %+v", rows)
 	}

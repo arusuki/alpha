@@ -49,7 +49,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 	if err != nil || len(rows) != 2 || rows[0].Owner != "alice" || rows[1].OwnerContainerID != parent {
 		t.Fatal(rows, err)
 	}
-	owners, _, err := containers.Inventory(t.Context(), m.db)
+	owners, _, err := platform.ContainerInventory(t.Context(), m.db.SQL)
 	if err != nil || owners[a] != "alice" || owners[b] != "alice" {
 		t.Fatal(owners, err)
 	}
@@ -65,7 +65,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 		if _, err := m.db.SQL.Exec("UPDATE owners SET owner=? WHERE container_id=?", name, parent); err != nil {
 			t.Fatal(err)
 		}
-		owners, _, err = containers.Inventory(t.Context(), m.db)
+		owners, _, err = platform.ContainerInventory(t.Context(), m.db.SQL)
 		if err != nil || owners[a] != name {
 			t.Fatal(owners, err)
 		}

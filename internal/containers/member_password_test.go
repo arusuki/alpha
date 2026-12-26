@@ -14,7 +14,7 @@ import (
 func TestMemberPasswordResetOwnershipRetryAndSecrets(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='bob'"); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/containers/members/" + strings.Repeat("b", 32) + "/password"

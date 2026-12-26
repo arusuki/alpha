@@ -51,7 +51,7 @@ func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 	if err != nil || len(saved.Users) != 1 {
 		t.Fatal(saved, err)
 	}
-	if _, err = s.handler.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err == nil {
+	if _, err = s.handler.db.SQL.Exec("UPDATE owners SET owner='bob'"); err == nil {
 		t.Fatal("owner changed while access remained")
 	}
 	s.fail = ""

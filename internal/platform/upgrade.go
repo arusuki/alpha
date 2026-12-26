@@ -58,7 +58,7 @@ func (d *Database) databaseState(validateVersion bool) (version int, role string
 		}
 	}
 	var id string
-	err = d.SQL.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&role, &id)
+	role, id, err = serviceIdentity(d.SQL)
 	if err == nil && (id == "" || (role != "control" && role != "worker" && role != "registry")) {
 		err = fmt.Errorf("invalid service identity; existing data preserved")
 	}

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"project-alpha/internal/platform"
 )
 
 type ImportOptions struct {
@@ -27,7 +29,7 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 	if err != nil {
 		return err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return err
 	}
@@ -109,7 +111,7 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 			if _, err := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", string(value)); err != nil {
 				return err
 			}
-			return h.saveTx(tx, record, "cli")
+			return platform.SaveManaged(tx, record, "cli")
 		})
 		if err != nil {
 			return fmt.Errorf("登记 %s 失败（此前已导入 %d 个）：%w", record.Name, imported, err)

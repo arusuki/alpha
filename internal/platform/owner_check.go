@@ -21,7 +21,7 @@ func ClearContainerOwner(tx *sql.Tx, username string) error {
 	return err
 }
 
-func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
+func CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	if owner == "" {
 		return nil
 	}
@@ -36,7 +36,7 @@ func (d *Database) CheckContainerOwner(tx *sql.Tx, id, owner string) error {
 	return nil
 }
 
-func (d *Database) SetContainerOwner(tx *sql.Tx, id, owner string) error {
+func SetContainerOwner(tx *sql.Tx, id, owner string) error {
 	var child bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM rootless_container_owners WHERE container_id=?)", id).Scan(&child); err != nil {
 		return err
@@ -44,10 +44,18 @@ func (d *Database) SetContainerOwner(tx *sql.Tx, id, owner string) error {
 	if child {
 		return httpapi.NewError(409, "rootless 子容器不能同时登记为主容器")
 	}
-	if err := d.CheckContainerOwner(tx, id, owner); err != nil {
+	if err := CheckContainerOwner(tx, id, owner); err != nil {
 		return err
 	}
-	_, err := tx.Exec("INSERT INTO owners(container_id,owner) VALUES(?,?) ON CONFLICT(container_id) DO UPDATE SET owner=excluded.owner", id, owner)
+	result, err := tx.Exec("UPDATE owners SET owner=? WHERE container_id=?", owner, id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed > 0 {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO owners(container_id,owner) VALUES(?,?)", id, owner)
 	return err
 }
 

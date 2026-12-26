@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
         for name in ['node-one', 'node-two']:
             with sqlite3.connect(root / name / 'platform.sqlite3') as db:
                 # The same container ID on different nodes must count twice.
-                db.execute("INSERT INTO managed_containers VALUES(?, 'unix:///missing.sock','test',?,'alice',?, 'fingerprint','create','',1,1)",
+                db.execute("INSERT INTO owners VALUES(?, 'alice')", ('a' * 64,))
+                db.execute("INSERT INTO container_records VALUES(?, 'unix:///missing.sock','test',?,?, 'fingerprint','create','',1,1)",
                            ('a' * 64, name + '-training', json.dumps(dict(image='test', network='bridge', port=2222, gpus='all'))))
                 assert db.execute('SELECT count(*) FROM users').fetchone()[0] == 0
                 assert not db.execute("SELECT name FROM sqlite_master WHERE name='members'").fetchall()

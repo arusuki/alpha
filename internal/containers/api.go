@@ -130,7 +130,7 @@ func (q containerRequest) settings(cfg Config) (int, any, error) {
 		if err = next.validate(); err != nil {
 			return containerConflict(err)
 		}
-		records, e := h.records()
+		records, e := platform.ManagedContainers(h.db.SQL)
 		if e != nil {
 			return containerConflict(e)
 		}
@@ -196,7 +196,7 @@ func (q containerRequest) action(id, action string) (int, any, error) {
 		return containerConflict(errBusy)
 	}
 	defer h.ops.done(op)
-	records, e := h.records()
+	records, e := platform.ManagedContainers(h.db.SQL)
 	if e != nil {
 		return containerConflict(e)
 	}
@@ -211,7 +211,7 @@ func (q containerRequest) action(id, action string) (int, any, error) {
 			}
 		}
 		if action == "release" { // Releasing a missing container never calls Docker.
-			err := h.removeRecord(record, user.Username, "release")
+			err := h.db.RemoveManaged(record, user.Username, "release")
 			if err != nil {
 				return containerConflict(err)
 			}
@@ -284,7 +284,7 @@ func (h *Handler) changeContainer(ctx context.Context, record Record, c inspecti
 		return containerConflict(err)
 	}
 	if action == "delete" {
-		err = h.removeRecord(record, actor, action)
+		err = h.db.RemoveManaged(record, actor, action)
 	} else {
 		err = platform.Audit(h.db.SQL, actor, "container."+action, record.Name+" ("+record.ID+")")
 	}
@@ -295,23 +295,6 @@ func (h *Handler) changeContainer(ctx context.Context, record Record, c inspecti
 		return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"ok": true}), nil
 	}
 	return 200, map[string]bool{"ok": true}, nil
-}
-
-func (h *Handler) removeRecord(r Record, actor, action string) error {
-	return h.db.Transaction(func(tx *sql.Tx) error {
-		if action == "delete" {
-			if _, err := tx.Exec("UPDATE member_container_slots SET container_id='' WHERE container_id=?", r.ID); err != nil {
-				return err
-			}
-			if err := h.db.SetContainerOwner(tx, r.ID, ""); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec("DELETE FROM managed_containers WHERE id=?", r.ID); err != nil {
-			return err
-		}
-		return platform.Audit(tx, actor, "container."+action, r.Name+" ("+r.ID+")")
-	})
 }
 
 func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
@@ -340,7 +323,7 @@ func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) 
 }
 
 func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}

@@ -29,7 +29,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	t.Helper()
 	h, f, cfg := fixture(t)
 	adopt(t, h)
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='alice'"); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='alice'"); err != nil {
 		t.Fatal(err)
 	}
 	s := &serviceFixture{handler: h, docker: f, bindings: []rootlessBinding{}}
@@ -156,7 +156,7 @@ func TestServiceLifecycleRestoresSelectedUsers(t *testing.T) {
 	if len(s.bindings) != 0 {
 		t.Fatal("deselection retained access")
 	}
-	if _, err := s.handler.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err != nil {
+	if _, err := s.handler.db.SQL.Exec("UPDATE owners SET owner='bob'"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -178,7 +178,7 @@ func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 	if err != nil || len(mounts) != 1 || mounts[0].Error == "" {
 		t.Fatal(mounts, err)
 	}
-	if _, err = s.handler.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err == nil {
+	if _, err = s.handler.db.SQL.Exec("UPDATE owners SET owner='bob'"); err == nil {
 		t.Fatal("mounted container reassigned")
 	}
 	s.calls = nil
@@ -194,7 +194,7 @@ func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 	if code, out := s.configure(t); code != 200 {
 		t.Fatal(code, out)
 	}
-	if _, err = s.handler.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err != nil {
+	if _, err = s.handler.db.SQL.Exec("UPDATE owners SET owner='bob'"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -464,9 +464,9 @@ func TestContainerCredentialsSurviveServiceMountFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			path, body, wantStatus := "/api/containers/"+s.docker.c.ID+"/initialize", "{}", 200
-			query := "UPDATE managed_containers SET initialized=0,gate='/run/test-ready'"
+			query := "UPDATE container_records SET initialized=0,gate='/run/test-ready'"
 			if action == "create" {
-				query = "DELETE FROM managed_containers; DELETE FROM owners"
+				query = "DELETE FROM container_records; DELETE FROM owners"
 				s.docker.absent = true
 				path, body, wantStatus = "/api/containers", `{"name":"training","owner":"alice"}`, 201
 			}
@@ -488,7 +488,7 @@ func TestContainerCredentialsSurviveServiceMountFailure(t *testing.T) {
 			if !strings.Contains(result.Warning, "injected add") {
 				t.Fatal("mount failure was not reported separately")
 			}
-			records, err := s.handler.records()
+			records, err := platform.ManagedContainers(s.handler.db.SQL)
 			if err != nil || len(records) != 1 || !records[0].Initialized {
 				t.Fatal("initialization did not commit", err)
 			}
@@ -515,8 +515,8 @@ func TestContainerMountSynchronizationIsScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An unrelated stale container must not be inspected or attached on Alice's start.
-	if _, err := s.handler.db.SQL.Exec(`INSERT INTO managed_containers
- SELECT ?,endpoint,daemon,'missing','bob',spec,'stale',origin,gate,initialized,created_at FROM managed_containers`, strings.Repeat("c", 64)); err != nil {
+	if _, err := s.handler.db.SQL.Exec(`INSERT INTO owners VALUES(?,'bob');
+ INSERT INTO container_records SELECT ?,endpoint,daemon,'missing',spec,'stale',origin,gate,initialized,created_at FROM managed_containers`, strings.Repeat("c", 64), strings.Repeat("c", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := call(s.handler, "POST", "/api/containers/"+s.docker.c.ID+"/start", "{}", admin); code != 200 || strings.Contains(out, "warning") {

@@ -8,21 +8,22 @@ import (
 	"testing"
 
 	link "project-alpha/internal/interconnect"
+	"project-alpha/internal/platform"
 )
 
 func TestReadLinkIdentity(t *testing.T) {
 	h, d, _ := fixture(t)
 	adopt(t, h)
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(records) != 1 {
 		t.Fatal(records, err)
 	}
 	r := records[0]
-	got, err := ReadLinkIdentity(h.db.SQL, d.c.ID)
-	if err != nil || got != (LinkIdentity{r.Owner, r.Endpoint, r.Daemon, r.Spec.Network, r.Fingerprint}) {
+	got, err := platform.ReadLinkIdentity(h.db.SQL, d.c.ID)
+	if err != nil || got != (platform.LinkIdentity{Owner: r.Owner, Endpoint: r.Endpoint, Daemon: r.Daemon, Network: r.Spec.Network, Fingerprint: r.Fingerprint}) {
 		t.Fatal(got, err)
 	}
-	if _, err := ReadLinkIdentity(h.db.SQL, "missing"); err == nil {
+	if _, err := platform.ReadLinkIdentity(h.db.SQL, "missing"); err == nil {
 		t.Fatal("missing container accepted")
 	}
 }
@@ -30,7 +31,7 @@ func TestReadLinkIdentity(t *testing.T) {
 func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	h, d, _ := fixture(t)
 	adopt(t, h)
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(records) != 1 {
 		t.Fatal(records, err)
 	}
@@ -54,10 +55,10 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	if _, err := h.linkApply(context.Background(), c, "admin"); !errors.Is(err, interrupted) || guards != 1 {
 		t.Fatal(err, guards)
 	}
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='another'"); err == nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='another'"); err == nil {
 		t.Fatal("transferred a pending endpoint")
 	}
-	if _, err := h.db.SQL.Exec("DELETE FROM managed_containers"); err == nil {
+	if _, err := h.db.SQL.Exec("DELETE FROM container_records"); err == nil {
 		t.Fatal("released a pending endpoint")
 	}
 	recovered := NewHandler(h.db)
@@ -82,7 +83,7 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	if _, err := recovered.linkApply(context.Background(), c, "admin"); err == nil {
 		t.Fatal("stale grant restored")
 	}
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='another'"); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='another'"); err != nil {
 		t.Fatal("claim not released", err)
 	}
 }

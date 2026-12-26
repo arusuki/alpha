@@ -18,8 +18,7 @@ func Initialize(tx *sql.Tx) error {
 	if _, err := tx.Exec(schemaSQL); err != nil {
 		return err
 	}
-	_, err := tx.Exec("INSERT INTO service_identity VALUES(1,'registry',?)", platform.RandomHex(16))
-	return err
+	return platform.InitializeIdentity(tx, "registry")
 }
 
 func digest(value string) string {

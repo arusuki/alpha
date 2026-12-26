@@ -14,7 +14,7 @@ import (
 // recreates, initializes, starts, or changes the password of an existing container.
 func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key, target, expectedOwner, actor string) (int, any, error) {
 	fail := func(err error) (int, any, error) { return 0, nil, httpapi.NewError(409, err.Error()) }
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return fail(err)
 	}
@@ -66,18 +66,14 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 	// Claim ownership before writing SSH keys. The durable slot makes retries
 	// idempotent and prevents another member from adopting during key installation.
 	err = h.db.Transaction(func(tx *sql.Tx) error {
-		result, err := tx.Exec("UPDATE managed_containers SET owner=? WHERE id=? AND owner=?", username, target, expectedOwner)
+		owner, err := platform.ManagedOwner(tx, record)
 		if err != nil {
 			return err
 		}
-		count, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
+		if owner != expectedOwner {
 			return fmt.Errorf("容器归属已变化，请刷新后重试")
 		}
-		if err := h.db.SetContainerOwner(tx, target, username); err != nil {
+		if err := platform.SetContainerOwner(tx, target, username); err != nil {
 			return err
 		}
 		return platform.Audit(tx, actor, "member.container.adopt", id+" / "+target)

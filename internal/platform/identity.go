@@ -8,10 +8,20 @@ import (
 	"syscall"
 )
 
+func InitializeIdentity(tx *sql.Tx, mode string) error {
+	_, err := tx.Exec("INSERT INTO service_identity VALUES(1,?,?)", mode, RandomHex(16))
+	return err
+}
+
+func serviceIdentity(db *sql.DB) (string, string, error) {
+	var mode, id string
+	err := db.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&mode, &id)
+	return mode, id, err
+}
+
 // CheckMode verifies the identity written by the initialization transaction.
 func (d *Database) CheckMode(mode string) (string, error) {
-	var current, id string
-	err := d.SQL.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&current, &id)
+	current, id, err := serviceIdentity(d.SQL)
 	if err == sql.ErrNoRows {
 		return "", fmt.Errorf("data directory has no service identity; use a new data directory")
 	}

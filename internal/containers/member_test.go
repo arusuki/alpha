@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"project-alpha/internal/platform"
 )
 
 const memberKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
@@ -28,7 +30,7 @@ func TestMemberUnassignmentRollsBackOnOwnershipFailure(t *testing.T) {
 	if status, _ := memberCall(h, "DELETE", id); status == 200 {
 		t.Fatal("forgot ownership failure")
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(records) != 1 || records[0].Owner != "bob" {
 		t.Fatalf("changed ownership: %+v %v", records, err)
 	}
@@ -90,7 +92,7 @@ func TestMemberRetryAfterCreateStartFailureAndUnassign(t *testing.T) {
 	if len(f.calls) <= callsBeforeDelete || f.absent || !f.c.State.Running {
 		t.Fatal("deletion must revoke keys and keep the container running")
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(records) != 1 || records[0].Owner != "" {
 		t.Fatalf("container management/ownership: %+v %v", records, err)
 	}
@@ -105,13 +107,13 @@ func TestMemberRetryAfterCreateStartFailureAndUnassign(t *testing.T) {
 	}
 	// A delayed repeat of the old deletion cannot clear a later assignment,
 	// including a new member that reuses the same username.
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='bob'"); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='bob'"); err != nil {
 		t.Fatal(err)
 	}
 	if status, body := memberCall(h, "DELETE", id); status != 200 {
 		t.Fatalf("repeat %d %s", status, body)
 	}
-	records, err = h.records()
+	records, err = platform.ManagedContainers(h.db.SQL)
 	if err != nil || records[0].Owner != "bob" {
 		t.Fatalf("repeat changed later ownership: %+v %v", records, err)
 	}
@@ -138,7 +140,7 @@ func TestMemberRecoversDockerSuccessBeforeDatabaseWrite(t *testing.T) {
 	if status, body := memberCall(h, "PUT", id); status != 200 {
 		t.Fatalf("create %d %s", status, body)
 	}
-	if _, e := h.db.SQL.Exec("DELETE FROM managed_containers"); e != nil {
+	if _, e := h.db.SQL.Exec("DELETE FROM container_records"); e != nil {
 		t.Fatal(e)
 	}
 	if status, body := memberCall(h, "PUT", id); status != 200 {
@@ -166,7 +168,7 @@ func TestMemberDeletePreservesOwnershipWhenDaemonUnavailable(t *testing.T) {
 	if status, _ := memberCall(h, "DELETE", id); status == 200 {
 		t.Fatal("deletion succeeded without revoking keys")
 	}
-	records, e := h.records()
+	records, e := platform.ManagedContainers(h.db.SQL)
 	if e != nil || len(records) != 1 || records[0].Owner != "bob" {
 		t.Fatal("record/ownership lost")
 	}
@@ -225,7 +227,7 @@ func TestMemberKeyPatchAndDelete(t *testing.T) {
 	if code, _ := memberCall(h, "DELETE", id); code == 200 {
 		t.Fatal("ignored key removal failure")
 	}
-	records, _ := h.records()
+	records, _ := platform.ManagedContainers(h.db.SQL)
 	if records[0].Owner != "bob" {
 		t.Fatal("released ownership before revocation")
 	}

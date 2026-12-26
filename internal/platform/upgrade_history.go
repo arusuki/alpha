@@ -30,7 +30,7 @@ type databaseUpgrade struct {
 }
 
 // Consecutive versions form one chain, shared by startup and the updater.
-var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}}
+var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}, {53, 54}}
 
 func (step databaseUpgrade) apply(tx *sql.Tx) error {
 	switch step.From {
@@ -38,13 +38,16 @@ func (step databaseUpgrade) apply(tx *sql.Tx) error {
 		return upgradeInterconnect(tx)
 	case 50:
 		return archiveRetiredFeatures(tx)
-	case 51, 52:
+	case 51, 52, 53:
 		var role string
 		if err := tx.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
 			return err
 		}
 		if role != "worker" {
 			return nil
+		}
+		if step.From == 53 {
+			return unifyContainerOwners(tx)
 		}
 		if step.From == 52 {
 			// Retain historical rows in place, including opaque metadata and foreign keys.

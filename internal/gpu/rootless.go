@@ -51,6 +51,7 @@ func rootlessProcessOwner(dir, cgroup string) string {
 
 func readContainerNames(ctx context.Context, devices []Device, names map[string]string, socket string, run func(context.Context, string, ...string) ([]byte, error)) string {
 	warnings := []string{}
+	rootlessIDs := map[string]bool{}
 	read := func(rootless bool) {
 		args := []string{}
 		label := "Docker"
@@ -75,14 +76,7 @@ func readContainerNames(ctx context.Context, devices []Device, names map[string]
 				names[id] = name
 			}
 			if rootless {
-				for i := range devices {
-					for j := range devices[i].Processes {
-						p := &devices[i].Processes[j]
-						if p.ContainerID == id {
-							p.Owner = rootlessOwner
-						}
-					}
-				}
+				rootlessIDs[id] = true
 			}
 		}
 	}
@@ -90,6 +84,14 @@ func readContainerNames(ctx context.Context, devices []Device, names map[string]
 	// Nodes without the optional rootless service must not report an error.
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		read(true)
+		for _, device := range devices {
+			for j := range device.Processes {
+				p := &device.Processes[j]
+				if rootlessIDs[p.ContainerID] {
+					p.Owner = rootlessOwner
+				}
+			}
+		}
 	}
 	return strings.Join(warnings, "；")
 }

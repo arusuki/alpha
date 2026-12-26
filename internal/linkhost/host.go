@@ -369,15 +369,14 @@ func (h *host) verifyRecord(e link.Endpoint) error {
 		return err
 	}
 	defer db.SQL.Close()
-	var mode, id string
-	err = db.SQL.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&mode, &id)
+	id, err := db.CheckMode("worker")
 	if err != nil {
 		return err
 	}
-	if mode != "worker" || id != e.Node {
+	if id != e.Node {
 		return fmt.Errorf("worker 数据库身份不匹配")
 	}
-	identity, err := containers.ReadLinkIdentity(db.SQL, e.Container)
+	identity, err := platform.ReadLinkIdentity(db.SQL, e.Container)
 	if err != nil {
 		return fmt.Errorf("无法确认已接管容器: %w", err)
 	}

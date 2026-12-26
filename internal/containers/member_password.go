@@ -43,7 +43,7 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 		return containerConflict(err)
 	}
 	defer h.ops.done(op)
-	deleted, err := memberDeleted(h.db.SQL, id, req.Username)
+	deleted, err := platform.MemberDeleted(h.db.SQL, id, req.Username)
 	if err != nil {
 		return 0, nil, err
 	}

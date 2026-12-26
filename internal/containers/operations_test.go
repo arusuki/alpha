@@ -137,7 +137,7 @@ func TestRestartReservesOnlyItsContainerThroughMount(t *testing.T) {
 func TestPasswordResetBlocksOwnerChangeAndLifecycle(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='alice'"); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='alice'"); err != nil {
 		t.Fatal(err)
 	}
 	path := httpapi.MemberContainerPrefix + strings.Repeat("b", 32)

@@ -5,12 +5,7 @@ CREATE TABLE node_service_mounts (
  error TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(endpoint,container_id,socket_path)
 );
-CREATE TRIGGER service_mount_owner BEFORE UPDATE OF owner ON managed_containers
- WHEN OLD.owner<>NEW.owner BEGIN
- SELECT RAISE(ABORT,'请先在节点服务中取消此容器的服务挂载，再修改使用者')
- WHERE EXISTS(SELECT 1 FROM node_service_mounts WHERE container_id=OLD.id);
-END;
-CREATE TRIGGER service_mount_release BEFORE DELETE ON managed_containers BEGIN
+CREATE TRIGGER service_mount_release BEFORE DELETE ON container_records BEGIN
  SELECT RAISE(ABORT,'请先在节点服务中取消此容器的服务挂载，再删除或解除接管')
  WHERE EXISTS(SELECT 1 FROM node_service_mounts WHERE container_id=OLD.id);
 END;

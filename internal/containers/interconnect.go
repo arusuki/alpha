@@ -51,7 +51,7 @@ func (h *Handler) linkCandidates() ([]LinkCandidate, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (h *Handler) linkVerify(ctx context.Context, endpoints []link.Endpoint) err
 	if err != nil {
 		return err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return err
 	}

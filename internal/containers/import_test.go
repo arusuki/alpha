@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"project-alpha/internal/platform"
 )
 
 func TestImportDryRunAndRepeat(t *testing.T) {
@@ -16,7 +18,7 @@ func TestImportDryRunAndRepeat(t *testing.T) {
 	if err := h.Import(context.Background(), ImportOptions{DryRun: true}, &out); err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := h.records()
+	rows, _ := platform.ManagedContainers(h.db.SQL)
 	if len(rows) != 0 || !strings.Contains(out.String(), "可导入 alice") || !strings.Contains(out.String(), "未归属") || strings.Contains(out.String(), "legacy-secret") {
 		t.Fatalf("dry run: %s %+v", &out, rows)
 	}
@@ -29,18 +31,18 @@ func TestImportDryRunAndRepeat(t *testing.T) {
 	if err := h.Import(context.Background(), ImportOptions{Containers: []string{"alice", f.c.ID}}, &out); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := h.records()
+	rows, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil || len(rows) != 1 || rows[0].Owner != "" {
 		t.Fatalf("import assigned an owner from the name or label: %+v %v", rows, err)
 	}
 	// A subsequent explicit assignment must survive repeated imports.
-	if _, err := h.db.SQL.Exec("UPDATE managed_containers SET owner='bob' WHERE id=?", f.c.ID); err != nil {
+	if _, err := h.db.SQL.Exec("UPDATE owners SET owner='bob' WHERE container_id=?", f.c.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.Import(context.Background(), ImportOptions{}, &out); err != nil {
 		t.Fatal(err)
 	}
-	rows, _ = h.records()
+	rows, _ = platform.ManagedContainers(h.db.SQL)
 	if len(rows) != 1 || rows[0].Owner != "bob" || !strings.Contains(out.String(), "已登记跳过 1") {
 		t.Fatalf("repeat import: %s %+v", &out, rows)
 	}
@@ -64,7 +66,7 @@ func TestImportContinuesAfterRejectedContainer(t *testing.T) {
 	}
 	var out bytes.Buffer
 	err := h.Import(context.Background(), ImportOptions{}, &out)
-	rows, _ := h.records()
+	rows, _ := platform.ManagedContainers(h.db.SQL)
 	if err == nil || len(rows) != 1 || !strings.Contains(out.String(), "container disappeared") || !strings.Contains(out.String(), "导入 1") {
 		t.Fatalf("partial import: %v %s %+v", err, &out, rows)
 	}
@@ -97,7 +99,7 @@ func TestImportRejectsChangesDuringScan(t *testing.T) {
 			if err := h.Import(context.Background(), ImportOptions{}, io.Discard); err == nil {
 				t.Fatal("accepted changed container")
 			}
-			rows, _ := h.records()
+			rows, _ := platform.ManagedContainers(h.db.SQL)
 			if len(rows) != 0 {
 				t.Fatal("registered changed container")
 			}
@@ -111,7 +113,7 @@ func TestImportRegistrationRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := h.Import(context.Background(), ImportOptions{Endpoint: "unix:///tmp/other.sock"}, io.Discard)
-	rows, _ := h.records()
+	rows, _ := platform.ManagedContainers(h.db.SQL)
 	current, _ := h.config()
 	var audits int
 	if e := h.db.SQL.QueryRow("SELECT COUNT(*) FROM audit").Scan(&audits); e != nil {
@@ -130,7 +132,7 @@ func TestImportConnectionAndListFailure(t *testing.T) {
 			if err := h.Import(context.Background(), ImportOptions{}, io.Discard); err == nil {
 				t.Fatal("missing Docker error")
 			}
-			rows, _ := h.records()
+			rows, _ := platform.ManagedContainers(h.db.SQL)
 			if len(rows) != 0 {
 				t.Fatal("registered after failure")
 			}

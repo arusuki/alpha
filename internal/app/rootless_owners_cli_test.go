@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 )
 
@@ -74,10 +73,10 @@ func TestRootlessOwnerDoesNotConsumePrimarySlot(t *testing.T) {
  INSERT INTO rootless_container_owners VALUES(?,?,1,'admin')`, parent, child, parent); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Transaction(func(tx *sql.Tx) error { return db.CheckContainerOwner(tx, parent, "alice") }); err != nil {
+	if err := db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, parent, "alice") }); err != nil {
 		t.Fatal("child consumed primary quota", err)
 	}
-	if err := db.Transaction(func(tx *sql.Tx) error { return containers.UnassignOwner(tx, "alice") }); err != nil {
+	if err := db.Transaction(func(tx *sql.Tx) error { return platform.ClearContainerOwner(tx, "alice") }); err != nil {
 		t.Fatal(err)
 	}
 	var count int

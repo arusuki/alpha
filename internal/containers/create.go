@@ -224,10 +224,10 @@ func (req CreateRequest) dockerArgs(cfg Config, gate string) []string {
 }
 
 func (h *Handler) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
-	if err := h.db.Transaction(func(tx *sql.Tx) error { return h.db.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
+	if err := h.db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
 		return 0, err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return 0, err
 	}
@@ -297,7 +297,7 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 	if err != nil {
 		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
 	}
-	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{req.Image, req.Network, port, req.GPUs, req.LocalProxy, cfg.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: gate}
+	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{Image: req.Image, Network: req.Network, Port: port, GPUs: req.GPUs, LocalProxy: req.LocalProxy, BaseDir: cfg.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: gate}
 	if err = h.save(r, actor); err != nil {
 		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
 	}
@@ -341,10 +341,7 @@ func (h *Handler) initialize(ctx context.Context, r Record, pass, actor string) 
 	}
 
 	return h.db.Transaction(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("UPDATE managed_containers SET initialized=1 WHERE id=?", r.ID); err != nil {
-			return err
-		}
-		return platform.Audit(tx, actor, "container.initialize", r.Name+" ("+r.ID+")")
+		return platform.InitializeContainer(tx, r, actor)
 	})
 }
 

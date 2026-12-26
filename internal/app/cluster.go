@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"project-alpha/internal/cluster"
-	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/storage"
 )
@@ -23,7 +22,7 @@ func inventory(ctx context.Context, db *platform.Database) (cluster.Inventory, e
 	if err != nil {
 		out.DockerError = "无法读取 Docker 运行状态"
 	}
-	ownerMap, names, err := containers.Inventory(ctx, db)
+	ownerMap, names, err := platform.ContainerInventory(ctx, db.SQL)
 	if err != nil {
 		return out, err
 	}

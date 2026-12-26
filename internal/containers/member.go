@@ -24,8 +24,7 @@ type memberPlan struct {
 
 func loadMemberPlan(db *sql.DB, id string) (memberPlan, error) {
 	var p memberPlan
-	var raw string
-	err := db.QueryRow("SELECT plan FROM member_container_slots WHERE member_id=?", id).Scan(&raw)
+	raw, err := platform.MemberPlan(db, id)
 	if err != nil {
 		return p, err
 	}
@@ -41,8 +40,7 @@ func saveMemberPlan(db *sql.DB, id string, p memberPlan) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec("UPDATE member_container_slots SET plan=? WHERE member_id=?", string(raw), id)
-	return err
+	return platform.SaveMemberPlan(db, id, string(raw))
 }
 
 func (h dockerClient) installMemberKey(ctx context.Context, r Record, id, key string) error {
@@ -112,7 +110,7 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	if err != nil {
 		return containerConflict(err)
 	}
-	if err = req.reserve(h.db, id); err != nil {
+	if err = h.db.ReserveMemberSlot(id, req.Username, req.Mode, req.ContainerID); err != nil {
 		if platform.IsConstraint(err) {
 			return containerConflict(fmt.Errorf("容器已领养或该使用者在此 node 已有分配"))
 		}
@@ -128,22 +126,6 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	return req.create(r.Context(), h, cfg, plan, id, u.Username)
 }
 
-func memberDeleted(db *sql.DB, id, name string) (bool, error) {
-	var owner string
-	var deleted bool
-	err := db.QueryRow("SELECT username,deleted FROM member_container_slots WHERE member_id=?", id).Scan(&owner, &deleted)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if owner != name {
-		return false, httpapi.NewError(409, "使用者身份不匹配")
-	}
-	return deleted, nil
-}
-
 func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor string, remove bool) error {
 	op := &operation{member: id}
 	target, err := h.reserveOwner(op, req.Username)
@@ -151,7 +133,7 @@ func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor
 		return err
 	}
 	defer h.ops.done(op)
-	deleted, err := memberDeleted(h.db.SQL, id, req.Username)
+	deleted, err := platform.MemberDeleted(h.db.SQL, id, req.Username)
 	if err != nil {
 		return err
 	}
@@ -191,59 +173,7 @@ func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor
 	if !remove {
 		return nil
 	}
-	return h.db.Transaction(func(tx *sql.Tx) error {
-		changed, err := tx.Exec("INSERT INTO member_container_slots(member_id,username,plan,deleted) VALUES(?,?,'',1) ON CONFLICT(member_id) DO UPDATE SET deleted=1 WHERE username=excluded.username AND deleted=0", id, req.Username)
-		if err != nil {
-			return err
-		}
-		count, err := changed.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if count != 1 {
-			return fmt.Errorf("使用者资源已变更，请重试")
-		}
-		if err := UnassignOwner(tx, req.Username); err != nil {
-			return err
-		}
-		return platform.Audit(tx, actor, "member.containers.unassign", req.Username+" / "+id)
-	})
-}
-
-func (req memberRequest) reserve(db *platform.Database, id string) error {
-	return db.Transaction(func(tx *sql.Tx) error {
-		// Validate the target and reserve it together; rejected unmanaged targets
-		// must not leave a slot that blocks this member's later choice.
-		if req.Mode == "adopt" {
-			var exists bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM managed_containers WHERE id=?)", req.ContainerID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return fmt.Errorf("容器未接管，请先通过 CLI 导入")
-			}
-		}
-		_, err := tx.Exec("INSERT INTO member_container_slots(member_id,username,plan,deleted,mode,container_id) VALUES(?,?,'',0,?,?) ON CONFLICT(member_id) DO NOTHING", id, req.Username, req.Mode, req.ContainerID)
-		if err != nil {
-			return err
-		}
-		var owner, mode, target string
-		var deleted bool
-		if err = tx.QueryRow("SELECT username,deleted,mode,container_id FROM member_container_slots WHERE member_id=?", id).Scan(&owner, &deleted, &mode, &target); err != nil {
-			return err
-		}
-		if owner != req.Username {
-			return fmt.Errorf("使用者身份不匹配")
-		}
-		if deleted {
-			return fmt.Errorf("该使用者已删除，不能重新分配资源")
-		}
-		if mode != req.Mode || mode == "adopt" && target != req.ContainerID {
-			return fmt.Errorf("已有分配计划，不能更改领养或新建选择")
-		}
-
-		return nil
-	})
+	return releaseMember(h.db, id, req.Username, actor)
 }
 
 func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor string) (Record, error) {
@@ -256,7 +186,7 @@ func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor
 			return Record{}, fmt.Errorf("Docker daemon 身份改变，不能重试或回收")
 		}
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return Record{}, err
 	}
@@ -288,7 +218,7 @@ func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor
 			if err := checkMemberContainer(c, plan, id); err != nil {
 				return Record{}, err
 			}
-			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{plan.Request.Image, plan.Request.Network, plan.Request.Port, plan.Request.GPUs, plan.Request.LocalProxy, plan.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: plan.Gate}
+			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{Image: plan.Request.Image, Network: plan.Request.Network, Port: plan.Request.Port, GPUs: plan.Request.GPUs, LocalProxy: plan.Request.LocalProxy, BaseDir: plan.BaseDir}, Fingerprint: fingerprint(c), Origin: "create", Gate: plan.Gate}
 			return record, h.save(record, actor)
 		}
 	}

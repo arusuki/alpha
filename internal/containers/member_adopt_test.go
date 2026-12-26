@@ -6,11 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/platform"
+
 	"project-alpha/internal/httpapi"
 )
 
 func adoptionCall(h *Handler, id, username, target string) (int, string) {
-	records, _ := h.records()
+	records, _ := platform.ManagedContainers(h.db.SQL)
 	owner := ""
 	for _, r := range records {
 		if r.ID == target {
@@ -57,7 +59,7 @@ func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 			t.Fatal("adoption reset password")
 		}
 	}
-	records, _ := h.records()
+	records, _ := platform.ManagedContainers(h.db.SQL)
 	if len(records) != 1 || records[0].Owner != "bob" {
 		t.Fatalf("wrong ownership: %+v", records)
 	}
@@ -71,7 +73,7 @@ func TestMemberAdoptionPreservesContainerAndRetriesKeyInstall(t *testing.T) {
 func TestAdoptionRejectsSecondContainerForOwner(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
-	records, _ := h.records()
+	records, _ := platform.ManagedContainers(h.db.SQL)
 	existing := records[0]
 	existing.ID = strings.Repeat("d", 64)
 	existing.Name = "another"
@@ -190,8 +192,8 @@ func TestDeleteFreesOwnershipButReleaseRetainsIt(t *testing.T) {
 			if status, body := adoptionCall(h, id, "bob", f.c.ID); status != 200 {
 				t.Fatalf("adopt: %d %s", status, body)
 			}
-			records, _ := h.records()
-			if err := h.removeRecord(records[0], "admin", action); err != nil {
+			records, _ := platform.ManagedContainers(h.db.SQL)
+			if err := h.db.RemoveManaged(records[0], "admin", action); err != nil {
 				t.Fatal(err)
 			}
 			var owner, cid string

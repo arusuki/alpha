@@ -17,8 +17,9 @@ func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
 	}
 	defer db.SQL.Close()
 	put := func(id, name, owner string) error {
-		_, err := db.SQL.Exec("INSERT INTO managed_containers VALUES(?,'unix:///test.sock','daemon',?,?,'{}','fp','adopt','',1,0)", id, name, owner)
-		return err
+		return db.Transaction(func(tx *sql.Tx) error {
+			return platform.SaveManaged(tx, platform.ManagedContainer{ID: id, Name: name, Endpoint: "unix:///test.sock", Daemon: "daemon", Owner: owner, Origin: "adopt", Fingerprint: "fp", Initialized: true}, "admin")
+		})
 	}
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	if err = put(a, "alice", "alice"); err != nil {
@@ -36,9 +37,18 @@ func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
 	if _, err = db.SQL.Exec("UPDATE owners SET owner='bob' WHERE container_id=?", a); err != nil {
 		t.Fatal(err)
 	}
+	for _, stmt := range []string{
+		"DELETE FROM owners WHERE container_id=?",
+		"UPDATE owners SET container_id='different' WHERE container_id=?",
+		"INSERT OR REPLACE INTO owners VALUES(?,'other')",
+	} {
+		if _, e := db.SQL.Exec(stmt, a); e == nil {
+			t.Fatal("owner record detached", stmt)
+		}
+	}
 	var owner string
 	if err = db.SQL.QueryRow("SELECT owner FROM managed_containers WHERE id=?", a).Scan(&owner); err != nil || owner != "bob" {
-		t.Fatalf("overlay was not synchronized: %s %v", owner, err)
+		t.Fatalf("current owner missing: %s %v", owner, err)
 	}
 	id := strings.Repeat("1", 32)
 	if _, err = db.SQL.Exec("INSERT INTO member_container_slots(member_id,username,plan,deleted,mode,container_id) VALUES(?,'bob','',0,'adopt',?)", id, a); err != nil {
@@ -51,7 +61,7 @@ func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
 		if _, err := tx.Exec("UPDATE member_container_slots SET deleted=1 WHERE member_id=?", id); err != nil {
 			return err
 		}
-		return containers.UnassignOwner(tx, "bob")
+		return platform.ClearContainerOwner(tx, "bob")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +97,13 @@ func TestOwnershipResultSurvivesServiceMountFailure(t *testing.T) {
 	}
 }
 
-func TestMountedContainerOwnershipOverlayIsProtected(t *testing.T) {
+func TestMountedContainerOwnershipIsProtected(t *testing.T) {
 	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.SQL.Close()
-	if _, err = db.SQL.Exec(`INSERT INTO managed_containers VALUES('mounted','unix:///test.sock','daemon','training','alice','{}','fp','adopt','',1,0);
+	if _, err = db.SQL.Exec(`INSERT INTO owners VALUES('mounted','alice'); INSERT INTO container_records VALUES('mounted','unix:///test.sock','daemon','training','{}','fp','adopt','',1,0);
 INSERT INTO node_service_mounts(container_id,endpoint,daemon,owner,name,socket_path) VALUES('mounted','unix:///test.sock','daemon','alice','training','/var/run/docker.sock')`); err != nil {
 		t.Fatal(err)
 	}

@@ -6,11 +6,11 @@ import (
 	"project-alpha/internal/platform"
 )
 
-// The ownership triggers synchronize the other table in the same transaction.
-func UnassignOwner(tx *sql.Tx, username string) error {
-	if err := platform.ClearContainerOwner(tx, username); err != nil {
-		return err
-	}
-	_, err := tx.Exec("UPDATE managed_containers SET owner='' WHERE owner=? AND owner<>''", username)
-	return err
+func releaseMember(db *platform.Database, id, username, actor string) error {
+	return db.Transaction(func(tx *sql.Tx) error {
+		if err := platform.RetireMemberSlot(tx, id, username); err != nil {
+			return err
+		}
+		return platform.Audit(tx, actor, "member.containers.unassign", username+" / "+id)
+	})
 }

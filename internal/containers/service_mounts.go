@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"project-alpha/internal/platform"
 )
 
 type ServiceMount struct {
@@ -135,7 +137,7 @@ func (h *Handler) reconcileServiceMounts(ctx context.Context, c ServiceConfig) e
 	if err := h.revokeServiceMounts(ctx, c, c, false); err != nil {
 		return err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return err
 	}
@@ -151,14 +153,14 @@ func (h *Handler) attachServiceMounts(ctx context.Context, c ServiceConfig, reco
 		m := ServiceMount{Service: c.mountService(), ContainerID: r.ID, Endpoint: r.Endpoint, Daemon: r.Daemon, Owner: r.Owner, Name: r.Name, SocketPath: c.SocketPath}
 		// Check ownership and journal the mount together. Triggers protect it thereafter.
 		err := h.db.Transaction(func(tx *sql.Tx) error {
-			var owner string
-			if e := tx.QueryRow("SELECT owner FROM managed_containers WHERE id=? AND endpoint=? AND daemon=?", r.ID, r.Endpoint, r.Daemon).Scan(&owner); e != nil {
+			owner, e := platform.ManagedOwner(tx, r)
+			if e != nil {
 				return e
 			}
 			if owner != r.Owner {
 				return errors.New("容器使用者已改变，请刷新后重试")
 			}
-			_, e := tx.Exec("INSERT INTO node_service_mounts(service,container_id,endpoint,daemon,owner,name,socket_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint,container_id,socket_path) DO NOTHING", c.mountService(), r.ID, r.Endpoint, r.Daemon, r.Owner, r.Name, c.SocketPath)
+			_, e = tx.Exec("INSERT INTO node_service_mounts(service,container_id,endpoint,daemon,owner,name,socket_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint,container_id,socket_path) DO NOTHING", c.mountService(), r.ID, r.Endpoint, r.Daemon, r.Owner, r.Name, c.SocketPath)
 			if e != nil {
 				return e
 			}
@@ -229,7 +231,7 @@ func (h *Handler) reconcileNamedService(ctx context.Context, name, id string) er
 	}
 	var selected []Record
 	if id != "" {
-		records, err := h.records()
+		records, err := platform.ManagedContainers(h.db.SQL)
 		if err != nil {
 			return err
 		}
@@ -279,7 +281,7 @@ func (h *Handler) servicesView(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := h.records()
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}

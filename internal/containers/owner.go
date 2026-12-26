@@ -27,7 +27,7 @@ func (q containerRequest) assignOwner() (int, any, error) {
 	defer q.handler.ops.done(op)
 	db := q.handler.db
 	err = db.Transaction(func(tx *sql.Tx) error {
-		if err := db.SetContainerOwner(tx, id, strings.TrimSpace(*owner)); err != nil {
+		if err := platform.SetContainerOwner(tx, id, strings.TrimSpace(*owner)); err != nil {
 			if platform.IsConstraint(err) {
 				return httpapi.NewError(409, "归属修改失败：每用户每节点最多一个容器；已领养容器需先回收。"+err.Error())
 			}
@@ -48,15 +48,7 @@ func (q containerRequest) assignOwner() (int, any, error) {
 // The owner index is unique. Recheck after admission so a reassignment
 // between lookup and reservation cannot redirect a credential write.
 func (h *Handler) reserveOwner(op *operation, owner string) (Record, error) {
-	lookup := func() (Record, error) {
-		var r Record
-		err := h.db.SQL.QueryRow("SELECT id,name,endpoint,daemon,fingerprint FROM managed_containers WHERE owner=?", owner).Scan(&r.ID, &r.Name, &r.Endpoint, &r.Daemon, &r.Fingerprint)
-		if err == sql.ErrNoRows {
-			return Record{}, nil
-		}
-		return r, err
-	}
-	before, err := lookup()
+	before, err := platform.ManagedByOwner(h.db.SQL, owner)
 	if err != nil {
 		return Record{}, err
 	}
@@ -68,7 +60,7 @@ func (h *Handler) reserveOwner(op *operation, owner string) (Record, error) {
 	if !h.ops.try(op) {
 		return Record{}, errBusy
 	}
-	current, err := lookup()
+	current, err := platform.ManagedByOwner(h.db.SQL, owner)
 	if err == nil && current.ID != before.ID {
 		err = errBusy
 	}

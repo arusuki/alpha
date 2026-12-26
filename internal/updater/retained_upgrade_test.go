@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -144,7 +145,13 @@ func databaseAtVersion(t *testing.T, role string, version int) *platform.Databas
  INSERT INTO agent_sessions(id,user_id,title,status,created_at,updated_at,provider,model) VALUES('old','user','test','completed',123,456,'provider','model');`)
 		}
 	}
-	if version >= 50 {
+	if version >= 50 && role == "worker" {
+		raw, e := os.ReadFile("testdata/v0.9.0-rc1/interconnect_worker.sql")
+		if e != nil {
+			t.Fatal(e)
+		}
+		run(string(raw))
+	} else if version >= 50 {
 		if err := db.Transaction(func(tx *sql.Tx) error { return platform.InstallInterconnect(tx, role) }); err != nil {
 			t.Fatal(err)
 		}
@@ -213,4 +220,64 @@ func archivedStorageTable(name string) string {
 		return "archived_" + name
 	}
 	return name
+}
+
+func TestOwnerMigrationPreservesClaimsAndRejectsConflicts(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "alpha-updater")
+	writeFile(t, binary, buildTarget(t))
+	for _, entry := range []string{"--database-only", "_migrate"} {
+		for _, conflict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/conflict=%t", entry, conflict), func(t *testing.T) {
+				db := databaseAtVersion(t, "worker", 50)
+				if _, err := db.SQL.Exec("UPDATE managed_containers SET spec=json_set(spec,'$.network','bridge');INSERT INTO link_claims VALUES('kept-container');INSERT INTO owners VALUES('extra','bob')"); err != nil {
+					t.Fatal(err)
+				}
+				if conflict {
+					if _, err := db.SQL.Exec("DROP TRIGGER sync_overlay_update;DELETE FROM node_service_mounts;UPDATE owners SET owner='carol' WHERE container_id='kept-container'"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				err := runScheduledMigration(t, binary, entry, "worker", db)
+				if conflict {
+					if err == nil || !strings.Contains(err.Error(), "归属不一致") {
+						t.Fatalf("expected explicit ownership conflict, got %v", err)
+					}
+					assertVersion(t, db, 50)
+					var original, assigned string
+					if err = db.SQL.QueryRow("SELECT m.owner,o.owner FROM managed_containers m JOIN owners o ON o.container_id=m.id").Scan(&original, &assigned); err != nil || original != "alice" || assigned != "carol" {
+						t.Fatal(original, assigned, err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored int
+				if err = db.SQL.QueryRow("SELECT count(*) FROM pragma_table_info('container_records') WHERE name='owner'").Scan(&stored); err != nil || stored != 0 {
+					t.Fatal("owner still mirrored", stored, err)
+				}
+				var target string
+				if err = db.SQL.QueryRow(`SELECT "table" FROM pragma_foreign_key_list('link_claims')`).Scan(&target); err != nil || target != "container_records" {
+					t.Fatal(target, err)
+				}
+				if _, err = db.SQL.Exec("DELETE FROM node_service_mounts"); err != nil {
+					t.Fatal(err)
+				}
+				const change = "UPDATE owners SET owner='carol' WHERE container_id='kept-container'"
+				if _, err = db.SQL.Exec(change); err == nil || !strings.Contains(err.Error(), "互联") {
+					t.Fatal("active link lost its owner guard", err)
+				}
+				if _, err = db.SQL.Exec("DELETE FROM link_claims;" + change); err != nil {
+					t.Fatal(err)
+				}
+				identity, err := platform.ReadLinkIdentity(db.SQL, "kept-container")
+				if err != nil || identity.Owner != "carol" || identity.Fingerprint != "kept-fingerprint" {
+					t.Fatal(identity, err)
+				}
+				if owner, e := db.ContainerOwner("extra", ""); e != nil || owner != "bob" {
+					t.Fatal(owner, e)
+				}
+			})
+		}
+	}
 }
