@@ -264,7 +264,7 @@ function connectCards(root){
   let observer,selected='',targets=[],entered=false;
   const wires=new WeakMap();
   function trace(){
-    const slot=root.querySelector('.node-gpu-icon:focus-visible')||root.querySelector('.node-gpu-icon:hover')||root.querySelector('.node-gpu-cell:focus-within .node-gpu-icon');
+    const slot=root.querySelector('.node-gpu-icon:focus-visible')||root.querySelector('.node-gpu-cell:hover .node-gpu-icon')||root.querySelector('.node-gpu-cell:focus-within .node-gpu-icon');
     root.querySelector('.flow-canvas .linked')?.classList.remove('linked');
     wires.get(slot)?.classList.add('linked');
   }
@@ -362,6 +362,16 @@ function connectCards(root){
   return {attach,reset};
 }
 const gpuMap=connectCards($('clusterNodes'));
+function replaceNodes(container,html){
+  const gpu=container.querySelector('.node-gpu-info:hover [data-node-gpu-more]')?.dataset.nodeGpuMore;
+  container.innerHTML=html;
+  if(!gpu)return;
+  const panel=container.querySelector(`[data-node-gpu-more="${CSS.escape(gpu)}"]`)?.parentElement;
+  if(!panel)return;
+  // Keep the replacement reachable until the browser hit-tests the stationary pointer.
+  panel.setAttribute('data-retain','');
+  requestAnimationFrame(()=>panel.removeAttribute('data-retain'));
+}
 function renderNodes(animated=false){
   const data=state.data;if(!data)return;
   for(const n of data.nodes)if(nodeAvailable(n))state.reconnectErrors.delete(n.id);
@@ -378,7 +388,7 @@ function renderNodes(animated=false){
   const active=document.activeElement;
   const keys=['data-highlight','data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
   const focus=container.contains(active)&&keys.find(attr=>active.hasAttribute(attr));
-  container.innerHTML=html;
+  replaceNodes(container,html);
   gpuMap.attach(animated);
   state.nodesHTML=html;
   if(focus){

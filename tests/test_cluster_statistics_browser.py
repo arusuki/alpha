@@ -134,7 +134,54 @@ def follow_gpu_link(page, index):
     expect(link).to_be_visible()
     expect(link).to_have_attribute('href', slot.get_attribute('href'))
     assert link.evaluate("a=>a.matches(':hover')"), 'moving from the slot changed the GPU target'
+    return link
+
+
+def check_gpu_hover_poll(page, service):
+    search = page.locator('#clusterSearch')
+    search.focus()
+    link = follow_gpu_link(page, 0)
+    panel = page.locator('.node-gpu-info').first
+    gpu = node['inventory']['gpu']
+    original = gpu['devices'][0]
+
+    def poll():
+        page.evaluate('ClusterUI.refresh()')
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute('href', f'/nodes/{node_id}/?gpu=0#gpus')
+        assert link.evaluate("a=>a.matches(':hover')")
+        expect(page.locator('.flow-canvas g:first-child.linked')).to_have_count(1)
+        expect(search).to_be_focused()
+
+    poll()
+    service['checked_at'] += 60
+    poll()
+    gpu['devices'][0] = dict(original, memory_used_mib=1024, memory_total_mib=4096)
+    poll()
+    expect(panel).to_contain_text('剩余 3.0 GiB')
+    gpu['devices'][0].update(state='busy', process_count=1, owners=['alice'], memory_used_mib=2048)
+    poll()
+    expect(panel).to_contain_text('1 个进程 · alice')
+    expect(panel).to_contain_text('剩余 2.0 GiB')
+    gpu['stale'] = True
+    poll()
+    expect(panel).to_contain_text('显存 未知')
+    expect(panel).not_to_contain_text('alice')
+    gpu['stale'] = False
+    gpu['devices'][0] = original
+    poll()
+    gpu['devices'][0] = dict(original, uuid='replacement')
+    page.evaluate('ClusterUI.refresh()')
+    expect(page.locator('.node-gpu-info:visible')).to_have_count(0)
+    expect(page.locator('.flow-canvas .linked')).to_have_count(0)
+    expect(search).to_be_focused()
+    gpu['devices'][0] = original
+    page.evaluate('ClusterUI.refresh()')
+    link = follow_gpu_link(page, 0)
     page.mouse.move(0, 0)
+    expect(link).to_be_hidden()
+    expect(page.locator('.flow-canvas .linked')).to_have_count(0)
 
 
 def check_phone_routes(page):
@@ -184,16 +231,19 @@ def check_gpu_map(page):
     toggle.click()
     assert abs(summary.bounding_box()['y'] - top) < 1, 'GPU totals shifted into the expanded details'
     follow_gpu_link(page, 5)
+    page.mouse.move(0, 0)
     toggle.click()
 
     extra = copy.deepcopy(node)
     extra.update(id='f'*32, name='GPU 02')
     extra['inventory'].update(containers=[], filesystems=[])
     extra['inventory']['gpu']['devices'] = extra['inventory']['gpu']['devices'][:2]
+    service = dict(name='tetragon', state='running', checked_at=1791360000)
+    extra['inventory']['services'] = [service]
     data['nodes'].append(extra)
     data['online'] = 2
     page.evaluate('ClusterUI.refresh()')
-    follow_gpu_link(page, 0)
+    check_gpu_hover_poll(page, service)
     idle = page.locator('[data-highlight="idle"]')
     expect(idle.locator('strong')).to_have_text('2')
     expect(page.locator('[data-highlight="busy"] strong')).to_have_text('8')

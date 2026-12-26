@@ -98,7 +98,7 @@
 .node-gpu-info { display:none; position:absolute; z-index:4; top:50%; left:100%; transform:translateY(-50%); width:min(344px,40cqi); padding:14px; border:1px solid var(--line); border-radius:5px; background:var(--paper); box-shadow:0 4px 20px #23261f14; font-size:.8rem; }
 .node-gpu-cell:focus-within .node-gpu-info { display:grid; gap:5px; }
 .node-gpu-info a { grid-area:1/2/4/3; align-self:center; justify-self:center; width:max-content; min-height:32px; display:flex; align-items:center; font-size:.8rem; color:#943b20; font-weight:550; }
-@media(hover:hover) and (min-width:851px) { .node-gpu-cell:hover .node-gpu-info { display:grid; gap:5px; z-index:5; } }
+@media(hover:hover) and (min-width:851px) { .node-gpu-cell:hover .node-gpu-info,.node-gpu-info[data-retain] { display:grid; gap:5px; z-index:5; } }
 .flow-canvas { position:absolute; left:var(--entry); top:0; width:calc(var(--exit) - var(--entry)); height:100%; pointer-events:none; }
 .flow-canvas g>path { stroke:var(--bg); stroke-width:6px; }
 .flow-canvas .wire { stroke:var(--gpu-state-color); stroke-width:2px; opacity:.8; }
