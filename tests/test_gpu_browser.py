@@ -38,6 +38,10 @@ def overview(query):
             if i==2:users={unowned_label if n%100<55 else past_unowned_label:step}
             points.append(dict(at=start+n*step,utilization=0 if i==3 else round(max(0,min(100,60+22*math.sin(n/9+i)+12*math.sin(n/3)))),observed_seconds=step,owners=users))
         series.append(dict(uuid=f'GPU-test-{i}',name=name,points=points))
+    if mode=='first-idle':
+        devices[0].update(state='idle',processes=[],process_count=0,owners=[],memory_used_mib=4,utilization=0)
+    if mode=='missing':
+        devices[0].update(memory_used_mib=None,memory_total_mib=None,utilization=None)
     if mode=='empty':devices=[];series=[]
     return dict(now=now,sample_seconds=15,current=dict(at=now-100 if mode in ('stale','expired') else now,stale=mode in ('stale','expired'),devices=devices,error='nvidia-smi 暂时不可用' if mode=='stale' else '',warning=''),history=dict(from_=start,to=end,step=step,series=series,users=[] if mode=='empty' else [dict(owner='alice',seconds=41.25*3600),dict(owner='bob',seconds=29.78*3600),dict(owner=unowned_label,seconds=10*3600),dict(owner=past_unowned_label,seconds=5*3600),dict(owner='rootless Docker',seconds=3*3600),dict(owner='host:root',seconds=2.41*3600)],since=now-58*3600))
 
@@ -68,23 +72,37 @@ with sync_playwright() as p:
     assert page.locator('.gpu-card').count()==4
     assert page.locator('#gpuCount').inner_text()=='4'
     assert page.locator('#gpuBusy').inner_text()=='3'
-    assert page.locator('.gpu-stat svg.gpu-figure').count()==3
+    assert page.locator('#gpuMean').inner_text()=='61.8%'
+    assert page.locator('.gpu-card .gpu-trend svg').count()==4
+    assert page.locator('#gpuTrendWindow').inner_text()=='负载趋势 · 6h'
+    assert page.locator('.gpu-card .gpu-trend path').first.get_attribute('d').count('M')==2, 'missing samples cannot be interpolated'
     assert page.locator('.gpu-summary').bounding_box()['height'] < 110
     assert page.locator('#gpuUsers').inner_text()=='4'
     assert page.locator('#gpuMemory').inner_text()=='92.3'
     assert page.locator('.gpu-meter').evaluate_all(
         'els=>els.length===8 && els.every(el=>getComputedStyle(el).maskImage==="none")')
-    assert page.locator('.gpu-card .gpu-vram, #gpuProcessRows td:nth-child(2)').evaluate_all(
-        'cells=>cells.length===5 && cells.every(el=>getComputedStyle(el).borderLeftWidth==="1px")')
+    for field in ('gpu-vram','gpu-core','gpu-heat','gpu-trend','gpu-names','gpu-tasks'):
+        assert page.locator('.gpu-card .'+field).evaluate_all(
+            'cells=>cells.length===4 && cells.every(el=>el.offsetLeft===cells[0].offsetLeft)'), field
+    assert page.locator('.gpu-vram .gpu-meter i').first.evaluate(
+        'bar=>Math.abs(parseFloat(bar.style.width)-18340/24576*100)<.01')
+    assert page.locator('.gpu-core .gpu-meter i').nth(2).evaluate('bar=>bar.style.width==="98%"')
+    assert page.locator('.gpu-card').first.bounding_box()['y'] < 300
+    assert page.locator('.gpu-card').first.get_attribute('aria-label').find('利用率 86%')>=0
     assert page.locator('#gpuCapacity').inner_text()=='/ 208 GiB'
-    assert page.locator('#gpuProcesses').bounding_box()['y'] < 800
+    assert page.locator('#gpuProcesses').bounding_box()['y'] < 700
     assert page.locator('.gpu-card').evaluate_all('rows=>rows.every(row=>row.offsetLeft===rows[0].offsetLeft)')
     assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop===charts[1].offsetTop')
     assert page.locator('.gpu-chart').count()==4
     assert page.locator('#gpuProcessRows tr').count()==1
     page.locator('[data-gpu-select="GPU-test-1"]').click()
     assert page.locator('#gpuProcessRows tr').count()==3
+    assert page.locator('#gpuUUID').is_hidden()
+    page.locator('#gpuIdentity summary').click()
     assert page.locator('#gpuUUID').inner_text()=='GPU-test-1'
+    page.evaluate('AlphaClipboard.writeText = async text => {window.copiedUUID=text}')
+    page.locator('#gpuCopy').click()
+    assert page.evaluate('window.copiedUUID')=='GPU-test-1'
     assert page.locator('.gpu-card[aria-pressed=true]').get_attribute('data-gpu-select')=='GPU-test-1'
     legend=page.locator('#gpuLegend span').evaluate_all(
         'els=>els.map(el=>[el.innerText,el.querySelector("i").style.backgroundColor])')
@@ -98,6 +116,7 @@ with sync_playwright() as p:
         assert 'rootless Docker' in page.locator(selector).inner_text()
     assert 'rootless Docker' in page.locator('.gpu-chart').nth(1).locator('.gpu-lanes').inner_text()
     page.locator('[data-gpu-select="GPU-test-2"]').click()
+    assert page.locator('#gpuUUID').is_hidden()
     assert '<img src=x onerror=alert(1)>' in page.locator('#gpuProcessRows').inner_text()
     assert page.locator('#gpuProcessRows img').count()==0
     assert unowned_name in page.locator('#gpuProcessRows').inner_text()
@@ -117,6 +136,8 @@ with sync_playwright() as p:
     assert page.locator('.gpu-card').count()==4 and page.locator('.gpu-chart').count()==4
     with page.expect_response(lambda r:'hours=72' in r.url):page.locator('[data-gpu-hours="72"]').click()
     assert page.locator('#gpuPan').is_disabled()
+    assert '72h' in page.locator('#gpuTrendWindow').inner_text()
+    assert '/' in page.locator('.gpu-plot text').nth(3).text_content()
     with page.expect_response(lambda r:'hours=36' in r.url):page.locator('#gpuZoomIn').click()
     assert not page.locator('#gpuPan').is_disabled()
     with page.expect_response(lambda r:'end=' in r.url):page.locator('#gpuPan').fill('18')
@@ -132,12 +153,19 @@ with sync_playwright() as p:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
         assert page.locator('.gpu-card,.gpu-summary').evaluate_all('els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)'),width
     assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop<charts[1].offsetTop')
+    assert page.locator('.gpu-card').first.bounding_box()['y']<305
+    assert page.locator('.gpu-card .gpu-trend').first.is_visible()
     page.screenshot(path='/tmp/project-alpha-gpu-mobile.png',full_page=True)
     mode='stale'
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_function("document.querySelector('#gpuStatus').dataset.error==='true'")
     assert page.locator('.gpu-state').first.inner_text()=='状态未知'
     assert page.locator('#gpuMemory').inner_text()=='—'
+    assert page.locator('#gpuMean').inner_text()=='—'
+    assert page.locator('.gpu-card .gpu-meter[data-unknown]').count()==8
+    assert 'alice' not in page.locator('#gpuCards').inner_text()
+    assert '上次采样 · 利用率 86%' in page.locator('.gpu-previous').first.inner_text()
+    assert page.locator('.gpu-card .gpu-core b').first.inner_text()=='—'
     assert page.locator('#gpuCapacity').inner_text()==''
     assert page.locator('.gpu-card[data-state=unknown]').count()==4
     assert page.locator('#gpuBusy').inner_text()=='—' and page.locator('#gpuUsers').inner_text()=='—'
@@ -161,10 +189,24 @@ with sync_playwright() as p:
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_selector('#gpuEmpty',state='visible')
     assert page.locator('.gpu-card').count()==0
+    mode='first-idle'
+    with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
+    page.wait_for_selector('[data-gpu-select="GPU-test-1"][aria-pressed=true]')
+    assert page.locator('#gpuProcessRows tr').count()==3
+    assert '4 MiB' in page.locator('.gpu-card .gpu-vram').first.inner_text()
+    page.locator('[data-gpu-select="GPU-test-3"]').click()
+    assert page.locator('#gpuProcesses').bounding_box()['y']<800
+    mode='missing'
+    with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
+    page.wait_for_selector('.gpu-meter[data-unknown]')
+    assert page.locator('#gpuMemory').inner_text()=='—'
+    assert page.locator('#gpuMean').inner_text()=='—'
+    assert 'NaN' not in page.locator('#gpuCards').inner_text()
     page.locator('#controlMenu').click()
     page.get_by_role('button',name='总面板',exact=True).click()
     page.wait_for_timeout(100)
     n=len(calls)
+    assert page.locator('#gpuTools').is_hidden() and page.locator('#gpuRefresh').is_hidden()
     # Manual refresh cannot leak a request after leaving the module.
     page.evaluate("document.querySelector('#gpuRefresh').click()")
     page.wait_for_timeout(100)
