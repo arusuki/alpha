@@ -27,6 +27,7 @@ type workspaceDocker struct {
 	t                 *testing.T
 	owner, id, digest string
 	memory            string
+	usagePaths        []string
 	listener          net.Conn
 	starts, stops     int
 	ids               []string
@@ -83,7 +84,12 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 				}
 			}
 		}
-		if strings.Contains(cmd, "docker.sock") || strings.Contains(cmd, "src=/,") || strings.Count(cmd, "readonly,bind-recursive=disabled") != len(d.ids)*2 {
+		for _, path := range d.usagePaths {
+			if !strings.Contains(cmd, "src="+path+",dst=/opt/alpha-usage/") {
+				d.t.Fatal("missing physical mount", path, cmd)
+			}
+		}
+		if strings.Contains(cmd, "docker.sock") || strings.Contains(cmd, "src=/,") || strings.Count(cmd, "readonly,bind-recursive=disabled") != len(d.ids)*2+len(d.usagePaths) {
 			d.t.Fatal(cmd)
 		}
 		for _, arg := range args {

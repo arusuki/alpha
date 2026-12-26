@@ -367,6 +367,11 @@ try:
         expect(ranks.first.locator('strong')).to_have_text('100 B')
         expect(ranks.first.locator('.rank-match')).to_contain_text('整组 600 B')
         expect(page.locator('.rank-tools [role=status]')).to_contain_text('命中 100 B')
+        expect(ranks.first.locator('.rank-match')).to_contain_text('旧系统交换文件')
+        disk['groups'][0]['lines'].reverse()
+        disk['missing']=2
+        expect(limits).to_contain_text('2 个挂载源已不存在')
+        expect(ranks.first.locator('.rank-match')).to_contain_text('旧系统交换文件')
         search.fill('系统交换')
         expect(ranks.first.locator('strong')).to_have_text('95 B')
         expect(ranks.first.locator('small').last).to_have_text('9.5%')

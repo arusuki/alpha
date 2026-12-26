@@ -86,9 +86,13 @@ const OnlineDisk = (() => {
   function sourceMatches(row,query){
     return row.name.toLowerCase().includes(query)||row.container?.toLowerCase().includes(query);
   }
+  function sourceOrder(a,b){
+    return b.allocated-a.allocated||a.name.localeCompare(b.name)||
+      (a.container||'').localeCompare(b.container||'')||a.source-b.source;
+  }
   function matchingLines(row,query){
     if(!query||sourceMatches(row,query))return [];
-    return row.lines?.filter(line=>sourceMatches(line,query))||[];
+    return row.lines?.filter(line=>sourceMatches(line,query)).sort(sourceOrder)||[];
   }
   function matchingRows(rows,query){
     if(!query)return rows;
@@ -330,7 +334,7 @@ const OnlineDisk = (() => {
     function detail(group){
       picks=[];
       const ids=new Set(group.lines.map(l=>l.container).filter(Boolean));
-      const rows=group.lines.slice().sort((a,b)=>b.allocated-a.allocated||a.name.localeCompare(b.name)).map(line=>{
+      const rows=group.lines.slice().sort(sourceOrder).map(line=>{
         const name=(ids.size>1&&line.container?short(line.container)+' · ':'')+line.name;
         const pick=line.source>=0&&line.container?picks.push(()=>showSource(line.container,line.source))-1:null;
         return {...line,name,pick};

@@ -107,6 +107,9 @@ func hostObject(path, mount string) (fileKey, error) {
 	if err := unix.Statx(unix.AT_FDCWD, path, unix.AT_SYMLINK_NOFOLLOW, mask, &st); err != nil {
 		return fileKey{}, err
 	}
+	if st.Mask&unix.STATX_INO == 0 || st.Ino == 0 {
+		return fileKey{}, fmt.Errorf("无法核实宿主来源的 inode")
+	}
 	if mode := st.Mode & unix.S_IFMT; mode != unix.S_IFDIR && mode != unix.S_IFREG {
 		return fileKey{}, unix.ENOTDIR
 	}

@@ -88,13 +88,18 @@ func (plan *workspacePlan) prepareMounts(disks []Filesystem, rules attributionRu
 	plan.hostRoots(disks, rules, aliases)
 }
 
-// Configured directories fill holes outside existing Docker references.
-// A more specific host entry splits out of its parent just like a mount.
+// Host rules normally cover paths outside Docker. An exact host rule can
+// classify an existing mount without adding another physical source.
 func (plan *workspacePlan) hostRoots(disks []Filesystem, rules attributionRules, aliases map[string]string) {
 	docker := map[string]bool{}
-	for _, r := range plan.resources {
-		if r.alias != "" {
-			docker[r.path] = true
+	mounts := map[string][]int{}
+	for i, r := range plan.resources {
+		if r.alias == "" {
+			continue
+		}
+		docker[r.path] = true
+		if r.kind == "挂载" && rules[r.path].kind == "host" {
+			mounts[r.path] = append(mounts[r.path], i)
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(rules)) {
@@ -102,13 +107,20 @@ func (plan *workspacePlan) hostRoots(disks []Filesystem, rules attributionRules,
 			continue
 		}
 		mount := diskFor(path, disks)
-		if insideDocker(path, mount, docker) {
+		matched := mounts[path]
+		if len(matched) == 0 && insideDocker(path, mount, docker) {
 			continue
 		}
 		r := diskResource{path: path, mount: mount, charge: rules[path], kind: "宿主路径", source: -1}
 		object, err := hostObject(path, mount)
 		if err != nil {
 			r.issue = scanFailure(err, scanMount)
+		} else if len(matched) > 0 {
+			for _, i := range matched {
+				plan.resources[i].charge = r.charge
+				plan.resources[i].object = object
+			}
+			continue
 		} else {
 			r.object = object
 			r.alias = plan.usageAlias(path, aliases)

@@ -145,17 +145,17 @@ func (a *tallyIndex) start(resources []diskResource) {
 		}
 	}
 	for _, r := range resources {
-		if r.kind == "宿主路径" && r.alias == "" {
+		if r.kind == "宿主路径" && r.alias == "" && a.roots[r.path] == nil {
 			parent := filepath.Dir(r.path)
 			a.exclude[parent] = append(a.exclude[parent], filepath.Base(r.path))
 		}
 		if r.id == "" && r.alias != "" && a.roots[r.path] == nil {
 			a.addRoot(r.path, r.alias)
-			lane := a.roots[r.path].lane
-			lane.image = r.kind == "镜像层"
-			if r.kind == "宿主路径" {
-				lane.object = &r.object
-			}
+			a.roots[r.path].lane.image = r.kind == "镜像层"
+		}
+		if r.alias != "" && r.object != (fileKey{}) {
+			object := r.object
+			a.roots[r.path].lane.object = &object
 		}
 	}
 	a.cycle.begin(time.Now())

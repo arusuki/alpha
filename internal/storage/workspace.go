@@ -147,8 +147,11 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	} else {
 		return 0, nil, httpapi.NewError(409, "同名采集容器尚未退出，请稍后重试")
 	}
-	if existing != nil && (!existing.Changed || q.Action != "sync" && len(existing.Targets) > 0) {
-		return 200, existing, nil
+	if existing != nil {
+		empty := len(existing.Targets) == 0 && len(existing.resources) == 0
+		if !existing.Changed || q.Action != "sync" && !empty {
+			return 200, existing, nil
+		}
 	}
 	interval, err := readPollInterval(h.db.Directory)
 	if err != nil {
@@ -175,9 +178,9 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 // rebuilt. A changed inventory must not remap a browser's source index.
 func (node *nodeWorkspace) remember(s *workspaceSession, plan workspacePlan) {
 	s.Changed = s.digest != plan.digest
-	s.resources = plan.resources
 	if !s.Changed {
 		s.Targets = plan.targets
+		s.resources = plan.resources
 	} else if prior := node.current.Load(); prior != nil && prior.Session == s.Session {
 		s.Targets = prior.Targets
 		s.resources = prior.resources
