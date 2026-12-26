@@ -59,7 +59,7 @@ func TestShareAdmissionRequiresSSHProtocolAndOwnedDevice(t *testing.T) {
 	if err := dispatch(`{"enabled":true,"ssh_port":2222}`); err != nil {
 		t.Fatal(err)
 	}
-	s, err := h.share("new-share")
+	s, err := loadShare(h.DB.SQL, "new-share")
 	if err != nil || s.StatusPort != 9765 || s.ControlURL != "http://10.0.0.1:8765" {
 		t.Fatalf("%+v %v", s, err)
 	}
@@ -75,7 +75,7 @@ func TestShareAdmissionRequiresSSHProtocolAndOwnedDevice(t *testing.T) {
 	if err = dispatch(`{"enabled":false,"ssh_port":2222}`); err != nil {
 		t.Fatal(err)
 	}
-	s, err = h.share("new-share")
+	s, err = loadShare(h.DB.SQL, "new-share")
 	if err != nil || s.Enabled || calls != 3 {
 		t.Fatalf("disabled configuration was not checked and preserved: %+v %d %v", s, calls, err)
 	}
@@ -104,7 +104,7 @@ func TestShareAddressChangeChecksReferencesAfterSSH(t *testing.T) {
 	if !errors.As(err, &api) || api.Status != 409 {
 		t.Fatalf("changed a referenced share: %v", err)
 	}
-	s, err := h.share("node-a")
+	s, err := loadShare(h.DB.SQL, "node-a")
 	if err != nil || s.SSHHost != "100.64.0.2" {
 		t.Fatalf("rejected update changed the address: %+v %v", s, err)
 	}
@@ -145,7 +145,7 @@ func TestShareDiscoveryValidatesConfigAndProtectsReferencedPort(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before, err := h.share("node-a")
+			before, err := loadShare(h.DB.SQL, "node-a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +161,7 @@ func TestShareDiscoveryValidatesConfigAndProtectsReferencedPort(t *testing.T) {
 				req.SSHPort = nil
 			}
 			err = h.updateShare(context.Background(), "node-a", req, "admin")
-			saved, readErr := h.share("node-a")
+			saved, readErr := loadShare(h.DB.SQL, "node-a")
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
@@ -349,7 +349,7 @@ func TestSSHClientUsesWorkerIdentityAndRejectsBadReply(t *testing.T) {
 	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) {
 		return CommandReply{}, errors.New("offline")
 	}
-	keys, problem, err := h.keyPool(context.Background())
+	keys, problem, err := h.keys.inspectAll(context.Background(), h.RemoteCommand)
 	if err != nil || len(keys) != 0 || !strings.Contains(problem, "offline") {
 		t.Fatalf("%v %s %v", keys, problem, err)
 	}
@@ -373,7 +373,7 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			h, fake, _ := fixture(t)
 			h.Tailscale = deviceNetwork{fake, []tailscale.Device{{NodeID: "node-a", Hostname: "new name", Authorized: true, Addresses: []string{"100.64.0.2"}}}}
-			before, err := h.share("node-a")
+			before, err := loadShare(h.DB.SQL, "node-a")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -384,9 +384,9 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 				h.mu.Unlock()
 				switch change {
 				case "network":
-					saveNetwork(t, testBastionHandler(h.DB), `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
+					saveNetwork(t, testBastionHandler(t, h.DB), `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)
 				case "identity":
-					h.sshConfig.Store(&sshSettings{Revision: 2})
+					h.ssh.config.Store(&sshSettings{Revision: 2})
 				case "share":
 					disabled := false
 					if err := h.updateShare(ctx, s.ID, shareUpdate{Enabled: &disabled}, "other"); err != nil {
@@ -403,7 +403,7 @@ func TestShareAdmissionRejectsStaleVerification(t *testing.T) {
 			if !errors.As(err, &api) || api.Status != 409 {
 				t.Fatalf("stale verification accepted: %v", err)
 			}
-			if saved, err := h.share(before.ID); err != nil || saved != before {
+			if saved, err := loadShare(h.DB.SQL, before.ID); err != nil || saved != before {
 				t.Fatalf("overwrote share: %+v %v", saved, err)
 			}
 		})
@@ -426,7 +426,7 @@ func saveNetwork(t *testing.T, h *Handler, body string, want int) {
 
 func TestNetworkChangeRequiresEmptyPool(t *testing.T) {
 	fixtureHandler, _, _ := fixture(t)
-	h := testBastionHandler(fixtureHandler.DB)
+	h := testBastionHandler(t, fixtureHandler.DB)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"example.com"}`, 409)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"-","clear_api_token":true}`, 409)
 	saveNetwork(t, h, `{"revision":1,"tailnet":"-","api_token":"tskey-api-replacement"}`, 200)

@@ -37,7 +37,7 @@
     "internal/cluster": {
       "internal/containers": ["LinkCandidate", "PasswordResetResult", "ServiceStatus"],
       "internal/gpu": ["Summary"],
-      "internal/process": ["Container", "Forest"],
+      "internal/process": [],
       "internal/storage": []
     },
     "internal/bastion": {"internal/members": ["Member"]}

@@ -15,22 +15,55 @@ import (
 	"project-alpha/internal/platform"
 )
 
-type memberWorkers struct {
+type memberPortal struct {
+	Members   *members.Handler
+	provision *memberProvision
+}
+
+type memberRunner struct {
 	*nodeFleet
 	store   *members.Store
-	Bastion *bastion.Handler
+	bastion *bastion.Handler
 }
 
 type memberProvision struct {
-	memberWorkers
-	Members         *members.Handler
+	runner          *memberRunner
+	commands        memberCommandQueue
+	executor        memberExecQueue
 	mu              sync.Mutex
 	active          map[string]context.CancelFunc
 	running         sync.WaitGroup
 	provisionCancel context.CancelFunc
 	provisionWake   chan struct{}
-	jobs            chan memberJob
-	stopped         <-chan struct{}
+}
+
+func newMemberPortal(fleet *nodeFleet) (*memberPortal, error) {
+	store := &members.Store{Database: fleet.DB, Workers: workerNames}
+	access, err := bastion.NewHandler(fleet.DB, store)
+	if err != nil {
+		return nil, err
+	}
+	if err = fleet.DB.Transaction(resumeProvision); err != nil {
+		access.Close()
+		return nil, err
+	}
+	runner := &memberRunner{nodeFleet: fleet, store: store, bastion: access}
+	ctx, cancel := context.WithCancel(context.Background())
+	p := &memberProvision{
+		runner: runner, active: make(map[string]context.CancelFunc),
+		provisionCancel: cancel, provisionWake: make(chan struct{}, 1),
+		commands: memberCommandQueue{jobs: make(chan *memberCommand), stopped: ctx.Done()},
+	}
+	portal := &memberPortal{Members: members.NewHandler(store, p.registerMember), provision: p}
+	portal.Members.Options = runner.registrationOptions
+	const commandWorkers = 3
+	for range commandWorkers {
+		p.running.Add(1)
+		go p.commands.serve(runner, &p.running)
+	}
+	p.running.Add(1)
+	go p.provisionLoop(ctx)
+	return portal, nil
 }
 
 // Admission is nonblocking. Only bookkeeping holds the mutex, never node I/O.
@@ -70,6 +103,7 @@ func (p *memberProvision) stopProvision() {
 	}
 	p.mu.Unlock()
 	p.running.Wait()
+	p.executor.running.Wait()
 }
 
 func (p *memberProvision) endMember(id string) {
@@ -81,31 +115,6 @@ func (p *memberProvision) endMember(id string) {
 	p.running.Done()
 }
 
-func newMemberProvision(fleet *nodeFleet) (*memberProvision, error) {
-	h := &memberProvision{memberWorkers: memberWorkers{
-		nodeFleet: fleet, store: &members.Store{Database: fleet.DB, Workers: workerNames},
-	}}
-	h.Bastion = bastion.NewHandler(fleet.DB, h.store)
-	h.Members = members.NewHandler(h.store, h.registerMember)
-	h.Members.Options = h.registrationOptions
-	h.provisionWake = make(chan struct{}, 1)
-	h.active = make(map[string]context.CancelFunc)
-	if err := h.DB.Transaction(resumeProvision); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h.provisionCancel = cancel
-	h.jobs = make(chan memberJob)
-	h.stopped = ctx.Done()
-	const workers = 8
-	h.running.Add(workers + 1)
-	for range workers {
-		go h.serveMemberJobs(ctx)
-	}
-	go h.provisionLoop(ctx, h.DB.SQL)
-	return h, nil
-}
-
 func (p *memberProvision) wakeProvision() {
 	select {
 	case p.provisionWake <- struct{}{}:
@@ -113,128 +122,209 @@ func (p *memberProvision) wakeProvision() {
 	}
 }
 
-// Both live requests and recovery scans run here. SQLite retains outstanding
-// work across restarts. The unbuffered channel carries only the current attempt.
+// Registration, authorization and durable reservations never wait for remote workers.
+type memberCommandQueue struct {
+	jobs    chan *memberCommand
+	stopped <-chan struct{}
+}
+
 type memberAction uint8
 
 const (
-	reconcileMember memberAction = iota + 1
-	registerAccount
+	registerAccount memberAction = iota + 1
 	retryResources
-	assignContainer
-	removeMember
 	changeKeys
+	reserveContainer
+	beginDelete
 )
 
-type registration struct {
-	request members.Registration
-	token   string
-	member  members.Member
-}
-
-func (p *memberProvision) registerMember(ctx context.Context, req members.Registration, token string) (members.Member, error) {
-	reg := &registration{request: req, token: token}
-	err := p.submit(ctx, memberJob{action: registerAccount, registration: reg})
-	if err != nil {
-		return members.Member{}, err
-	}
-	p.wakeProvision()
-	return reg.member, nil
-}
-
-type memberJob struct {
-	registration *registration
+type memberCommand struct {
 	action       memberAction
 	id, actor    string
-	choice       members.ContainerChoice
 	keys         string
+	registration *members.Registration
+	token        string
+	member       members.Member
+	choice       members.ContainerChoice
+	assignment   memberAssignment
 	ctx          context.Context
 	result       chan error
 }
 
-// Once accepted, wait through commit even on cancellation. The caller
-// cannot release an existing member while the worker still owns the write.
-func (p *memberProvision) submit(ctx context.Context, job memberJob) error {
-	job.ctx = ctx
-	job.result = make(chan error, 1)
+func (p *memberProvision) registerMember(ctx context.Context, req members.Registration, token string) (members.Member, error) {
+	cmd := &memberCommand{action: registerAccount, registration: &req, token: token}
+	if err := p.commands.submit(ctx, cmd); err != nil {
+		return members.Member{}, err
+	}
+	p.wakeProvision()
+	return cmd.member, nil
+}
+
+func (p *memberProvision) retryMemberResources(ctx context.Context, id, actor string) error {
+	return p.commands.submit(ctx, &memberCommand{action: retryResources, id: id, actor: actor})
+}
+
+// Once accepted, wait through commit even on cancellation. The caller still owns active[id].
+func (q *memberCommandQueue) submit(ctx context.Context, cmd *memberCommand) error {
+	cmd.ctx = ctx
+	cmd.result = make(chan error, 1)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-p.stopped:
+	case <-q.stopped:
 		return httpapi.NewError(503, "总控正在关闭")
-	case p.jobs <- job:
+	case q.jobs <- cmd:
 	}
-	return <-job.result
+	return <-cmd.result
 }
 
-func (h *memberProvision) serveMemberJobs(ctx context.Context) {
-	defer h.running.Done()
+func (q *memberCommandQueue) serve(r *memberRunner, running *sync.WaitGroup) {
+	defer running.Done()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-q.stopped:
 			return
-		case job := <-h.jobs:
-			err := job.apply(h)
-			if job.result != nil {
-				job.result <- err
-			} else if err != nil && ctx.Err() == nil {
-				log.Printf("member resource %s: %v", job.id, err)
+		case cmd := <-q.jobs:
+			select {
+			case <-q.stopped:
+				cmd.result <- httpapi.NewError(503, "总控正在关闭")
+				return
+			default:
+				cmd.result <- cmd.apply(r)
 			}
 		}
 	}
 }
 
-func (job memberJob) apply(h *memberProvision) error {
-	if err := job.ctx.Err(); err != nil {
+func (cmd *memberCommand) apply(r *memberRunner) error {
+	if err := cmd.ctx.Err(); err != nil {
 		return err
 	}
-	switch job.action {
-	case reconcileMember:
-		ctx, err := h.beginMember(job.ctx, job.id)
-		if err != nil {
-			// A busy member remains queued.
-			return nil
-		}
-		defer h.endMember(job.id)
-		return h.provisionMember(ctx, job.id)
+	switch cmd.action {
 	case registerAccount:
-		reg := job.registration
-		store := h.store
 		var err error
-		if reg.token == "" {
-			reg.member, err = store.RegisterWith(reg.request, h.reserveRegistration)
+		if cmd.token == "" {
+			cmd.member, err = r.store.RegisterWith(*cmd.registration, r.reserveRegistration)
 		} else {
-			reg.member, err = store.RegisterWithToken(reg.request, h.reserveRegistration, reg.token)
+			cmd.member, err = r.store.RegisterWithToken(*cmd.registration, r.reserveRegistration, cmd.token)
 		}
 		return err
 	case retryResources:
-		return h.retryMember(job.id, job.actor)
-	case assignContainer:
-		return h.assignMemberContainer(job.ctx, job.id, job.actor, job.choice)
-	case removeMember:
-		return h.deleteMember(job.ctx, job.id, job.actor)
+		return r.retryMember(cmd.id, cmd.actor)
 	case changeKeys:
-		return h.updateMemberKeys(job.id, job.keys)
+		return r.updateMemberKeys(cmd.id, cmd.keys)
+	case beginDelete:
+		return r.reserveDeleteMember(cmd.id, cmd.actor)
+	case reserveContainer:
+		var err error
+		cmd.assignment, err = r.reserveAssignment(cmd.id, cmd.actor, cmd.choice)
+		return err
 	default:
 		return errors.New("无效的使用者资源操作")
 	}
 }
 
-func (p *memberProvision) provisionLoop(ctx context.Context, db *sql.DB) {
+type memberExecQueue struct {
+	platform.WorkQueue[memberExecTask]
+	running sync.WaitGroup
+}
+
+type memberAssignment struct {
+	node, username, key string
+	newWork             bool
+}
+
+type memberExecTask struct {
+	ctx        context.Context
+	id         string
+	assignment *memberAssignment
+	result     chan error
+}
+
+func (q *memberExecQueue) submit(r *memberRunner, task memberExecTask) error {
+	task.result = make(chan error, 1)
+	if q.Submit(task.id, task) {
+		q.running.Add(1)
+		go q.process(r, task.id)
+	}
+	return <-task.result
+}
+
+func (q *memberExecQueue) process(r *memberRunner, id string) {
+	defer q.running.Done()
+	for {
+		task, ok := q.Next(id)
+		if !ok {
+			return
+		}
+		task.result <- task.apply(r)
+	}
+}
+
+func (task memberExecTask) apply(r *memberRunner) error {
+	if err := task.ctx.Err(); err != nil {
+		return err
+	}
+	a := task.assignment
+	if a == nil {
+		return r.provisionMember(task.ctx, task.id)
+	}
+	err := r.applyMemberNode(task.ctx, task.id, a.node, a.username, a.key, false)
+	// An assignment must not acknowledge older work such as pending key delivery.
+	if a.newWork && task.ctx.Err() == nil {
+		err = errors.Join(err, finishMemberWork(r.DB, task.id, false))
+	}
+	return err
+}
+
+func pendingMembers(ctx context.Context, db *sql.DB) ([]string, error) {
+	rows, err := db.QueryContext(ctx, "SELECT member_id FROM member_work WHERE pending=1 ORDER BY member_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+const reconcileLimit = 8
+
+func (p *memberProvision) provisionLoop(ctx context.Context) {
 	defer p.running.Done()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	slots := make(chan struct{}, reconcileLimit)
 	for ctx.Err() == nil {
-		rows, err := platform.Rows(db.Query("SELECT member_id FROM member_work WHERE pending=1 ORDER BY member_id"))
-		if err != nil {
+		ids, err := pendingMembers(ctx, p.runner.DB.SQL)
+		if err != nil && ctx.Err() == nil {
 			log.Printf("member queue: %v", err)
 		}
-		for _, row := range rows {
+		for _, id := range ids {
 			select {
 			case <-ctx.Done():
 				return
-			case p.jobs <- memberJob{action: reconcileMember, ctx: ctx, id: row["member_id"].(string)}:
+			case slots <- struct{}{}:
 			}
+			run, err := p.beginMember(ctx, id)
+			if err != nil {
+				<-slots
+				continue
+			}
+			go func() {
+				defer func() { <-slots }()
+				defer p.endMember(id)
+				err := p.executor.submit(p.runner, memberExecTask{ctx: run, id: id})
+				if err != nil && ctx.Err() == nil {
+					log.Printf("member resource %s: %v", id, err)
+				}
+			}()
 		}
 		select {
 		case <-ctx.Done():

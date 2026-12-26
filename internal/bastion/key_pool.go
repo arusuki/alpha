@@ -13,9 +13,32 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/sshkeys"
 )
+
+type keyPool struct {
+	db        *platform.Database
+	directory memberDirectory
+	removing  sync.Map // share ID -> keys being removed by its sole queue consumer
+}
+
+func (h *keyPool) isRemoving(node string) bool {
+	_, busy := h.removing.Load(node)
+	return busy
+}
+
+func (h *keyPool) accessMember(tx *sql.Tx, id string) (members.Member, error) {
+	list, err := h.directory.AccessMembers(tx, []string{id})
+	if err != nil {
+		return members.Member{}, err
+	}
+	if len(list) != 1 {
+		return members.Member{}, sql.ErrNoRows
+	}
+	return list[0], nil
+}
 
 type poolMember struct {
 	ID        string `json:"id"`
@@ -33,8 +56,8 @@ type poolKey struct {
 	Members     []poolMember `json:"members"`
 }
 
-func (h *accessPool) poolMembers(node string) ([]poolMember, error) {
-	tx, err := h.DB.SQL.Begin()
+func (h *keyPool) poolMembers(node string) ([]poolMember, error) {
+	tx, err := h.db.SQL.Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +65,7 @@ func (h *accessPool) poolMembers(node string) ([]poolMember, error) {
 	return h.assignedKeys(tx, node)
 }
 
-func (h *accessPool) assignedKeys(tx *sql.Tx, node string) ([]poolMember, error) {
+func (h *keyPool) assignedKeys(tx *sql.Tx, node string) ([]poolMember, error) {
 	rows, err := platform.Rows(tx.Query("SELECT member_id,key_state FROM member_access WHERE tailscale_id=?", node))
 	if err != nil {
 		return nil, err
@@ -126,8 +149,8 @@ func ensurePoolKeys(v *keySnapshot, keys ...string) {
 	}
 }
 
-func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
-	shares, err := h.shares()
+func (h *keyPool) inspectAll(ctx context.Context, remote remoteCommand) ([]poolKey, string, error) {
+	shares, err := listShares(h.db.SQL)
 	if err != nil {
 		return nil, "", err
 	}
@@ -146,7 +169,7 @@ func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
 				problems[i] = s.Name + ": SSH 查询超时"
 				return
 			}
-			reply, e := h.RemoteCommand(ctx, s, CommandRequest{Operation: "inspect"})
+			reply, e := remote(ctx, s, CommandRequest{Operation: "inspect"})
 			if e != nil {
 				problems[i] = s.Name + ": " + e.Error()
 				return
@@ -173,7 +196,7 @@ func (h *accessPool) keyPool(ctx context.Context) ([]poolKey, string, error) {
 
 // Check new references in their own write transaction. The node consumer
 // publishes its removal set before rechecking references on the same DB.
-func (h *accessPool) checkKeyRemoval(tx *sql.Tx, id string) error {
+func (h *keyPool) checkKeyRemoval(tx *sql.Tx, id string) error {
 	var node string
 	if err := tx.QueryRow("SELECT COALESCE(tailscale_id,'') FROM member_access WHERE member_id=?", id).Scan(&node); err != nil {
 		return err
@@ -194,7 +217,7 @@ func (h *accessPool) checkKeyRemoval(tx *sql.Tx, id string) error {
 
 func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) error) error {
 	return h.DB.Transaction(func(tx *sql.Tx) error {
-		old, keys, err := h.directory.ReplaceSSHKeys(tx, member, value)
+		old, keys, err := h.keys.directory.ReplaceSSHKeys(tx, member, value)
 		if err != nil {
 			return err
 		}
@@ -209,7 +232,7 @@ func (h *Handler) ChangeMemberKeys(member, value string, queue func(*sql.Tx) err
 				}
 			}
 		}
-		if err := h.checkKeyRemoval(tx, member); err != nil {
+		if err := h.keys.checkKeyRemoval(tx, member); err != nil {
 			return err
 		}
 		if err := queueKeySync(tx, member); err != nil {
@@ -235,7 +258,7 @@ type keyChange struct {
 	revoked []string
 }
 
-func (h *accessPool) nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
+func (h *keyPool) nodeKeys(tx *sql.Tx, node, member string, remove bool) (keyChange, error) {
 	c := keyChange{node: node}
 	members, err := h.assignedKeys(tx, node)
 	if err != nil {
@@ -282,7 +305,7 @@ func (h *accessPool) nodeKeys(tx *sql.Tx, node, member string, remove bool) (key
 	return c, nil
 }
 
-func (h *accessPool) checkKeys(tx *sql.Tx, c keyChange, member string, remove bool) error {
+func (h *keyPool) checkKeys(tx *sql.Tx, c keyChange, member string, remove bool) error {
 	current, err := h.nodeKeys(tx, c.node, member, remove)
 	if err != nil {
 		return err
@@ -293,15 +316,15 @@ func (h *accessPool) checkKeys(tx *sql.Tx, c keyChange, member string, remove bo
 	return nil
 }
 
-func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove bool) error {
+func (h *keyPool) syncNode(ctx context.Context, remote remoteCommand, node, member string, remove bool) error {
 	if node == "" {
 		if !remove {
 			return fmt.Errorf("尚未分配 share node，无法发布跳板公钥")
 		}
-		return h.DB.Transaction(func(tx *sql.Tx) error { return finishKeySync(tx, member, true) })
+		return h.db.Transaction(func(tx *sql.Tx) error { return finishKeySync(tx, member, true) })
 	}
 	var change keyChange
-	err := h.DB.Transaction(func(tx *sql.Tx) error {
+	err := h.db.Transaction(func(tx *sql.Tx) error {
 		var err error
 		change, err = h.nodeKeys(tx, node, member, remove)
 		return err
@@ -310,7 +333,7 @@ func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove 
 		return err
 	}
 	// An assigned share cannot be moved or removed until its last member leaves.
-	share, err := h.share(node)
+	share, err := loadShare(h.db.SQL, node)
 	if err != nil {
 		return err
 	}
@@ -320,23 +343,23 @@ func (h *Handler) syncNodeKeys(ctx context.Context, node, member string, remove 
 			keys = append(keys, m.PublicKey)
 		}
 		sort.Strings(keys)
-		if _, err = h.RemoteCommand(ctx, share, CommandRequest{Operation: "ensure", Keys: slices.Compact(keys)}); err != nil {
+		if _, err = remote(ctx, share, CommandRequest{Operation: "ensure", Keys: slices.Compact(keys)}); err != nil {
 			return err
 		}
 	}
 	if len(change.revoked) > 0 {
 		h.removing.Store(node, change.revoked)
 		defer h.removing.Delete(node)
-		if err = h.DB.Transaction(func(tx *sql.Tx) error { return h.checkKeys(tx, change, member, remove) }); err != nil {
+		if err = h.db.Transaction(func(tx *sql.Tx) error { return h.checkKeys(tx, change, member, remove) }); err != nil {
 			return err
 		}
 		for _, key := range change.revoked {
-			if _, err = h.RemoteCommand(ctx, share, CommandRequest{Operation: "remove", Key: key}); err != nil {
+			if _, err = remote(ctx, share, CommandRequest{Operation: "remove", Key: key}); err != nil {
 				return err
 			}
 		}
 	}
-	return h.DB.Transaction(func(tx *sql.Tx) error {
+	return h.db.Transaction(func(tx *sql.Tx) error {
 		if err := h.checkKeys(tx, change, member, remove); err != nil {
 			return err
 		}
@@ -365,7 +388,7 @@ func finishKeySync(tx *sql.Tx, id string, remove bool) error {
 }
 
 func (h *Handler) SyncKeys(ctx context.Context) error {
-	shares, err := h.shares()
+	shares, err := listShares(h.DB.SQL)
 	if err != nil {
 		return err
 	}
@@ -388,15 +411,15 @@ func (h *Handler) cleanFreeKey(ctx context.Context, node, entry, actor string) e
 	return h.accessJobs.submit(h, accessTask{action: cleanFreeKey, ctx: ctx, node: node, entry: entry, actor: actor})
 }
 
-func (h *accessPool) cleanEntry(ctx context.Context, node, entry, actor string) error {
-	s, err := h.share(node)
+func (h *keyPool) cleanEntry(ctx context.Context, remote remoteCommand, node, entry, actor string) error {
+	s, err := loadShare(h.db.SQL, node)
 	if err == sql.ErrNoRows {
 		return httpapi.NewError(404, "分享节点不存在")
 	}
 	if err != nil {
 		return err
 	}
-	reply, err := h.RemoteCommand(ctx, s, CommandRequest{Operation: "inspect"})
+	reply, err := remote(ctx, s, CommandRequest{Operation: "inspect"})
 	if err != nil {
 		return err
 	}
@@ -406,7 +429,7 @@ func (h *accessPool) cleanEntry(ctx context.Context, node, entry, actor string) 
 	}
 	h.removing.Store(node, []string{key})
 	defer h.removing.Delete(node)
-	current, err := h.share(node)
+	current, err := loadShare(h.db.SQL, node)
 	if err != nil {
 		return err
 	}
@@ -420,8 +443,8 @@ func (h *accessPool) cleanEntry(ctx context.Context, node, entry, actor string) 
 	if keyReferenced(members, key) {
 		return httpapi.NewError(409, "该公钥已有使用者关联，不能按 free 清理")
 	}
-	if _, err = h.RemoteCommand(ctx, s, CommandRequest{Operation: "clean", Entry: entry}); err != nil {
+	if _, err = remote(ctx, s, CommandRequest{Operation: "clean", Entry: entry}); err != nil {
 		return err
 	}
-	return h.DB.Audit(actor, "bastion.key.clean", node+"/"+entry)
+	return h.db.Audit(actor, "bastion.key.clean", node+"/"+entry)
 }

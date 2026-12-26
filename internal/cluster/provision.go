@@ -33,8 +33,8 @@ func initializeProvision(tx *sql.Tx) error {
 	return err
 }
 
-func (h *memberWorkers) reserveRegistration(tx *sql.Tx, m members.Member) error {
-	if err := h.Bastion.Reserve(tx, m); err != nil {
+func (h *memberRunner) reserveRegistration(tx *sql.Tx, m members.Member) error {
+	if err := h.bastion.Reserve(tx, m); err != nil {
 		return err
 	}
 	nodes, err := workerNames(tx)
@@ -131,7 +131,7 @@ func finishMemberWork(db *platform.Database, id string, removing bool) error {
 	return err
 }
 
-func (h *memberWorkers) pendingMember(id string) (*members.Identity, error) {
+func (h *memberRunner) pendingMember(id string) (*members.Identity, error) {
 	tx, err := h.DB.SQL.Begin()
 	if err != nil {
 		return nil, err
@@ -149,13 +149,13 @@ func (h *memberWorkers) pendingMember(id string) (*members.Identity, error) {
 	return &m, err
 }
 
-func (h *memberWorkers) provisionMember(ctx context.Context, id string) error {
+func (h *memberRunner) provisionMember(ctx context.Context, id string) error {
 	m, err := h.pendingMember(id)
 	if err != nil || m == nil {
 		return err
 	}
 	name, key, removing := m.Username, m.SSHKey, m.Status == "deleting"
-	accessErr := h.Bastion.Apply(ctx, id, removing)
+	accessErr := h.bastion.Apply(ctx, id, removing)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -227,7 +227,7 @@ func deleteMemberRecords(db *platform.Database, id, name string) error {
 }
 
 // applyMemberNode runs under exclusive member ownership and persists the result before returning.
-func (h *memberWorkers) applyMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) error {
+func (h *memberRunner) applyMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) error {
 	if !removing {
 		if err := h.requireMemberNode(id, nodeID); err != nil {
 			persistErr := nodeTransition(h.DB.SQL.Exec("UPDATE member_node_resources SET state='failed',error=?,updated_at=? WHERE member_id=? AND node_id=? AND state IN ('pending','running')", err.Error(), platform.Now(), id, nodeID))
@@ -289,7 +289,7 @@ type memberNodeResult struct {
 	OK   bool   `json:"ok"`
 }
 
-func (h *memberWorkers) requestMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) (memberNodeResult, error) {
+func (h *memberRunner) requestMemberNode(ctx context.Context, id, nodeID, name, key string, removing bool) (memberNodeResult, error) {
 	method := "PUT"
 	if removing {
 		method = "DELETE"
@@ -322,54 +322,7 @@ func (h *memberWorkers) requestMemberNode(ctx context.Context, id, nodeID, name,
 	return out, e
 }
 
-func (h *memberWorkers) memberResources(id string) (*memberResourceView, error) {
-	v, err := h.readMemberResources(id)
-	if err != nil {
-		return nil, err
-	}
-	nodes := v.Nodes[:0]
-	for _, n := range v.Nodes {
-		if n.Allowed || n.State != "unallocated" {
-			nodes = append(nodes, n)
-		}
-	}
-	v.Nodes = nodes
-	return v, nil
-}
-
-// Keep all node metadata until the caller can determine visibility. Status
-// queries also discover administrator-assigned containers through inventory.
-func (h *memberWorkers) readMemberResources(id string) (*memberResourceView, error) {
-	member, err := members.ReadIdentity(h.DB.SQL, id)
-	if err != nil {
-		return nil, err
-	}
-	permissions, err := h.store.NodePermissions(id)
-	if err != nil {
-		return nil, err
-	}
-	a, err := h.Bastion.Access(id)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := h.DB.SQL.Query(`SELECT n.id,n.name,COALESCE(a.state,'unallocated'),COALESCE(a.container_id,''),COALESCE(a.name,''),COALESCE(a.port,0),n.internal_ip,COALESCE(a.error,''),COALESCE(a.mode,''),COALESCE(a.target_id,''),COALESCE(k.state,''),COALESCE(k.error,'') FROM cluster_nodes n LEFT JOIN member_node_resources a ON a.node_id=n.id AND a.member_id=? LEFT JOIN member_key_sync k ON k.node_id=n.id AND k.member_id=? WHERE n.kind='worker' ORDER BY n.created_at,n.id`, id, id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	v := &memberResourceView{sshKey: member.SSHKey, MemberID: id, Status: member.Status, Access: a, Control: memberControlAccess{StatusURL: memberStatusURL(a)}, Nodes: []memberNodeResource{}}
-	for rows.Next() {
-		var n memberNodeResource
-		if err = rows.Scan(&n.NodeID, &n.NodeName, &n.State, &n.ContainerID, &n.Name, &n.Port, &n.InternalIP, &n.Error, &n.Mode, &n.TargetID, &n.KeyState, &n.KeyError); err != nil {
-			return nil, err
-		}
-		n.Allowed = permissions.Allows(n.NodeID)
-		v.Nodes = append(v.Nodes, n)
-	}
-	return v, rows.Err()
-}
-
-func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.Request, id, action string, admin bool, actor string) (int, any, error) {
+func (h *memberPortal) dispatchMemberResource(w http.ResponseWriter, r *http.Request, id, action string, admin bool, actor string) (int, any, error) {
 	if action == "resources" && r.Method == "GET" {
 		v, e := h.memberResources(id)
 		return 200, v, e
@@ -379,22 +332,26 @@ func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
 	var req members.ContainerChoice
-	ctx, err := h.beginMemberRequest(w, r, id, &req)
+	var body any = &struct{}{}
+	if action == "containers" {
+		body = &req
+	}
+	ctx, err := h.provision.beginMemberRequest(w, r, id, body)
 	if err != nil {
 		return 0, nil, err
 	}
 	code := http.StatusOK
 	if action == "retry" {
 		code = http.StatusAccepted
-		defer h.wakeProvision()
+		defer h.provision.wakeProvision()
 	}
-	defer h.endMember(id)
-	member, err := members.ReadIdentity(h.DB.SQL, id)
+	defer h.provision.endMember(id)
+	member, err := members.ReadIdentity(h.provision.runner.DB.SQL, id)
 	if err != nil {
 		return 0, nil, err
 	}
 	if remove {
-		if err := h.submit(ctx, memberJob{action: removeMember, id: id, actor: actor}); err != nil {
+		if err := h.provision.removeMember(ctx, id, actor); err != nil {
 			return 0, nil, err
 		}
 		return 200, map[string]bool{"ok": true}, nil
@@ -404,7 +361,7 @@ func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.
 	}
 	switch {
 	case action == "retry":
-		err = h.submit(ctx, memberJob{action: retryResources, id: id, actor: actor})
+		err = h.provision.retryMemberResources(ctx, id, actor)
 	case admin && action == "token":
 		token, err := h.Members.RotateResourceToken(id, actor)
 		if err != nil {
@@ -412,7 +369,7 @@ func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.
 		}
 		return 200, map[string]string{"resource_token": token}, nil
 	case action == "containers":
-		err = h.submit(ctx, memberJob{action: assignContainer, id: id, actor: actor, choice: req})
+		err = h.provision.assignContainer(ctx, id, actor, req)
 	default:
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
@@ -423,7 +380,7 @@ func (h *memberProvision) dispatchMemberResource(w http.ResponseWriter, r *http.
 	return code, v, err
 }
 
-func (h *memberWorkers) retryMember(id, actor string) error {
+func (h *memberRunner) retryMember(id, actor string) error {
 	return h.DB.Transaction(func(tx *sql.Tx) error {
 		if err := reserveNode(tx, id, members.ContainerChoice{}); err != nil {
 			return err
@@ -435,8 +392,8 @@ func (h *memberWorkers) retryMember(id, actor string) error {
 	})
 }
 
-func (h *memberWorkers) deleteMember(ctx context.Context, id, actor string) error {
-	err := h.DB.Transaction(func(tx *sql.Tx) error {
+func (h *memberRunner) reserveDeleteMember(id, actor string) error {
+	return h.DB.Transaction(func(tx *sql.Tx) error {
 		member, err := members.Lookup(tx, id)
 		if err != nil {
 			return err
@@ -469,16 +426,19 @@ func (h *memberWorkers) deleteMember(ctx context.Context, id, actor string) erro
 		_, err = queueMemberWork(tx, id)
 		return err
 	})
-	if err != nil {
+}
+
+func (p *memberProvision) removeMember(ctx context.Context, id, actor string) error {
+	if err := p.commands.submit(ctx, &memberCommand{action: beginDelete, id: id, actor: actor}); err != nil {
 		return err
 	}
-	if err := h.provisionMember(ctx, id); err != nil {
+	if err := p.executor.submit(p.runner, memberExecTask{ctx: ctx, id: id}); err != nil {
 		return httpapi.NewError(409, "删除使用者未完成，请处理后重试: "+err.Error())
 	}
 	return nil
 }
 
-func (h *memberWorkers) checkContainerChoice(ctx context.Context, id string, req members.ContainerChoice) (bool, error) {
+func (h *memberRunner) checkContainerChoice(ctx context.Context, id string, req members.ContainerChoice) (bool, error) {
 	if err := h.requireMemberNode(id, req.NodeID); err != nil {
 		return false, err
 	}
@@ -510,17 +470,21 @@ func (h *memberWorkers) checkContainerChoice(ctx context.Context, id string, req
 	return false, err
 }
 
-func (h *memberWorkers) assignMemberContainer(ctx context.Context, id, actor string, req members.ContainerChoice) error {
-	ready, err := h.checkContainerChoice(ctx, id, req)
+func (p *memberProvision) assignContainer(ctx context.Context, id, actor string, req members.ContainerChoice) error {
+	ready, err := p.runner.checkContainerChoice(ctx, id, req)
 	if err != nil || ready {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	cmd := &memberCommand{action: reserveContainer, id: id, actor: actor, choice: req}
+	if err = p.commands.submit(ctx, cmd); err != nil {
 		return err
 	}
-	var name, key string
-	var newWork bool
-	err = h.DB.Transaction(func(tx *sql.Tx) error {
+	return p.executor.submit(p.runner, memberExecTask{ctx: ctx, id: id, assignment: &cmd.assignment})
+}
+
+func (h *memberRunner) reserveAssignment(id, actor string, req members.ContainerChoice) (memberAssignment, error) {
+	var assignment memberAssignment
+	err := h.DB.Transaction(func(tx *sql.Tx) error {
 		m, err := members.Lookup(tx, id)
 		if err != nil {
 			return err
@@ -528,29 +492,27 @@ func (h *memberWorkers) assignMemberContainer(ctx context.Context, id, actor str
 		if m.Status != "active" {
 			return httpapi.NewError(409, "使用者正在删除，不能分配新资源")
 		}
-		name, key = m.Username, m.SSHKey
+		assignment.node, assignment.username, assignment.key = req.NodeID, m.Username, m.SSHKey
 		if err := reserveNode(tx, id, req); err != nil {
 			return err
 		}
 		var e error
-		newWork, e = queueMemberWork(tx, id)
+		assignment.newWork, e = queueMemberWork(tx, id)
 		if e != nil {
 			return e
 		}
 		return platform.Audit(tx, actor, "member.container.request", id)
 	})
 	if err != nil {
-		return err
+		return memberAssignment{}, err
 	}
-	err = h.applyMemberNode(ctx, id, req.NodeID, name, key, false)
-	// Do not acknowledge unrelated work that was already pending.
-	if newWork && ctx.Err() == nil {
-		err = errors.Join(err, finishMemberWork(h.DB, id, false))
-	}
-	return err
+	return assignment, nil
 }
 
-func (h *memberProvision) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
+// archcheck:external GET /api/members/me/resources
+// archcheck:external POST /api/members/me/retry
+// archcheck:external POST /api/members/me/containers
+func (h *memberPortal) memberPublic(w http.ResponseWriter, r *http.Request) (int, any, error) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		return 0, nil, httpapi.NewError(401, "请提供本人资源令牌")
@@ -559,7 +521,17 @@ func (h *memberProvision) memberPublic(w http.ResponseWriter, r *http.Request) (
 	if e != nil {
 		return 0, nil, e
 	}
-	return h.dispatchMemberResource(w, r, id, strings.TrimPrefix(r.URL.Path, "/api/members/me/"), false, id)
+	switch {
+	case r.URL.Path == "/api/members/me/resources" && r.Method == http.MethodGet:
+		v, err := h.memberResources(id)
+		return 200, v, err
+	case r.URL.Path == "/api/members/me/retry" && r.Method == http.MethodPost:
+		return h.dispatchMemberResource(w, r, id, "retry", false, id)
+	case r.URL.Path == "/api/members/me/containers" && r.Method == http.MethodPost:
+		return h.dispatchMemberResource(w, r, id, "containers", false, id)
+	default:
+		return 0, nil, httpapi.NewError(404, "接口不存在")
+	}
 }
 
 func memberAdminRoute(path string) (string, string, bool) {

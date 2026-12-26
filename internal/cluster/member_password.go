@@ -18,29 +18,30 @@ type memberPasswordNodeResult struct {
 	containers.PasswordResetResult
 }
 
-func (h *memberProvision) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
+func (h *memberPortal) resetMemberPassword(w http.ResponseWriter, r *http.Request, id string, user platform.User) (int, any, error) {
+	runner := h.provision.runner
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "不支持该方法")
 	}
 	var req struct {
 		Password string `json:"password"`
 	}
-	ctx, err := h.beginMemberRequest(w, r, id, &req)
+	ctx, err := h.provision.beginMemberRequest(w, r, id, &req)
 	if err != nil {
 		return 0, nil, err
 	}
-	defer h.endMember(id)
-	nodes, err := h.nodes("worker")
+	defer h.provision.endMember(id)
+	nodes, err := runner.nodes("worker")
 	if err != nil {
 		return 0, nil, err
 	}
-	store := h.store
+	store := runner.store
 	// Save first: sessions are revoked atomically and future provisioning uses the
 	// new password. Existing container failures are returned explicitly for retry.
 	if err := store.ResetPassword(id, req.Password, user.Username); err != nil {
 		return 0, nil, err
 	}
-	member, err := members.ReadIdentity(h.DB.SQL, id)
+	member, err := members.ReadIdentity(runner.DB.SQL, id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -60,7 +61,7 @@ func (h *memberProvision) resetMemberPassword(w http.ResponseWriter, r *http.Req
 				result.Errors = append(result.Errors, "节点密码重置超时，结果未确认，请使用相同密码重试")
 				return
 			}
-			err := h.call(ctx, node, "POST", httpapi.MemberContainerPrefix+id+"/password", map[string]string{"username": member.Username, "password": req.Password}, user, &result.PasswordResetResult)
+			err := runner.call(ctx, node, "POST", httpapi.MemberContainerPrefix+id+"/password", map[string]string{"username": member.Username, "password": req.Password}, user, &result.PasswordResetResult)
 			if err != nil {
 				result.OK = false
 				result.Errors = append(result.Errors, err.Error())

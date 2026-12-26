@@ -25,7 +25,7 @@ import (
 
 type Control struct {
 	*nodeFleet
-	accounts      *memberProvision
+	accounts      *memberPortal
 	links         *linkController
 	Mihomo        *mihomo.Control
 	mihomoLocal   *mihomo.Manager
@@ -63,7 +63,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	h := &Control{nodeFleet: fleet, lockfile: lock}
-	h.accounts, err = newMemberProvision(fleet)
+	h.accounts, err = newMemberPortal(fleet)
 	if err != nil {
 		updateManager.Close()
 		transport.CloseIdleConnections()
@@ -101,7 +101,8 @@ func NewControl(db *platform.Database) (*Control, error) {
 func (h *Control) Close() { h.closeOnce.Do(h.shutdown) }
 
 func (h *Control) shutdown() {
-	h.accounts.stopProvision()
+	h.accounts.provision.stopProvision()
+	h.accounts.provision.runner.bastion.Close()
 	if h.links != nil {
 		h.links.close()
 	}
@@ -148,7 +149,7 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		return h.updateDispatch(w, r, user)
 	}
 	if bastion.IsRoute(r.URL.Path) {
-		return h.accounts.Bastion.Dispatch(w, r, user)
+		return h.accounts.provision.runner.bastion.Dispatch(w, r, user)
 	}
 	if id, action, ok := memberAdminRoute(r.URL.Path); ok {
 		if user.Role != "admin" {
@@ -293,11 +294,11 @@ func proxyOperation(h *Control, w http.ResponseWriter, r *http.Request, user pla
 		}
 	}
 	if owner != "" {
-		member, ctx, err := h.accounts.validateOwner(r.Context(), owner, n.ID)
+		member, ctx, err := h.accounts.provision.validateOwner(r.Context(), owner, n.ID)
 		if err != nil {
 			return err
 		}
-		defer h.accounts.endMember(member)
+		defer h.accounts.provision.endMember(member)
 		r = r.WithContext(ctx)
 	}
 	h.proxy(w, r, n, path, user)

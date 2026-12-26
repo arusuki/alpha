@@ -14,7 +14,8 @@ import (
 )
 
 // Member queries use fixed read-only worker endpoints and per-route query keys.
-func (h *memberProvision) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
+func (h *memberPortal) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
+	runner := h.provision.runner
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
 		return 0, nil, httpapi.NewError(400, resource+"查询参数无效")
@@ -28,7 +29,7 @@ func (h *memberProvision) memberQuery(r *http.Request, user platform.User, token
 	if !identifier.MatchString(id) {
 		return 0, nil, httpapi.NewError(400, "请选择有效的计算节点")
 	}
-	node, err := h.node(id)
+	node, err := runner.node(id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -41,7 +42,7 @@ func (h *memberProvision) memberQuery(r *http.Request, user platform.User, token
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	info, err := h.nodeInfo(ctx, node)
+	info, err := runner.nodeInfo(ctx, node)
 	if err != nil {
 		return 0, nil, httpapi.NewError(502, "节点不可达，暂时无法查询 "+resource)
 	}
@@ -50,17 +51,17 @@ func (h *memberProvision) memberQuery(r *http.Request, user platform.User, token
 	}
 	query.Del("node_id")
 	var overview json.RawMessage
-	if err := h.call(ctx, node, "GET", endpoint+"?"+query.Encode(), nil, user, &overview); err != nil {
+	if err := runner.call(ctx, node, "GET", endpoint+"?"+query.Encode(), nil, user, &overview); err != nil {
 		return 0, nil, err
 	}
-	current, err := members.SessionUser(h.DB.SQL, token)
+	current, err := members.SessionUser(runner.DB.SQL, token)
 	if err != nil {
 		return 0, nil, err
 	}
 	if current.ID != user.ID || current.Username != user.Username {
 		return 0, nil, httpapi.NewError(401, "登录已失效，请重新输入密码")
 	}
-	active, err := h.node(node.ID)
+	active, err := runner.node(node.ID)
 	if err != nil {
 		return 0, nil, err
 	}

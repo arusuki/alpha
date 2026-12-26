@@ -18,15 +18,16 @@ func (h *Control) RegistryDispatch(ctx context.Context, req registry.Request) (a
 	return h.accounts.registryRequest(ctx, req)
 }
 
-func (h *memberProvision) registryRequest(ctx context.Context, req registry.Request) (any, error) {
+func (h *memberPortal) registryRequest(ctx context.Context, req registry.Request) (any, error) {
+	runner := h.provision.runner
 	switch req.Action {
 	case "validate":
-		if _, err := h.store.InvitationPermissions(req.Invitation); err != nil {
+		if _, err := runner.store.InvitationPermissions(req.Invitation); err != nil {
 			return nil, err
 		}
-		return h.store.Schema()
+		return runner.store.Schema()
 	case "options":
-		permissions, err := h.store.InvitationPermissions(req.Invitation)
+		permissions, err := runner.store.InvitationPermissions(req.Invitation)
 		if err != nil {
 			return nil, err
 		}
@@ -58,16 +59,16 @@ func (h *memberProvision) registryRequest(ctx context.Context, req registry.Requ
 			return nil, err
 		}
 		if req.Action == "retry" {
-			run, err := h.beginMember(ctx, id)
+			run, err := h.provision.beginMember(ctx, id)
 			if err != nil {
 				return nil, err
 			}
-			defer h.wakeProvision()
-			defer h.endMember(id)
+			defer h.provision.wakeProvision()
+			defer h.provision.endMember(id)
 			if current, err := h.Members.ResourceTokenOwner(req.Token); err != nil || current != id {
 				return nil, httpapi.NewError(401, "使用者令牌已失效")
 			}
-			if err := h.submit(run, memberJob{action: retryResources, id: id, actor: id}); err != nil {
+			if err := h.provision.retryMemberResources(run, id, id); err != nil {
 				return nil, err
 			}
 		}

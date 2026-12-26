@@ -106,8 +106,8 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 			close(release)
 		}
 	}()
-	f.control.accounts.Bastion.Tailscale = registryNetwork{release}
-	f.control.accounts.Bastion.RemoteCommand = func(_ context.Context, _ bastion.ShareNode, req bastion.CommandRequest) (bastion.CommandReply, error) {
+	f.control.accounts.provision.runner.bastion.Tailscale = registryNetwork{release}
+	f.control.accounts.provision.runner.bastion.RemoteCommand = func(_ context.Context, _ bastion.ShareNode, req bastion.CommandRequest) (bastion.CommandReply, error) {
 		if req.Operation != "ensure" || len(req.Keys) != 1 {
 			t.Errorf("unexpected key operation %s", req.Operation)
 		}

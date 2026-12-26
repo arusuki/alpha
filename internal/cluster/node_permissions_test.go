@@ -31,7 +31,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	add(t, f, a, as, "Allowed")
 	b, bs := worker(t, strings.Repeat("b", 32), Inventory{}, module)
 	add(t, f, b, bs, "Forbidden")
-	store := f.control.accounts.store
+	store := f.control.accounts.provision.runner.store
 	p := members.NodePermissions{NodeIDs: []string{a.ID}}
 	invite, err := store.CreateInvitation("limited", 2, "admin", p)
 	if err != nil {
@@ -57,7 +57,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 			choice.ContainerID = strings.Repeat("d", 64)
 		}
 		req.Containers = []members.ContainerChoice{choice}
-		if _, err = store.RegisterWith(req, f.control.accounts.reserveRegistration); err == nil {
+		if _, err = store.RegisterWith(req, f.control.accounts.provision.runner.reserveRegistration); err == nil {
 			t.Fatal("registered unauthorized node", mode)
 		}
 	}
@@ -104,7 +104,7 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{NodeIDs: []string{}}), 500)
-	if err := f.control.accounts.requireMemberNode(m.ID, a.ID); err != nil {
+	if err := f.control.accounts.provision.runner.requireMemberNode(m.ID, a.ID); err != nil {
 		t.Fatal("rolled-back permission write took effect", err)
 	}
 	if _, err = f.db.SQL.Exec("DROP TRIGGER reject_permission_audit"); err != nil {
@@ -122,11 +122,11 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 	if _, err = f.db.SQL.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,?,'pending',?)", m.ID, b.ID, platform.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.control.accounts.beginMember(t.Context(), m.ID); err != nil {
+	if _, err := f.control.accounts.provision.beginMember(t.Context(), m.ID); err != nil {
 		t.Fatal(err)
 	}
-	err = f.control.accounts.applyMemberNode(context.Background(), m.ID, b.ID, "alice", resourceTestKey, false)
-	f.control.accounts.endMember(m.ID)
+	err = f.control.accounts.provision.runner.applyMemberNode(context.Background(), m.ID, b.ID, "alice", resourceTestKey, false)
+	f.control.accounts.provision.endMember(m.ID)
 	if err == nil || allocations.Load() != 1 {
 		t.Fatal("revoked queued allocation reached worker", err)
 	}
@@ -135,21 +135,21 @@ func TestInvitationNodePermissionsAndDeferredContainers(t *testing.T) {
 		t.Fatal("revoked work was not marked failed", err)
 	}
 	requireStatus(t, f.request(t, "PUT", path, members.NodePermissions{AllNodes: true, NodeIDs: []string{}}), 200)
-	if err = f.control.accounts.requireMemberNode(m.ID, b.ID); err != nil {
+	if err = f.control.accounts.provision.runner.requireMemberNode(m.ID, b.ID); err != nil {
 		t.Fatal("grant did not take effect", err)
 	}
 	// Invitation permissions are copied at registration, independently of later edits or deletion.
 	if err = store.DeleteInvitation(invite.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err = f.control.accounts.requireMemberNode(m.ID, b.ID); err != nil {
+	if err = f.control.accounts.provision.runner.requireMemberNode(m.ID, b.ID); err != nil {
 		t.Fatal("invitation deletion removed member permissions", err)
 	}
 }
 
 func TestRegistrationWithNoAuthorizedNodes(t *testing.T) {
 	f := setup(t)
-	store := f.control.accounts.store
+	store := f.control.accounts.provision.runner.store
 	i, err := store.CreateInvitation("no containers", 1, "admin", members.NodePermissions{NodeIDs: []string{}})
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestPermissionDirectoryRejectsRegistryAndShowsRemovedWorker(t *testing.T) {
 	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,'unused',0,'registry','')", registryID, "never-a-worker", "http://127.0.0.1:1"); err != nil {
 		t.Fatal(err)
 	}
-	store := f.control.accounts.store
+	store := f.control.accounts.provision.runner.store
 	if _, err := store.CreateInvitation("invalid", 1, "admin", members.NodePermissions{NodeIDs: []string{registryID}}); err == nil {
 		t.Fatal("granted a registry as worker")
 	}

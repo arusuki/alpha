@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
@@ -42,50 +41,49 @@ type memberDirectory interface {
 	ReplaceSSHKeys(*sql.Tx, string, string) (string, string, error)
 }
 
-type accessPool struct {
-	directory     memberDirectory
-	RemoteCommand func(context.Context, ShareNode, CommandRequest) (CommandReply, error)
-	DB            *platform.Database
-	Tailscale     Network
-	accessJobs    accessQueue
-	removing      sync.Map // share ID -> keys being removed by its sole queue consumer
-}
+type remoteCommand func(context.Context, ShareNode, CommandRequest) (CommandReply, error)
 
 type Handler struct {
-	accessPool
-	mu           sync.Mutex
-	sshConfig    atomic.Pointer[sshSettings]
-	sshConfigErr error
+	DB            *platform.Database
+	Tailscale     Network
+	RemoteCommand remoteCommand
+	mu            sync.Mutex
+	ssh           *sshStore
+	keys          keyPool
+	accessJobs    accessQueue
 }
 
-func NewHandler(db *platform.Database, directory memberDirectory) *Handler {
-	h := &Handler{accessPool: accessPool{DB: db, directory: directory, Tailscale: tailscale.NewHandler(db, requireEmptyPool)}}
-	cfg, err := h.sshSettings()
-	h.sshConfigErr = err
-	if err == nil {
-		h.sshConfig.Store(&cfg)
+func NewHandler(db *platform.Database, directory memberDirectory) (*Handler, error) {
+	h := &Handler{DB: db, Tailscale: tailscale.NewHandler(db, requireEmptyPool), keys: keyPool{db: db, directory: directory}}
+	h.ssh = &sshStore{db: db, mu: &h.mu}
+	cfg, err := h.ssh.settings()
+	if err != nil {
+		return nil, err
 	}
-	h.RemoteCommand = h.sshCommand
-	return h
+	h.ssh.config.Store(&cfg)
+	h.RemoteCommand = h.ssh.command
+	return h, nil
 }
+
+func (h *Handler) Close() { h.accessJobs.close() }
 
 func IsRoute(path string) bool {
 	return strings.HasPrefix(path, "/api/bastion/") || tailscale.IsRoute(path)
 }
 
-func (h *accessPool) Reserve(tx *sql.Tx, m members.Member) error {
+func (h *Handler) Reserve(tx *sql.Tx, m members.Member) error {
 	if err := queueKeySync(tx, m.ID); err != nil {
 		return err
 	}
 	return h.allocate(tx, m.ID)
 }
 
-func (h *accessPool) allocate(tx *sql.Tx, id string) error {
+func (h *Handler) allocate(tx *sql.Tx, id string) error {
 	_, err := tx.Exec(`UPDATE member_access SET tailscale_id=COALESCE(tailscale_id,(SELECT b.id FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id WHERE b.enabled=1 GROUP BY b.id ORDER BY count(a.member_id),b.id LIMIT 1)) WHERE member_id=?`, id)
 	if err != nil {
 		return err
 	}
-	return h.checkKeyRemoval(tx, id)
+	return h.keys.checkKeyRemoval(tx, id)
 }
 
 type Access struct {
@@ -103,7 +101,7 @@ type Access struct {
 	StatusPort   int    `json:"status_port"`
 }
 
-func (h *accessPool) Access(id string) (Access, error) {
+func (h *Handler) Access(id string) (Access, error) {
 	var a Access
 	tx, err := h.DB.SQL.Begin()
 	if err != nil {
@@ -114,7 +112,7 @@ func (h *accessPool) Access(id string) (Access, error) {
 	if err != nil {
 		return a, err
 	}
-	m, err := h.accessMember(tx, id)
+	m, err := h.keys.accessMember(tx, id)
 	a.Username = m.Username
 	return a, err
 }
@@ -123,9 +121,6 @@ func (h *Handler) Apply(ctx context.Context, id string, remove bool) error {
 	action := revokeAccess
 	if !remove {
 		action = publishAccess
-		if err := h.DB.Transaction(func(tx *sql.Tx) error { return h.allocate(tx, id) }); err != nil {
-			return err
-		}
 	}
 	return h.accessJobs.submit(h, accessTask{ctx: ctx, id: id, action: action})
 }
@@ -138,7 +133,7 @@ func (h *Handler) applyAccess(ctx context.Context, a Access, remove bool) error 
 		problems = append(problems, err.Error())
 	}
 	if a.KeyState != "deleted" && (remove || a.KeyState != "ready") {
-		if err = h.syncNodeKeys(ctx, a.TailscaleID, id, remove); err != nil {
+		if err = h.keys.syncNode(ctx, h.RemoteCommand, a.TailscaleID, id, remove); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
@@ -222,7 +217,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/bastion/ssh") {
-		return h.dispatchSSH(w, r, u)
+		return h.ssh.dispatch(w, r, u)
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/bastion/keys/") {
 		return h.dispatchKeys(w, r, u.Username)
@@ -271,18 +266,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, u platform.Us
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
-func (h *accessPool) accessMember(tx *sql.Tx, id string) (members.Member, error) {
-	list, err := h.directory.AccessMembers(tx, []string{id})
-	if err != nil {
-		return members.Member{}, err
-	}
-	if len(list) != 1 {
-		return members.Member{}, sql.ErrNoRows
-	}
-	return list[0], nil
-}
-
-func (h *accessPool) assignments() ([]map[string]any, error) {
+func (h *Handler) assignments() ([]map[string]any, error) {
 	tx, err := h.DB.SQL.Begin()
 	if err != nil {
 		return nil, err
@@ -300,7 +284,7 @@ func (h *accessPool) assignments() ([]map[string]any, error) {
 		byID[id] = row
 		delete(row, "invite_before")
 	}
-	list, err := h.directory.AccessMembers(tx, ids)
+	list, err := h.keys.directory.AccessMembers(tx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +297,7 @@ func (h *accessPool) assignments() ([]map[string]any, error) {
 	return rows, nil
 }
 
-func (h *accessPool) resources(ctx context.Context) (int, any, error) {
+func (h *Handler) resources(ctx context.Context) (int, any, error) {
 	t, e := platform.Rows(h.DB.SQL.Query("SELECT b.*,count(a.member_id) AS member_count FROM bastion_tailscale b LEFT JOIN member_access a ON a.tailscale_id=b.id GROUP BY b.id ORDER BY b.name"))
 	if e != nil {
 		return 0, nil, e
@@ -322,7 +306,7 @@ func (h *accessPool) resources(ctx context.Context) (int, any, error) {
 	if e != nil {
 		return 0, nil, e
 	}
-	keys, problem, poolErr := h.keyPool(ctx)
+	keys, problem, poolErr := h.keys.inspectAll(ctx, h.RemoteCommand)
 	if poolErr != nil {
 		return 0, nil, poolErr
 	}

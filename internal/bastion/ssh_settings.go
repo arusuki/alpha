@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,6 +24,12 @@ import (
 	"project-alpha/internal/platform"
 	"project-alpha/internal/sshkeys"
 )
+
+type sshStore struct {
+	db     *platform.Database
+	mu     *sync.Mutex // share membership and active identity commit together
+	config atomic.Pointer[sshSettings]
+}
 
 type sshSettings struct {
 	Revision     int64  `json:"revision"`
@@ -33,9 +42,9 @@ type sshIdentity struct {
 	Fingerprint  string `json:"fingerprint"`
 }
 
-func (h *Handler) sshSettings() (sshSettings, error) {
+func (h *sshStore) settings() (sshSettings, error) {
 	var cfg sshSettings
-	err := h.DB.SQL.QueryRow("SELECT revision,identity_file FROM bastion_ssh_settings WHERE id=1").Scan(&cfg.Revision, &cfg.IdentityFile)
+	err := h.db.SQL.QueryRow("SELECT revision,identity_file FROM bastion_ssh_settings WHERE id=1").Scan(&cfg.Revision, &cfg.IdentityFile)
 	return cfg, err
 }
 
@@ -88,12 +97,12 @@ func inspectIdentity(ctx context.Context, path string) (sshIdentity, error) {
 	return identity, nil
 }
 
-func (h *Handler) identityDirectory() string {
-	return filepath.Join(h.DB.Directory, "control-ssh")
+func (h *sshStore) identityDirectory() string {
+	return filepath.Join(h.db.Directory, "control-ssh")
 }
 
 // Only identities in the managed key directory can be selected or used.
-func (h *Handler) checkManagedIdentity(path string) error {
+func (h *sshStore) checkManagedIdentity(path string) error {
 	root := h.identityDirectory()
 	directory := filepath.Dir(path)
 	if path == "" || filepath.Base(path) != "id_ed25519" || filepath.Dir(directory) != root || filepath.Clean(path) != path {
@@ -114,14 +123,16 @@ func (h *Handler) checkManagedIdentity(path string) error {
 	return checkPrivateIdentity(path)
 }
 
-func (h *Handler) inspectManagedIdentity(ctx context.Context, path string) (sshIdentity, error) {
+func (h *sshStore) inspectManagedIdentity(ctx context.Context, path string) (sshIdentity, error) {
 	if err := h.checkManagedIdentity(path); err != nil {
 		return sshIdentity{}, err
 	}
 	return inspectIdentity(ctx, path)
 }
 
-func (h *Handler) availableIdentities() []string {
+func (h *sshStore) availableIdentities() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	result := []string{}
 	entries, _ := os.ReadDir(h.identityDirectory())
 	for _, entry := range entries {
@@ -134,8 +145,8 @@ func (h *Handler) availableIdentities() []string {
 	return result
 }
 
-func (h *Handler) publicSSHSettings(ctx context.Context) (any, error) {
-	cfg, err := h.sshSettings()
+func (h *sshStore) publicSettings(ctx context.Context) (any, error) {
+	cfg, err := h.settings()
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +169,8 @@ func (h *Handler) publicSSHSettings(ctx context.Context) (any, error) {
 	return result, nil
 }
 
-func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor string) error {
-	old, err := h.sshSettings()
+func (h *sshStore) saveSettings(ctx context.Context, cfg sshSettings, actor string) error {
+	old, err := h.settings()
 	if err != nil {
 		return err
 	}
@@ -181,13 +192,13 @@ func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor st
 	if cfg.IdentityFile != old.IdentityFile {
 		ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 		defer cancel()
-		nodes, err = h.shares()
+		nodes, err = listShares(h.db.SQL)
 		if err != nil {
 			return err
 		}
 		// Disabled nodes may still have members, so check every configured node.
 		for _, node := range nodes {
-			if _, err = h.sshCommandWithIdentity(ctx, node, CommandRequest{Operation: "inspect"}, cfg.IdentityFile); err != nil {
+			if _, err = h.commandWithIdentity(ctx, node, CommandRequest{Operation: "inspect"}, cfg.IdentityFile); err != nil {
 				return httpapi.NewError(409, fmt.Sprintf("SSH 配置未保存：分享节点 %s 校验失败。请先在所有 share node 授权候选公钥并核对主机信任：%v", node.Name, err))
 			}
 		}
@@ -195,7 +206,7 @@ func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor st
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if cfg.IdentityFile != old.IdentityFile {
-		current, err := h.shares()
+		current, err := listShares(h.db.SQL)
 		if err != nil {
 			return err
 		}
@@ -213,7 +224,7 @@ func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor st
 	if !os.SameFile(before, current) || before.Size() != current.Size() || !before.ModTime().Equal(current.ModTime()) {
 		return httpapi.NewError(409, "校验期间 SSH 身份已变化，请重新载入")
 	}
-	err = h.DB.Transaction(func(tx *sql.Tx) error {
+	err = h.db.Transaction(func(tx *sql.Tx) error {
 		result, err := tx.Exec("UPDATE bastion_ssh_settings SET identity_file=?,revision=revision+1 WHERE id=1 AND revision=?", cfg.IdentityFile, cfg.Revision)
 		if err != nil {
 			return err
@@ -227,43 +238,43 @@ func (h *Handler) saveSSHSettings(ctx context.Context, cfg sshSettings, actor st
 	})
 	if err == nil {
 		cfg.Revision++
-		h.sshConfig.Store(&cfg)
+		h.config.Store(&cfg)
 	}
 	return err
 }
 
 var identityName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$`)
 
-func (h *Handler) generateIdentity(ctx context.Context, name, actor string) (sshIdentity, error) {
+func (h *sshStore) managedRoot() (string, error) {
+	root := h.identityDirectory()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || owner.Uid != uint32(os.Geteuid()) {
+		return "", httpapi.NewError(400, "control-ssh 需为总控服务用户持有的 0700 目录，不能是符号链接")
+	}
+	return root, nil
+}
+
+func (h *sshStore) generateIdentity(ctx context.Context, name, actor string) (sshIdentity, error) {
 	var identity sshIdentity
 	if !identityName.MatchString(name) {
 		return identity, httpapi.NewError(400, "密钥名称需为 1–48 位字母、数字、下划线或连字符，以字母或数字开头")
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	root := h.identityDirectory()
-	if err := os.MkdirAll(root, 0o700); err != nil {
+	if _, err := h.managedRoot(); err != nil {
 		return identity, err
 	}
-	info, err := os.Lstat(root)
+	stage, err := os.MkdirTemp(h.db.Directory, ".control-ssh-staging-*")
 	if err != nil {
 		return identity, err
 	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || owner.Uid != uint32(os.Geteuid()) {
-		return identity, httpapi.NewError(400, "control-ssh 需为总控服务用户持有的 0700 目录，不能是符号链接")
-	}
-	directory, err := os.MkdirTemp(root, name+"-")
-	if err != nil {
-		return identity, err
-	}
-	complete := false
-	defer func() {
-		if !complete {
-			_ = os.RemoveAll(directory)
-		}
-	}()
-	path := filepath.Join(directory, "id_ed25519")
+	defer os.RemoveAll(stage)
+	path := filepath.Join(stage, "id_ed25519")
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "project-alpha-control:"+name, "-f", path)
@@ -274,14 +285,29 @@ func (h *Handler) generateIdentity(ctx context.Context, name, actor string) (ssh
 	if err != nil {
 		return identity, err
 	}
-	if err = h.DB.Audit(actor, "bastion.ssh.generate", path); err != nil {
-		return identity, err
-	}
-	complete = true
-	return identity, nil
+	identity.IdentityFile, err = h.publishIdentity(stage, name, actor)
+	return identity, err
 }
 
-func (h *Handler) deleteIdentity(path, actor string) error {
+func (h *sshStore) publishIdentity(stage, name, actor string) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	root, err := h.managedRoot()
+	if err != nil {
+		return "", err
+	}
+	directory := filepath.Join(root, name+"-"+platform.RandomHex(12))
+	if err = os.Rename(stage, directory); err != nil {
+		return "", err
+	}
+	path := filepath.Join(directory, "id_ed25519")
+	if err = h.db.Audit(actor, "bastion.ssh.generate", path); err != nil {
+		return "", errors.Join(err, os.RemoveAll(directory))
+	}
+	return path, nil
+}
+
+func (h *sshStore) deleteIdentity(path, actor string) error {
 	path, err := identityPath(path)
 	if err != nil {
 		return err
@@ -293,7 +319,7 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	cfg, err := h.sshSettings()
+	cfg, err := h.settings()
 	if err != nil {
 		return err
 	}
@@ -331,7 +357,7 @@ func (h *Handler) deleteIdentity(path, actor string) error {
 	if err = os.Remove(directory); err != nil {
 		return err
 	}
-	return h.DB.Audit(actor, "bastion.ssh.delete", path)
+	return h.db.Audit(actor, "bastion.ssh.delete", path)
 }
 
 func checkIdentityFiles(files *os.Root, activePath string) error {
@@ -364,7 +390,7 @@ func checkIdentityFiles(files *os.Root, activePath string) error {
 	return nil
 }
 
-func (h *Handler) dispatchSSH(w http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
+func (h *sshStore) dispatch(w http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
 	switch {
 	case r.URL.Path == "/api/bastion/ssh/identity" && r.Method == "DELETE":
 		var req struct {
@@ -376,7 +402,7 @@ func (h *Handler) dispatchSSH(w http.ResponseWriter, r *http.Request, u platform
 		err := h.deleteIdentity(req.IdentityFile, u.Username)
 		return 200, map[string]any{"ok": true}, err
 	case r.URL.Path == "/api/bastion/ssh" && r.Method == "GET":
-		value, err := h.publicSSHSettings(r.Context())
+		value, err := h.publicSettings(r.Context())
 		return 200, value, err
 	case r.URL.Path == "/api/bastion/ssh" && r.Method == "PUT":
 		var req struct {
@@ -390,10 +416,10 @@ func (h *Handler) dispatchSSH(w http.ResponseWriter, r *http.Request, u platform
 			return 0, nil, httpapi.NewError(400, "需提供总控 SSH 配置版本和已创建密钥的 identity_file")
 		}
 		cfg := sshSettings{Revision: req.Revision, IdentityFile: *req.IdentityFile}
-		if err := h.saveSSHSettings(r.Context(), cfg, u.Username); err != nil {
+		if err := h.saveSettings(r.Context(), cfg, u.Username); err != nil {
 			return 0, nil, err
 		}
-		value, err := h.publicSSHSettings(r.Context())
+		value, err := h.publicSettings(r.Context())
 		return 200, value, err
 	case r.URL.Path == "/api/bastion/ssh/public-key" && r.Method == "GET":
 		path, err := identityPath(r.URL.Query().Get("identity_file"))

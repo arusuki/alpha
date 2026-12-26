@@ -186,7 +186,7 @@ func TestMemberSelfServiceRetryIsolationAndUnassign(t *testing.T) {
 		}
 	}
 	requireStatus(t, f.request(t, "GET", "/api/members/"+alice+"/resources", nil), 404)
-	if err := f.control.accounts.provisionMember(context.Background(), alice); err != nil {
+	if err := f.control.accounts.provision.runner.provisionMember(context.Background(), alice); err != nil {
 		t.Fatalf("stale queue entry failed after deletion: %v", err)
 	}
 	response = selfCall(f, "GET", "/api/members/me/resources", bobToken, nil)
@@ -203,7 +203,7 @@ func TestRegistrationReservesResourcesAtomically(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.reserveRegistration)
+	_, e = store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: i.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.provision.runner.reserveRegistration)
 	if e == nil {
 		t.Fatal("expected failure")
 	}
@@ -247,12 +247,12 @@ func TestMemberDeletionIncludesWorkersWithoutProvisioningSlots(t *testing.T) {
 
 func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	f := setup(t)
-	f.control.accounts.stopProvision()
+	f.control.accounts.provision.stopProvision()
 	// An interrupted pending item must survive close/reopen. No external resources
 	// are needed to verify that failures become explicit and the unique slot stays.
 	store := &members.Store{Database: f.db}
 	invite, _ := store.CreateInvitation("restart", 1, "admin", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
-	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.reserveRegistration)
+	m, e := store.RegisterWith(members.Registration{Containers: registrationChoices(t, f), Password: "Member-password-123", Username: "alice", SSHKey: resourceTestKey, InvitationCode: invite.Code, SchemaRevision: 1, Profile: map[string]json.RawMessage{}}, f.control.accounts.provision.runner.reserveRegistration)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -267,7 +267,7 @@ func TestInterruptedQueueRestartsWithoutDuplicatingNodeSlots(t *testing.T) {
 	defer next.Close()
 	f.control = next
 	awaitIdle(t, f, m.ID)
-	a, e := next.accounts.Bastion.Access(m.ID)
+	a, e := next.accounts.provision.runner.bastion.Access(m.ID)
 	if e != nil || a.InviteState != "unknown" {
 		t.Fatalf("%+v %v", a, e)
 	}
@@ -315,14 +315,14 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	f := setup(t)
 	id, _ := registerResource(t, f, "alice")
 	awaitIdle(t, f, id)
-	f.control.accounts.stopProvision()
+	f.control.accounts.provision.stopProvision()
 	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES('node','node','http://localhost','token',0,'worker','10.0.0.1'); INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Transaction(resumeProvision); err == nil {
 		t.Fatal("failed queue write accepted")
 	}
-	a, err := f.control.accounts.Bastion.Access(id)
+	a, err := f.control.accounts.provision.runner.bastion.Access(id)
 	if err != nil || a.InviteState != "creating" {
 		t.Fatal("partial recovery", a, err)
 	}
@@ -338,7 +338,7 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	if err = f.db.SQL.QueryRow("SELECT pending FROM member_work WHERE member_id=?", id).Scan(&pending); err != nil || pending != 1 {
 		t.Fatal(pending, err)
 	}
-	a, err = f.control.accounts.Bastion.Access(id)
+	a, err = f.control.accounts.provision.runner.bastion.Access(id)
 	if err != nil || a.InviteState != "unknown" {
 		t.Fatal(a, err)
 	}
@@ -441,7 +441,7 @@ func TestBackgroundRetryIsolatesMembers(t *testing.T) {
 	if _, err := f.control.RegistryDispatch(t.Context(), registry.Request{Action: "retry", Token: token}); !errors.As(err, &conflict) || conflict.Status != 409 {
 		t.Fatal("registry bypassed active member", err)
 	}
-	f.control.accounts.wakeProvision()
+	f.control.accounts.provision.wakeProvision()
 	requireStatus(t, f.request(t, "DELETE", "/api/members/"+id, map[string]string{}), 409)
 	requireStatus(t, f.request(t, "PUT", "/api/members/"+id+"/node-permissions", members.NodePermissions{NodeIDs: []string{}}), 409)
 	bob, _ := registerResource(t, f, "bob")
@@ -471,16 +471,16 @@ func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
 		return 404, nil, nil
 	}))
 	add(t, f, w, s, "node")
-	ctx, err := f.control.accounts.beginMember(t.Context(), id)
+	ctx, err := f.control.accounts.provision.beginMember(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	func() {
-		defer f.control.accounts.endMember(id)
+		defer f.control.accounts.provision.endMember(id)
 		if _, err := f.db.SQL.Exec("INSERT INTO member_key_sync VALUES(?,?,'pending',''); UPDATE member_work SET pending=1 WHERE member_id=?", id, w.ID, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.control.accounts.submit(ctx, memberJob{id: id, actor: id, action: assignContainer, choice: members.ContainerChoice{NodeID: w.ID, Mode: "create"}}); err != nil {
+		if err := f.control.accounts.provision.assignContainer(ctx, id, id, members.ContainerChoice{NodeID: w.ID, Mode: "create"}); err != nil {
 			t.Fatal(err)
 		}
 		var pending bool
@@ -488,7 +488,7 @@ func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
 			t.Fatal("assignment consumed pending work", pending, err)
 		}
 	}()
-	f.control.accounts.wakeProvision()
+	f.control.accounts.provision.wakeProvision()
 	awaitIdle(t, f, id)
 	if puts.Load() != 1 || patches.Load() != 1 {
 		t.Fatal(puts.Load(), patches.Load())
@@ -631,7 +631,7 @@ func TestAssignmentWriteFailureKeepsWorkRecoverable(t *testing.T) {
 	if _, err := f.db.SQL.Exec("DROP TRIGGER fail_ready"); err != nil {
 		t.Fatal(err)
 	}
-	f.control.accounts.wakeProvision()
+	f.control.accounts.provision.wakeProvision()
 	awaitIdle(t, f, id)
 	awaitResource(t, f, id, w.ID, "ready")
 	before := calls.Load()
@@ -664,7 +664,7 @@ func TestBusyWorkerKeepsAllocationQueued(t *testing.T) {
 		t.Fatal("no attempt")
 	}
 	busy.Store(false)
-	f.control.accounts.wakeProvision()
+	f.control.accounts.provision.wakeProvision()
 	awaitResource(t, f, id, w.ID, "ready")
 	awaitIdle(t, f, id)
 }
@@ -705,4 +705,92 @@ func TestDeleteRollbackRemainsQueued(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("restart did not finish deletion")
+}
+
+func TestSlowBackgroundReconcileDoesNotBlockMemberRequests(t *testing.T) {
+	f := setup(t)
+	id, token := registerResource(t, f, "interactive")
+	awaitIdle(t, f, id)
+	login := statusLogin(t, f, "interactive", "Member-password-123")
+	started := make(chan string, reconcileLimit)
+	release := make(chan struct{})
+	defer close(release)
+	w, s := worker(t, strings.Repeat("a", 32), Inventory{}, moduleFunc(func(_ http.ResponseWriter, r *http.Request, u platform.User) (int, any, error) {
+		if r.Method == "PUT" && strings.HasPrefix(u.Username, "member:slow") {
+			started <- u.ID
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return 0, nil, r.Context().Err()
+			}
+		}
+		return 200, map[string]any{"ok": true, "id": strings.Repeat("e", 64), "name": "ready", "port": 2222}, nil
+	}))
+	add(t, f, w, s, "worker")
+	for i := range reconcileLimit {
+		registerResource(t, f, fmt.Sprintf("slow%d", i))
+	}
+	blocked := map[string]bool{}
+	for range reconcileLimit {
+		select {
+		case member := <-started:
+			blocked[member] = true
+		case <-time.After(5 * time.Second):
+			t.Fatal("background work did not saturate", len(blocked))
+		}
+	}
+	if len(blocked) != reconcileLimit {
+		t.Fatal("a member was scheduled twice", blocked)
+	}
+	post := func(path, token string, body any, status int) {
+		t.Helper()
+		result := make(chan *httptest.ResponseRecorder, 1)
+		go func() { result <- selfCall(f, "POST", path, token, body) }()
+		select {
+		case response := <-result:
+			requireStatus(t, response, status)
+		case <-time.After(5 * time.Second):
+			t.Fatal("request waited for unrelated background work", path)
+		}
+	}
+	invite, err := f.control.accounts.provision.runner.store.CreateInvitation("fresh", 1, "admin", members.NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("/api/members/register", "", map[string]any{"containers": registrationChoices(t, f), "username": "fresh", "ssh_public_key": resourceTestKey, "password": "Member-password-123", "invitation_code": invite.Code, "schema_revision": 1, "profile": map[string]string{}}, 201)
+	post("/api/members/me/retry", token, struct{}{}, 202)
+	post("/api/status/interactive/keys", login, map[string]string{"ssh_public_key": secondMemberKey}, 202)
+	post("/api/members/me/containers", token, map[string]string{"mode": "create", "node_id": w.ID}, 200)
+	awaitResource(t, f, id, w.ID, "ready")
+}
+
+func TestMemberCommandsRequireEmptyObject(t *testing.T) {
+	f := setup(t)
+	id, token := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	payload := map[string]string{"mode": "create"}
+	requireStatus(t, selfCall(f, "POST", "/api/members/me/retry", token, payload), 400)
+	for _, suffix := range []string{"/token", "/retry"} {
+		requireStatus(t, f.request(t, "POST", "/api/members/"+id+suffix, payload), 400)
+	}
+	requireStatus(t, f.request(t, "DELETE", "/api/members/"+id, payload), 400)
+	requireStatus(t, selfCall(f, "GET", "/api/members/me/resources", token, nil), 200)
+}
+
+func TestAssignmentReservationRollbackDoesNotPublish(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	if _, err := f.db.SQL.Exec(`CREATE TRIGGER reject_assignment BEFORE INSERT ON audit WHEN NEW.action='member.container.request' BEGIN SELECT RAISE(ABORT,'audit failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &memberCommand{action: reserveContainer, id: id, actor: id, choice: members.ContainerChoice{Mode: "create", NodeID: "worker"}}
+	err := f.control.accounts.provision.commands.submit(t.Context(), cmd)
+	if err == nil || !strings.Contains(err.Error(), "audit failed") || cmd.assignment != (memberAssignment{}) {
+		t.Fatalf("published rolled-back assignment: %+v %v", cmd.assignment, err)
+	}
+	var count int
+	if err := f.db.SQL.QueryRow("SELECT count(*) FROM member_node_resources WHERE member_id=?", id).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
 }

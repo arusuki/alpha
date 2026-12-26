@@ -11,24 +11,24 @@ import (
 	"project-alpha/internal/platform"
 )
 
-func (h *memberProvision) changeMemberKeys(w http.ResponseWriter, r *http.Request, id string) (int, any, error) {
+func (h *memberPortal) changeMemberKeys(w http.ResponseWriter, r *http.Request, id string) (int, any, error) {
 	var req struct {
 		SSHKey string `json:"ssh_public_key"`
 	}
-	ctx, err := h.beginMemberRequest(w, r, id, &req)
+	ctx, err := h.provision.beginMemberRequest(w, r, id, &req)
 	if err != nil {
 		return 0, nil, err
 	}
-	defer h.wakeProvision()
-	defer h.endMember(id)
-	if err := h.submit(ctx, memberJob{action: changeKeys, id: id, keys: req.SSHKey}); err != nil {
+	defer h.provision.wakeProvision()
+	defer h.provision.endMember(id)
+	if err := h.provision.commands.submit(ctx, &memberCommand{action: changeKeys, id: id, keys: req.SSHKey}); err != nil {
 		return 0, nil, err
 	}
 	return 202, map[string]bool{"ok": true}, nil
 }
 
-func (h *memberWorkers) updateMemberKeys(id, keys string) error {
-	return h.Bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
+func (h *memberRunner) updateMemberKeys(id, keys string) error {
+	return h.bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
 		// Include administrator-assigned containers on workers without a provisioning slot.
 		if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state)
  SELECT ?,id,'pending' FROM cluster_nodes WHERE kind='worker'
@@ -44,7 +44,7 @@ func (h *memberWorkers) updateMemberKeys(id, keys string) error {
 
 // Persist definitive worker failures for manual retry. Return only unfinished
 // deliveries so the member stays queued when a worker is busy or SQLite fails.
-func (h *memberWorkers) syncMemberKeys(ctx context.Context, id, username, keys string) error {
+func (h *memberRunner) syncMemberKeys(ctx context.Context, id, username, keys string) error {
 	rows, err := platform.Rows(h.DB.SQL.Query("SELECT node_id FROM member_key_sync WHERE member_id=? AND state<>'ready'", id))
 	if err != nil {
 		return err

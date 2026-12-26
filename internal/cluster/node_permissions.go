@@ -9,7 +9,7 @@ import (
 	"project-alpha/internal/members"
 )
 
-func (h *memberWorkers) requireMemberNode(memberID, nodeID string) error {
+func (h *memberRunner) requireMemberNode(memberID, nodeID string) error {
 	p, err := h.store.NodePermissions(memberID)
 	if err != nil {
 		return err
@@ -20,20 +20,21 @@ func (h *memberWorkers) requireMemberNode(memberID, nodeID string) error {
 	return nil
 }
 
-func (h *memberProvision) memberNodePermissions(w http.ResponseWriter, r *http.Request, id, actor string) (int, any, error) {
+func (h *memberPortal) memberNodePermissions(w http.ResponseWriter, r *http.Request, id, actor string) (int, any, error) {
+	runner := h.provision.runner
 	if r.Method == "GET" {
-		p, err := h.store.NodePermissions(id)
+		p, err := runner.store.NodePermissions(id)
 		return 200, p, err
 	}
 	if r.Method != "PUT" {
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
 	var p members.NodePermissions
-	if _, err := h.beginMemberRequest(w, r, id, &p); err != nil {
+	if _, err := h.provision.beginMemberRequest(w, r, id, &p); err != nil {
 		return 0, nil, err
 	}
-	defer h.endMember(id)
-	return 200, p, h.store.SetNodePermissions(id, actor, p)
+	defer h.provision.endMember(id)
+	return 200, p, runner.store.SetNodePermissions(id, actor, p)
 }
 
 func workerNames(tx *sql.Tx) (map[string]string, error) {
@@ -54,7 +55,7 @@ func workerNames(tx *sql.Tx) (map[string]string, error) {
 }
 
 func (h *memberProvision) validateOwner(ctx context.Context, owner, nodeID string) (string, context.Context, error) {
-	id, err := members.ActiveOwnerID(h.DB.SQL, owner)
+	id, err := members.ActiveOwnerID(h.runner.DB.SQL, owner)
 	if err != nil {
 		return "", nil, err
 	}
@@ -62,12 +63,12 @@ func (h *memberProvision) validateOwner(ctx context.Context, owner, nodeID strin
 	if err != nil {
 		return "", nil, err
 	}
-	member, err := members.ReadIdentity(h.DB.SQL, id)
+	member, err := members.ReadIdentity(h.runner.DB.SQL, id)
 	if err == nil && member.Status != "active" {
 		err = httpapi.NewError(409, "使用者正在删除")
 	}
 	if err == nil {
-		err = h.requireMemberNode(id, nodeID)
+		err = h.runner.requireMemberNode(id, nodeID)
 	}
 	if err != nil {
 		h.endMember(id)

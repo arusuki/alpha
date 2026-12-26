@@ -345,3 +345,66 @@ func TestIgnoredKeyWriteDoesNotPublishRevocation(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessCloseDrainsAndRejectsAllocation(t *testing.T) {
+	h, _, m := fixture(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	h.RemoteCommand = func(context.Context, ShareNode, CommandRequest) (CommandReply, error) {
+		close(started)
+		<-release
+		return CommandReply{}, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.Apply(t.Context(), m.ID, false) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatal("command failed before delivery", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("delivery not started")
+	}
+	stopped := make(chan struct{})
+	go func() {
+		h.Close()
+		close(stopped)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		h.accessJobs.mu.Lock()
+		closing := h.accessJobs.closed
+		h.accessJobs.mu.Unlock()
+		if closing {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("admission remained open")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case <-stopped:
+		t.Fatal("close returned before delivery")
+	default:
+	}
+	unblock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close did not finish")
+	}
+	if _, err := h.DB.SQL.Exec("UPDATE member_access SET tailscale_id=NULL WHERE member_id=?", m.ID); err != nil {
+		t.Fatal(err)
+	}
+	var api *httpapi.Error
+	if err := h.Apply(t.Context(), m.ID, false); !errors.As(err, &api) || api.Status != 503 {
+		t.Fatalf("admitted after close: %v", err)
+	}
+	if a, err := h.Access(m.ID); err != nil || a.TailscaleID != "" {
+		t.Fatalf("allocated after close: %+v %v", a, err)
+	}
+}

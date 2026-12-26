@@ -57,14 +57,14 @@ func (s *ShareNode) columns() []any {
 	return []any{&s.ID, &s.Name, &s.Enabled, &s.SSHHost, &s.SSHPort, &s.StatusPort, &s.ControlURL}
 }
 
-func (h *accessPool) share(id string) (ShareNode, error) {
+func loadShare(db *sql.DB, id string) (ShareNode, error) {
 	var s ShareNode
-	err := h.DB.SQL.QueryRow(selectShares+" WHERE id=?", id).Scan(s.columns()...)
+	err := db.QueryRow(selectShares+" WHERE id=?", id).Scan(s.columns()...)
 	return s, err
 }
 
-func (h *accessPool) shares() ([]ShareNode, error) {
-	rows, err := h.DB.SQL.Query(selectShares + " ORDER BY id")
+func listShares(db *sql.DB) ([]ShareNode, error) {
+	rows, err := db.Query(selectShares + " ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
@@ -91,8 +91,8 @@ func requireEmptyPool(tx *sql.Tx) error {
 	return nil
 }
 
-func (h *accessPool) requireUnassigned(tx *sql.Tx, id string) error {
-	if _, busy := h.removing.Load(id); busy {
+func (h *Handler) requireUnassigned(tx *sql.Tx, id string) error {
+	if h.keys.isRemoving(id) {
 		return httpapi.NewError(409, "节点正在移除公钥，请稍后重试")
 	}
 	var member string
@@ -107,7 +107,7 @@ func (h *accessPool) requireUnassigned(tx *sql.Tx, id string) error {
 	}
 }
 
-func (h *accessPool) removeShare(id, actor string) error {
+func (h *Handler) removeShare(id, actor string) error {
 	return h.DB.Transaction(func(tx *sql.Tx) error {
 		if err := h.requireUnassigned(tx, id); err != nil {
 			return err
@@ -144,7 +144,7 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 	if req.Enabled == nil {
 		return httpapi.NewError(400, "需提供 enabled")
 	}
-	saved, e := h.share(id)
+	saved, e := loadShare(h.DB.SQL, id)
 	exists := e == nil
 	if e != nil && e != sql.ErrNoRows {
 		return e
@@ -164,7 +164,7 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 		return httpapi.NewError(404, "节点池资源不存在")
 	}
 	checkNode := candidate.Enabled || req.SSHHost != nil || req.SSHPort != nil
-	identity := h.sshConfig.Load()
+	identity := h.ssh.config.Load()
 	var revision int64
 	if checkNode {
 		devices, rev, err := h.Tailscale.Devices(ctx)
@@ -195,11 +195,11 @@ func (h *Handler) updateShare(ctx context.Context, id string, req shareUpdate, a
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	current, err := h.share(id)
+	current, err := loadShare(h.DB.SQL, id)
 	if err != nil && err != sql.ErrNoRows {
 		return err
 	}
-	if current != saved || checkNode && identity != h.sshConfig.Load() {
+	if current != saved || checkNode && identity != h.ssh.config.Load() {
 		return httpapi.NewError(409, "验证期间分享节点或 SSH 配置已修改，请重新载入")
 	}
 	return h.DB.Transaction(func(tx *sql.Tx) error {

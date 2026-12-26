@@ -32,7 +32,7 @@ func (h *Control) registrationLink(w http.ResponseWriter, r *http.Request, n Nod
 	if !registry.ValidPass(pass) || info.RegistrationPath != "/registry/"+pass+"/" {
 		return 0, nil, httpapi.NewError(502, "registry 返回的注册入口格式无效")
 	}
-	code, err := h.accounts.store.InvitationCode(input.InvitationID)
+	code, err := h.accounts.provision.runner.store.InvitationCode(input.InvitationID)
 	if err != nil {
 		return 0, nil, err
 	}

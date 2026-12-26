@@ -1,25 +1,4 @@
 {
-  "jobs.status": {
-    "initial": ["queued"],
-    "transitions": {
-      "queued": ["running", "cancelling", "failed", "interrupted"],
-      "running": ["completed", "cancelling", "failed", "interrupted"],
-      "cancelling": ["cancelled", "interrupted"],
-      "completed": ["queued"],
-      "failed": ["queued"],
-      "cancelled": ["queued"],
-      "interrupted": ["queued"]
-    },
-    "required": {
-      "queued": ["INSERT", "completed", "failed", "cancelled", "interrupted"],
-      "cancelling": ["queued", "running"],
-      "cancelled": ["cancelling"],
-      "running": ["queued"],
-      "failed": ["queued", "running"],
-      "completed": ["running"],
-      "interrupted": ["queued", "running", "cancelling"]
-    }
-  },
   "member_node_resources.state": {
     "initial": ["pending"],
     "transitions": {

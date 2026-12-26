@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
@@ -31,9 +32,43 @@ type accessTask struct {
 }
 
 // One consumer per share orders invitation changes and all remote key writes.
-type accessQueue struct{ platform.WorkQueue[accessTask] }
+type accessQueue struct {
+	platform.WorkQueue[accessTask]
+	mu     sync.Mutex
+	closed bool
+	wg     sync.WaitGroup
+}
+
+func (q *accessQueue) enter() error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return httpapi.NewError(503, "总控正在关闭")
+	}
+	q.wg.Add(1)
+	return nil
+}
+
+func (q *accessQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	q.wg.Wait()
+}
 
 func (q *accessQueue) submit(h *Handler, job accessTask) error {
+	if err := q.enter(); err != nil {
+		return err
+	}
+	defer q.wg.Done()
+	if err := job.ctx.Err(); err != nil {
+		return err
+	}
+	if job.action == publishAccess {
+		if err := h.DB.Transaction(func(tx *sql.Tx) error { return h.allocate(tx, job.id) }); err != nil {
+			return err
+		}
+	}
 	node := job.node
 	if job.action != ensureNodeKeys && job.action != cleanFreeKey {
 		a, err := h.Access(job.id)
@@ -44,12 +79,14 @@ func (q *accessQueue) submit(h *Handler, job accessTask) error {
 	}
 	job.result = make(chan error, 1)
 	if q.Submit(node, job) {
+		q.wg.Add(1)
 		go q.process(h, node)
 	}
 	return <-job.result
 }
 
 func (q *accessQueue) process(h *Handler, node string) {
+	defer q.wg.Done()
 	for {
 		job, ok := q.Next(node)
 		if !ok {
@@ -65,9 +102,9 @@ func (job accessTask) apply(h *Handler, node string) error {
 	}
 	switch job.action {
 	case cleanFreeKey:
-		return h.cleanEntry(job.ctx, node, job.entry, job.actor)
+		return h.keys.cleanEntry(job.ctx, h.RemoteCommand, node, job.entry, job.actor)
 	case ensureNodeKeys:
-		return h.syncNodeKeys(job.ctx, node, "", false)
+		return h.keys.syncNode(job.ctx, h.RemoteCommand, node, "", false)
 	case publishAccess, revokeAccess, reviewInvite:
 	default:
 		return fmt.Errorf("无效的分享节点操作")

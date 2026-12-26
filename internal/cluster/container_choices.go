@@ -20,7 +20,7 @@ type nodeChoices struct {
 	Error      string               `json:"error,omitempty"`
 }
 
-func (h *memberWorkers) containerCandidates(ctx context.Context, node Node, username string) ([]containerCandidate, error) {
+func (h *memberRunner) containerCandidates(ctx context.Context, node Node, username string) ([]containerCandidate, error) {
 	var result struct {
 		Containers []containerCandidate `json:"containers"`
 		Error      string               `json:"error"`
@@ -49,7 +49,7 @@ func (h *memberWorkers) containerCandidates(ctx context.Context, node Node, user
 	return result.Containers, nil
 }
 
-func (h *memberWorkers) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
+func (h *memberRunner) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
 	nodes, err := h.nodes("worker")
 	if err != nil {
 		return nil, err
@@ -90,7 +90,7 @@ func (h *memberWorkers) registrationOptions(ctx context.Context, username string
 	return map[string]any{"nodes": out}, nil
 }
 
-func (h *memberWorkers) checkAdoption(ctx context.Context, node Node, username, memberID, target string) (string, error) {
+func (h *memberRunner) checkAdoption(ctx context.Context, node Node, username, memberID, target string) (string, error) {
 	candidates, err := h.containerCandidates(ctx, node, username)
 	if err != nil {
 		return "", err

@@ -121,15 +121,12 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (h *Handler) sshCommand(ctx context.Context, s ShareNode, req CommandRequest) (CommandReply, error) {
-	if h.sshConfigErr != nil {
-		return CommandReply{}, h.sshConfigErr
-	}
-	cfg := h.sshConfig.Load()
-	return h.sshCommandWithIdentity(ctx, s, req, cfg.IdentityFile)
+func (h *sshStore) command(ctx context.Context, s ShareNode, req CommandRequest) (CommandReply, error) {
+	cfg := h.config.Load()
+	return h.commandWithIdentity(ctx, s, req, cfg.IdentityFile)
 }
 
-func (h *Handler) sshCommandWithIdentity(ctx context.Context, s ShareNode, req CommandRequest, identity string) (CommandReply, error) {
+func (h *sshStore) commandWithIdentity(ctx context.Context, s ShareNode, req CommandRequest, identity string) (CommandReply, error) {
 	var reply CommandReply
 	var validationErr error
 	if req.DiscoverConfig {
