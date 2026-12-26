@@ -11,12 +11,32 @@ import (
 	"strings"
 	"testing"
 
-	"project-alpha/internal/app"
 	"project-alpha/internal/cluster"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 )
+
+// The v53 worker still stored a second owner on managed_containers.
+// Reuse the historical definitions rather than writing to today's read-only view.
+func workerBeforeOwnershipMerge(tx *sql.Tx) error {
+	if err := platform.InstallOwners(tx); err != nil {
+		return err
+	}
+	for _, module := range []string{
+		"v0.8.5/containers", "v0.8.5/container_ownership", "v0.8.5/node_service_settings",
+		"v0.8.5/node_services", "v0.8.5/gpu", "v0.9.0-rc1/interconnect_worker",
+	} {
+		data, err := os.ReadFile(filepath.Join("../../internal/updater/testdata", module+".sql"))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(string(data)); err != nil {
+			return fmt.Errorf("%s: %w", module, err)
+		}
+	}
+	return platform.InitializeIdentity(tx, "worker")
+}
 
 // Exercise the actual binary, including the inherited-lock release entry point.
 func TestDatabaseUpgradeCommand(t *testing.T) {
@@ -29,41 +49,36 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 		t.Fatalf("help schema: %v\n%s", err, help)
 	}
 	const oldest = 49
-	cases := []struct {
+	type upgradeCase struct {
 		role       string
 		initialize func(*sql.Tx) error
 		version    int
 		downgrade  string
 		tables     []string
 		conflict   bool
-	}{
-		{"control", cluster.Initialize, oldest, "", []string{"members", "member_invitations"}, false},
-		{"worker", app.Initialize, oldest, "", []string{"managed_containers", "owners", "member_container_slots"}, false},
-		{"registry", registry.Initialize, oldest, "", []string{"registry_control", "registry_sessions"}, false},
-		{"control", cluster.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"members", "mihomo_runtime"}, true},
-		{"worker", app.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"managed_containers", "mihomo_runtime"}, true},
-		{"registry", registry.Initialize, oldest, "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END", []string{"registry_sessions", "mihomo_runtime"}, true},
 	}
-	// Also exercise the last released schema through both real entry points.
-	for _, tc := range cases {
-		for _, v := range []int{51, 52} {
-			tc.version = v
+	const reject = "CREATE TRIGGER reject_upgrade BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected audit failure'); END"
+	roles := []upgradeCase{
+		{role: "control", initialize: cluster.Initialize, tables: []string{"members", "member_invitations"}},
+		{role: "worker", initialize: workerBeforeOwnershipMerge, tables: []string{"managed_containers", "owners", "member_container_slots", "rootless_container_owners"}},
+		{role: "registry", initialize: registry.Initialize, tables: []string{"registry_control", "registry_sessions"}},
+	}
+	var cases []upgradeCase
+	for _, role := range roles {
+		for _, version := range []int{oldest, 50, 51, 52, 53} {
+			tc := role
+			tc.version = version
+			if tc.role == "worker" && version >= 50 {
+				tc.tables = append(tc.tables, "link_claims")
+			}
+			cases = append(cases, tc)
+			tc.conflict, tc.downgrade = true, reject
+			tc.tables = append(tc.tables, "mihomo_runtime")
 			cases = append(cases, tc)
 		}
-	}
-	// Unsupported versions use ordinary data with a rejected version marker;
-	// no expired schema fixtures or migrations are retained.
-	for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, platform.DatabaseVersion + 1} {
-		for _, role := range []string{"control", "worker", "registry"} {
-			initialize := map[string]func(*sql.Tx) error{"control": cluster.Initialize, "worker": app.Initialize, "registry": registry.Initialize}[role]
-			cases = append(cases, struct {
-				role       string
-				initialize func(*sql.Tx) error
-				version    int
-				downgrade  string
-				tables     []string
-				conflict   bool
-			}{role, initialize, version, "", nil, true})
+		// Rejected markers need ordinary data, not retired schema fixtures.
+		for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, platform.DatabaseVersion + 1} {
+			cases = append(cases, upgradeCase{role: role.role, initialize: role.initialize, version: version, conflict: true})
 		}
 	}
 	for _, entry := range []string{"--database-only", "_migrate"} {
@@ -88,7 +103,9 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 					}
 				case "worker":
 					_, err = db.SQL.Exec(`INSERT INTO managed_containers VALUES(?,'unix:///test.sock','daemon','training','alice','{"port":2222}','fingerprint','create','',1,123);
-INSERT INTO member_container_slots(member_id,username,plan,deleted) VALUES('member','alice','{}',0)`, strings.Repeat("a", 64))
+INSERT INTO member_container_slots(member_id,username,plan,deleted) VALUES('member','alice','{}',0);
+INSERT INTO rootless_container_owners VALUES(?,?,1,'admin');
+INSERT INTO link_claims SELECT id FROM managed_containers`, strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("a", 64))
 				case "registry":
 					_, err = db.SQL.Exec(`INSERT INTO registry_control VALUES(1,'control');
 INSERT INTO registry_sessions VALUES('token','invitation','csrf','resource','{}','pending-registration',0,1234567890)`)
@@ -128,7 +145,7 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 						}
 					}
 				}
-				if tc.version == oldest {
+				if tc.version >= oldest && tc.version <= 50 {
 					switch tc.role {
 					case "worker":
 						_, err = db.SQL.Exec(`DROP TABLE migration_archive;
@@ -166,7 +183,7 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 						tables = append(tables, row["name"].(string))
 					}
 				}
-				if tc.role == "worker" && !unsupported {
+				if tc.role == "worker" && !unsupported && tc.version <= 52 {
 					tables = append(tables, "jobs", "snapshot_records", "snapshot_nodes")
 					if tc.conflict && tc.version < 52 {
 						tables = append(tables, "snapshot_changes")
@@ -242,6 +259,13 @@ INSERT INTO snapshot_changes VALUES('saved-scan','/kept',1);`)
 				}
 				if !tc.conflict {
 					if tc.role == "worker" {
+						if len(read("PRAGMA foreign_key_check")) != 0 ||
+							len(read("SELECT id FROM container_records WHERE name='training'")) != 1 ||
+							len(read("SELECT 1 FROM sqlite_master WHERE type='view' AND name='managed_containers'")) != 1 {
+							t.Fatal("invalid ownership projection or foreign key after upgrade")
+						}
+					}
+					if tc.role == "worker" && tc.version <= 52 {
 						if len(read("SELECT name FROM sqlite_master WHERE name IN ('snapshot_changes','idx_snapshot_changes_revision')")) != 0 ||
 							len(read("SELECT name FROM sqlite_master WHERE name IN ('jobs','snapshot_nodes','snapshot_records','settings')")) != 0 ||
 							tc.version < 52 && (len(read("SELECT data FROM migration_archive WHERE source='snapshot_changes' AND json_extract(data,'$.path')='/kept' AND json_extract(data,'$.revision')=1")) != 1 ||
