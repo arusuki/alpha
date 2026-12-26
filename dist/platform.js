@@ -13,13 +13,16 @@ function apiFailure(status,detail) {
 }
 async function api(path,options={}) {
   const response=await fetch(apiURL(path),{credentials:'same-origin',cache:'no-store',...options,headers:{'Content-Type':'application/json','X-CSRF-Token':platform.csrf,...options.headers}});
+  return readAPIResponse(response);
+}
+async function readAPIResponse(response,fallback) {
   let data;
   try{data=await response.json();}
   catch(error){
     if(error.name!=='SyntaxError')throw error;
     throw apiFailure(response.status,`服务返回的数据格式不正确（HTTP ${response.status}）`);
   }
-  if(!response.ok)throw apiFailure(response.status,data?.error);
+  if(!response.ok)throw apiFailure(response.status,data?.error||fallback);
   return data;
 }
 function resetWorkspace() {
