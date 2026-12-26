@@ -15,7 +15,9 @@ function renderPermissions(){
   $('containerPermissionAccount').textContent=`worker 运行账号：${p.username}（UID ${p.uid}）。检查使用节点已保存的配置；修改目录后请先保存。`;
   $('containerGroupStatus').textContent=p.uid===0?'当前以 root 运行，无需加入 docker 组；建议使用普通服务账号。':p.group_error||(!p.group_member?'账号尚未加入 docker 组。':p.restart_required?'账号已加入 docker 组，当前进程尚未生效；请重启 worker 后重新检查。':'账号已加入 docker 组，当前进程已生效。');
   $('containerDirectoryStatus').textContent=`${p.base_dir}：${p.directory_writable?'可写，已验证创建和删除临时目录。':p.directory_error}`;
-  $('containerDockerStatus').textContent=`Docker ${p.endpoint}：${p.docker_available?'连接正常':p.docker_error}。Docker 组成员身份与实际连接结果分别检查。`;
+  const repeated=p.docker_error&&p.docker_error===containerView.data?.error;
+  const docker=p.docker_available?'连接正常':repeated?'连接异常，详见列表上方提示':p.docker_error;
+  $('containerDockerStatus').textContent=`Docker ${p.endpoint}：${docker}。Docker 组成员身份与实际连接结果分别检查。`;
   $('containerSudoStatus').textContent=p.sudo_error||'修复只作用于本节点运行账号及数据根目录；加组后需重启 worker。';
   containerControls();
 }
@@ -39,30 +41,34 @@ async function refreshPermissions(){
   containerView.permissions=p;renderPermissions();
 }
 function managedActions(c){
-  if(platform.user?.role!=='admin')return '';
-  const actions=[];
+  if(platform.user?.role!=='admin')return {controls:'',maintenance:''};
+  const controls=[],maintenance=['release'];
   const available=!c.error&&['running','created','exited'].includes(c.state);
   if(available){
-    if(!c.initialized)actions.push('initialize');
-    else actions.push(c.state==='running'?'stop':'start','restart');
+    if(!c.initialized)controls.push('initialize');
+    else controls.push(c.state==='running'?'stop':'start','restart');
+    if(c.state!=='running')maintenance.push('delete');
   }
-  actions.push('release');
-  if(available&&c.state!=='running')actions.push('delete');
-  return `<div class="managed-actions">${actions.map(action=>
-    `<button data-container-action="${action}" data-id="${esc(c.id)}" ${action==='delete'?'class="danger"':''}>${containerActionNames[action]}</button>`
-  ).join('')}</div>`;
+  const button=action=>`<button data-container-action="${action}" data-id="${esc(c.id)}"
+    ${action==='delete'?'class="danger"':''}>${containerActionNames[action]}</button>`;
+  return {
+    controls:controls.length?`<div class="managed-actions">${controls.map(button).join('')}</div>`:'',
+    maintenance:`<div class="managed-maintenance">${maintenance.map(button).join('')}</div>`
+  };
 }
 function managedRow(c,open){
   const {port,image,network,gpus}=c.spec;
-  const hardware=`${esc(network)} · GPU ${esc(gpus==='all'?'全部':gpus)}`;
-  const note=c.error?'需检查':!c.initialized?'待初始化':'';
+  const hardware=`${esc(network)} · ${gpus==='all'?'全部 GPU':esc(gpus)+' 张 GPU'}`;
+  const repeated=c.error&&c.error===containerView.data.error;
+  const note=repeated?'':c.error?'需检查':!c.initialized?'待初始化':'';
+  const {controls,maintenance}=managedActions(c);
   const owner=c.owner||'未指定使用者';
   const origin=c.origin==='adopt'?'命令行导入':'平台创建';
   return `<details class="managed-container" data-id="${esc(c.id)}" ${open?'open':''}>
     <summary class="managed-grid">
       <span class="managed-identity">
         <strong>${esc(owner)}</strong>
-        <code title="${esc(c.name)}">${esc(c.name)}</code>
+        <code title="${esc(c.name)}" class="${/^alpha-[a-f0-9]{24,}$/i.test(c.name)?'generated-name':''}">${esc(c.name)}</code>
       </span>
       <span class="managed-state">${containerStatus(c.state)}${note?`<small data-tone="${c.error?'error':'pending'}">${note}</small>`:''}</span>
       <span class="managed-spec">
@@ -73,18 +79,19 @@ function managedRow(c,open){
       <span aria-hidden="true" class="directory-chevron">›</span>
     </summary>
     <div class="managed-details">
-      ${c.error?`<p class="error-text">${esc(c.error)}</p>`:''}
+      ${repeated?'<p class="managed-offline">仅显示已保存的配置，当前无法确认容器状态。</p>':c.error?`<p class="error-text">${esc(c.error)}</p>`:''}
       <div class="managed-access">
         <span>SSH</span><code>${esc(sshCommand(port))}</code>
         ${!containerView.data.ssh_host?'<small>请替换主机地址</small>':c.error?'':'<button data-copy-ssh>复制命令</button><span role="status"></span>'}
       </div>
-      ${managedActions(c)}
+      ${controls}
       <dl>
+        <dt class="managed-hardware">配置</dt><dd class="managed-hardware">${hardware}</dd>
+        <dt>镜像</dt><dd><code>${esc(image)}</code></dd>
         <dt>容器名</dt><dd><code>${esc(c.name)}</code><span class="resource-tag">${origin}</span></dd>
         <dt>容器 ID</dt><dd>${containerIdentifier(c.id)}</dd>
-        <dt>镜像</dt><dd><code>${esc(image)}</code></dd>
-        <dt class="managed-hardware">配置</dt><dd class="managed-hardware">${hardware}</dd>
       </dl>
+      ${maintenance}
     </div>
   </details>`;
 }
@@ -100,6 +107,8 @@ function renderContainers(){
     if(filter!=='all'&&status!==filter)return false;
     return [c.owner||'未指定使用者 未归属',c.name,c.id,c.spec.image,c.spec.port].join(' ').toLowerCase().includes(query);
   });
+  $('managedResultCount').hidden=!query;
+  $('managedResultCount').textContent=`${rows.length} / ${filter==='all'?data.managed.length:counts[filter]} 个容器`;
   $('managedCount').textContent=data.managed.length;
   $('managedRunning').textContent=counts.running;
   $('managedStopped').textContent=counts.exited;
@@ -114,7 +123,8 @@ async function refreshContainers(){
   const data=await api('/api/containers');
   if(generation!==platform.generation||sequence!==containerView.sequence)return;
   containerView.data=data;
-  $('containersError').textContent=data.error||'';
+  $('containerAvailability').textContent=data.error||'';
+  if(containerView.permissions)renderPermissions();
   renderContainers();
 }
 async function containerTask(fn){
@@ -148,6 +158,8 @@ function resetContainers(){
   $('containerGroupStatus').textContent='等待检查';$('containerDirectoryStatus').textContent='等待检查';$('containerDockerStatus').textContent='';$('containerSudoStatus').textContent='';
   $('containerCredentials').textContent='';$('managedContainerRows').innerHTML='';$('containersStatus').textContent='';$('containersError').textContent='';
   pager.reset();
+  $('containerAvailability').textContent='';
+  $('managedResultCount').textContent='';$('managedResultCount').hidden=true;
   for(const id of ['managedCount','managedRunning','managedStopped','managedOther'])$(id).textContent='';
   $('containerSettingsForm').reset();showCreate(false);
 }

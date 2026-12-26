@@ -30,6 +30,16 @@ function configure(){
     if(admin())api('/api/members').then(data=>{if(epoch===state.epoch)$('clusterMemberOptions').innerHTML=data.members.map(m=>`<option value="${esc(m.username)}"></option>`).join('');}).catch(e=>{if(epoch===state.epoch)$('nodeContextStatus').textContent='使用者列表读取失败：'+e.message;});
   }
 }
+function reportCoverage(data){
+  $('clusterCountLabel').textContent=data.partial?'已读取容器':'容器总数';
+  $('clusterPartial').hidden=!data.partial;
+  if(!data.partial)return;
+  const workers=data.nodes.filter(n=>n.kind==='worker');
+  const missing=workers.filter(n=>!nodeAvailable(n)||n.inventory.docker_error);
+  const affected=missing.slice(0,3).map(n=>n.name).join('、')+(missing.length>3?' 等':'');
+  const scope=`已完整读取 ${workers.length-missing.length} / ${workers.length} 台计算节点`;
+  $('clusterPartial').textContent=`${scope}。${affected} 统计不完整，仅计入本次读到的记录。`;
+}
 function render(){
   const data=state.data;if(!data)return;
   $('clusterInvite').hidden=!admin()||!data.nodes.some(n=>n.kind==='registry');
@@ -40,12 +50,10 @@ function render(){
   const unavailable=data.nodes.filter(n=>!nodeAvailable(n)).length;
   $('clusterOwners').textContent=owners;
   $('clusterUnassigned').textContent=unassigned;
-  $('clusterNodeCount').textContent=data.nodes.length;
   $('clusterHealth').textContent=!data.nodes.length?'等待第一个节点接入':unavailable?`${unavailable} 个节点暂时不可用`:'所有节点连接正常';
   $('clusterHealth').parentElement.dataset.state=!data.nodes.length?'empty':unavailable?'partial':'online';
   $('clusterChecked').textContent=data.checked_at?new Date(data.checked_at*1000).toLocaleTimeString('zh-CN'):'';
-  $('clusterPartial').hidden=!data.partial;
-  $('clusterPartial').textContent='仅统计已读取的容器记录。请检查节点连接、业务协议和 Docker 状态。';
+  reportCoverage(data);
   renderNodes();
   $('allocationContainerCount').textContent=data.container_count;
   $('allocationOwnerCount').textContent=owners;
@@ -53,7 +61,10 @@ function render(){
   $('allocationNodeCount').textContent=data.nodes.filter(n=>n.kind==='worker'&&nodeAvailable(n)).length;
   $('allocationStatus').dataset.state=data.partial?'partial':'ready';
   const coverage=data.partial?'统计不完整，部分节点清单缺失':'计算节点统计完整';
-  $('allocationStatus').textContent=`${coverage} · ${$('clusterChecked').textContent||'—'}`;
+  const stamp=data.checked_at?new Date(data.checked_at*1000).toLocaleString('zh-CN',{
+    month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false
+  }):'—';
+  $('allocationStatus').textContent=`${coverage} · ${stamp}`;
   $('allocationStatus').title=dateTime(data.checked_at);
   $('allocationAssigned').textContent=data.container_count-unassigned;
   renderAllocations();
@@ -65,22 +76,40 @@ function nodeLink(n,page,body,label){
 function knownDisk(d){
   return Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
 }
+function diskPressure(d){
+  const ratio=knownDisk(d)?d.used/d.total:0;
+  return ratio>=.9?2:ratio>=.8?1:0;
+}
+function availableDisk(d){
+  return Number.isFinite(d.available)&&d.available>=0&&d.available<=d.total?`可用 ${fmt(d.available)}`:'';
+}
+function diskUsage(d){
+  if(!knownDisk(d))return '容量未知';
+  return [`已用 ${fmt(d.used)} / ${fmt(d.total)}`,availableDisk(d)].filter(Boolean).join(' · ');
+}
+function nodeDisk(d){
+  const mount=esc(d.mount);
+  if(!knownDisk(d))return `<span class="node-disk"><code>${mount}</code><small>容量未知</small></span>`;
+  const percent=(100*d.used/d.total).toFixed(1),pressure=diskPressure(d);
+  const available=availableDisk(d);
+  const usage=diskUsage(d);
+  return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${['normal','elevated','high'][pressure]}">
+    <code>${mount}</code>
+    <span class="node-disk-track" role="meter" aria-label="${mount} 磁盘占用"
+      aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}">
+      <i style="width:${percent}%"></i>
+    </span>
+    <b>${pressure===2?'! ':''}${percent}%</b>
+    ${pressure&&available?`<small class="node-free">${available}</small>`:''}
+  </span>`;
+}
 function renderNodeDisks(n,disks){
   if(!disks.length)return '<span class="node-missing">分区未知</span>';
-  const highUsage=d=>knownDisk(d)&&d.used/d.total>=.9;
-  const priority=disks.length>3?[...disks].sort((a,b)=>highUsage(b)-highUsage(a)):disks;
-  const rows=priority.slice(0,3).map(d=>{
-    const known=knownDisk(d);
-    const percent=known?(100*d.used/d.total).toFixed(1):'';
-    const high=highUsage(d);
-    const mount=esc(d.mount),usage=known?`已用 ${fmt(d.used)} / ${fmt(d.total)}`:'容量未知';
-    return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${high?'high':'normal'}">
-      <code>${mount}</code>${known?`<span class="node-disk-track" role="meter" aria-label="${mount} 磁盘占用"
-        aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}${high?' · 占用超过或达到 90%':''}">
-        <i style="width:${percent}%"></i></span><b>${high?'! ':''}${percent}%</b>`:'<small>容量未知</small>'}
-    </span>`;
-  }).join('');
-  const more=disks.length>3?`<small>另有 ${disks.length-3} 个分区</small>`:'';
+  const primary=disks.filter(d=>!/^\/boot(?:\/|$)/.test(d.mount)||diskPressure(d));
+  const shown=primary.length?primary:[...disks];
+  shown.sort((a,b)=>diskPressure(b)-diskPressure(a));
+  const rows=shown.slice(0,3).map(nodeDisk).join('');
+  const more=shown.length>3?`<small>另有 ${disks.length-3} 个分区</small>`:'';
   return `<section class="node-disks" aria-label="当前磁盘占用">
     <span class="node-mobile-label">磁盘已用</span>${nodeLink(n,'overview',rows+more,'在线容量')}
   </section>`;
@@ -94,7 +123,7 @@ function nodeGpuCard(node,d,unknown){
   const used=d.memory_used_mib,total=d.memory_total_mib;
   const memory=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
   const id=esc(node.id),key=esc(node.id+':'+d.uuid);
-  const href=`data-open-node="${id}" href="/nodes/${id}/#gpus"`;
+  const href=`data-open-node="${id}" href="/nodes/${id}/?gpu=${esc(d.index)}#gpus"`;
   return `<span class="node-gpu-cell">
     <a class="node-gpu-icon gpu-occupancy" data-node-gpu="${key}" data-state="${esc(state)}"
       ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}">${esc(d.index)}</a>
@@ -102,7 +131,7 @@ function nodeGpuCard(node,d,unknown){
       <strong>GPU ${esc(d.index)} · ${esc(d.name)}</strong>
       <span>${esc(status+owners)}</span>
       <span id="gpu-memory-${key}">显存 ${memory}</span>
-      <a ${href} data-node-gpu-more="${key}">查看 GPU ↗</a>
+      <a ${href} data-node-gpu-more="${key}">查看 GPU ${esc(d.index)} ↗</a>
     </span>
   </span>`;
 }
@@ -172,7 +201,7 @@ function workerNode(n){
     <div><dt>主机</dt><dd>${esc(v?.host||'尚未获取')}</dd></div>
     <div><dt>未关联成员的容器</dt><dd>${v?v.containers.filter(c=>!c.owner).length:'—'}</dd></div>
     <div><dt>最近读取</dt><dd>${esc(observed)}</dd></div>
-    ${disks.map(d=>`<div><dt>${esc(d.mount)}</dt><dd>${knownDisk(d)?`已用 ${fmt(d.used)} / ${fmt(d.total)}`:'容量未知'}</dd></div>`).join('')}`;
+    ${disks.map(d=>`<div><dt>${esc(d.mount)}</dt><dd>${diskUsage(d)}</dd></div>`).join('')}`;
   return `<article class="node-card ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
     <div class="node-summary worker-grid">
       <div class="node-identity">
@@ -213,7 +242,7 @@ function nodeDirectory(nodes){
   const registries=nodes.filter(n=>n.kind==='registry');
   const heading=`<div class="node-columns worker-grid" aria-hidden="true">
     <span>计算节点</span><span>容器与使用者</span>
-    <span>GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
+    <span class="node-color-key">GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
     <span>磁盘已用</span><span>节点服务</span>
   </div>`;
   return (workers.length?`<section class="node-directory" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
@@ -224,6 +253,8 @@ function renderNodes(){
   for(const n of data.nodes)if(nodeAvailable(n))state.reconnectErrors.delete(n.id);
   const query=$('clusterSearch').value.trim().toLowerCase();
   const nodes=data.nodes.filter(n=>(state.filter==='all'||nodeAvailable(n)===(state.filter==='online'))&&(!query||[n.name,n.url,n.internal_ip,n.kind,n.inventory?.host].join(' ').toLowerCase().includes(query)));
+  const filtered=query||state.filter!=='all';
+  $('clusterNodeCount').textContent=filtered?`${nodes.length} / ${data.nodes.length}`:data.nodes.length;
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter===state.filter)));
   const html=nodeDirectory(nodes)||(!data.nodes.length?
     `<div class="cluster-empty"><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:
@@ -237,6 +268,7 @@ function renderNodes(){
   state.nodesHTML=html;
   if(focus){
     const target=[...container.querySelectorAll(`[${focus}]`)].find(el=>el.getAttribute(focus)===active.getAttribute(focus));
+    if(focus==='data-node-gpu-more')target?.closest('.node-gpu-cell').querySelector('.node-gpu-icon').focus({preventScroll:true});
     (target||$('clusterSearch')).focus({preventScroll:true});
   }
 }
@@ -382,7 +414,7 @@ function matchingAllocations(member,query){
   });
   return nodes.length?[{...member,nodes,count:nodes.reduce((sum,n)=>sum+n.containers.length,0)}]:[];
 }
-function allocationNode(node,index){
+function allocationNode(node,index,commonName){
   const {items,page,pages}=directoryPage(node.containers,index);
   const id=esc(node.id),name=esc(node.name);
   const link=`<th scope="rowgroup" rowspan="${items.length}">
@@ -390,7 +422,7 @@ function allocationNode(node,index){
     <small>${node.containers.length} 个容器</small></th>`;
   return `<tbody class="allocation-node" data-node="${id}" data-page-index="${page}">
     ${items.map((c,i)=>`<tr>${i===0?link:''}
-      <td><strong>${esc(c.name)}</strong>${containerIdentifier(c.id)}</td>
+      <td>${commonName?'':`<strong>${esc(c.name)}</strong>`}${containerIdentifier(c.id)}</td>
       <td>${c.managed?'已接管':'Docker'}</td>
       <td>${containerStatus(c.state)}<small>${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td>
     </tr>`).join('')}
@@ -413,6 +445,8 @@ function allocationRow(member,previous,expand){
   const name=member.username||'未关联成员';
   const nodes=member.nodes.map(n=>n.name).join('、');
   const actions=admin()&&member.registered&&member.id;
+  const records=member.nodes.flatMap(n=>n.containers);
+  const commonName=records.length>1&&records.every(c=>c.name===records[0].name)?records[0].name:'';
   return `<details class="allocation-user" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
     <summary class="allocation-grid">
       <span class="allocation-identity">
@@ -426,8 +460,9 @@ function allocationRow(member,previous,expand){
     </summary>
     <div class="allocation-content">
       ${member.nodes.length?`<table aria-label="${esc(name)}的节点明细">
-        <thead><tr><th scope="col">节点</th><th scope="col">容器名与 ID</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
-        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0)).join('')}
+        ${commonName?`<caption>容器名 <code>${esc(commonName)}</code></caption>`:''}
+        <thead><tr><th scope="col">节点</th><th scope="col">${commonName?'容器 ID':'容器名与 ID'}</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
+        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0,commonName)).join('')}
       </table>`:`<p class="empty">${state.data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}
       ${actions?`<div class="allocation-account-actions">
         <button data-reset-member="${esc(member.id)}">重置密码</button>
@@ -445,6 +480,17 @@ function allocationFocus(list){
   const key=['data-copy-id','data-reset-member','data-delete-member','data-container-page'].find(attr=>active.hasAttribute(attr));
   return target+(key?`[${key}="${CSS.escape(active.getAttribute(key))}"]`:active.localName);
 }
+function allocationResult(visible,filter,query,all){
+  const members=visible.filter(m=>m.username).length;
+  const unassigned=visible.find(m=>!m.username);
+  const total=all.filter(m=>m.username).length;
+  const count=query?`${members} / ${total}`:members;
+  const results=[];
+  if(filter!=='unassigned'&&(members||!unassigned))results.push(`${count} 名使用者`);
+  if(filter==='unassigned'||(unassigned&&query))results.push(`${members?'未关联 ':''}${unassigned?.count||0} 个容器`);
+  $('allocationResultCount').hidden=!query&&filter==='all';
+  $('allocationResultCount').textContent=results.join(' · ');
+}
 function renderAllocations(){
   const data=state.data;if(!data)return;
   const query=$('allocationSearch').value.trim().toLowerCase(),filter=allocations.filter;
@@ -460,11 +506,7 @@ function renderAllocations(){
   const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
   const regular=rows.filter(m=>m.username),unassigned=rows.filter(m=>!m.username);
   const visible=filter==='members'?regular:filter==='unassigned'?unassigned:[...regular,...unassigned];
-  const count=data.members.filter(m=>m.username).length;
-  const containerOnly=filter==='unassigned'||(!regular.length&&unassigned.length);
-  const members=query?`${regular.length} / ${count}`:count;
-  $('allocationResultCount').hidden=!query&&filter==='all';
-  $('allocationResultCount').textContent=containerOnly?`${unassigned[0]?.count||0} 个容器`:`${members} 名使用者`;
+  allocationResult(visible,filter,query,data.members);
   const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
   container.innerHTML=allocations.slice(visible).map(m=>allocationRow(m,previous.get(m.username),!!query||filter==='unassigned')).join('')||
     `<p class="empty">${empty}</p>`;

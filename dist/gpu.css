@@ -119,12 +119,18 @@
 .gpu-segments button[aria-pressed=true]{background:var(--paper);color:#93391e;font-weight:600;box-shadow:0 1px 3px #282a2620}
 .gpu-zoom{gap:5px}
 .gpu-zoom button{padding:4px 8px;font-size:.88rem}
-.gpu-zoom span{min-width:40px;margin-left:4px}
+.gpu-zoom span:empty{display:none}
 .gpu-step{margin:0 0 0 auto;flex-direction:row;white-space:nowrap}
 .gpu-step select{width:auto}
 #gpuLive[aria-pressed=true]{color:#984323;border-color:#c6927d;background:#f4e9df}
 .gpu-pan{margin:12px 0 16px}
-.gpu-pan input{flex:1;min-width:40px;min-height:16px;height:16px;accent-color:var(--gpu-compute);padding:0}
+.gpu-pan-track{flex:1;position:relative;height:28px;min-width:40px}
+.gpu-pan-track::before,.gpu-pan-track::after{content:"";position:absolute;inset:11px 0;background:#ddddd5;border-radius:4px}
+.gpu-pan-track::after{left:var(--start);width:var(--length);inset-block:8px;background:var(--gpu-compute);min-width:2px;pointer-events:none}
+.gpu-pan-track:focus-within{outline:2px solid var(--gpu-compute);border-radius:4px}
+.gpu-pan input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.gpu-pan input:disabled{cursor:default}
+.gpu-gap{fill:#e2e3dc}
 .gpu-pan span{white-space:nowrap}
 .gpu-legend{gap:8px 18px;flex-wrap:wrap;margin-bottom:14px}
 #gpuCharts{display:grid;grid-template-columns:repeat(var(--columns,1),minmax(0,1fr));gap:26px 44px}
@@ -169,9 +175,8 @@
 }
 @container(max-width:665px) {
   .gpu-layout { gap:16px; }
-  .gpu-summary { grid-template-columns:1fr 1.4fr .88fr; padding-block:12px; }
+  .gpu-summary { grid-template-columns:1fr 1.35fr 1fr .88fr; padding-block:12px; }
   .gpu-stat { padding-inline:12px; gap:4px; }
-  .gpu-stat:nth-child(3) { display:none; }
   .gpu-stat>span,#gpuStatus { font-size:.75rem; }
   .gpu-number { gap:2px 5px; }
   .gpu-number b { font-size:1.2rem; }
@@ -221,7 +226,9 @@
   .gpu-number small { font-size:.7rem; }
 }
 @container(max-width:355px) {
+  .gpu-summary { grid-template-columns:1fr 1.24fr; row-gap:8px; }
   .gpu-stat { padding-inline:7px; }
+  .gpu-stat:nth-child(3) { border-left:0; padding-left:0; }
   .gpu-number b { font-size:1.07rem; }
   .gpu-number { gap:3px; }
   .gpu-number small { font-size:.69rem; }

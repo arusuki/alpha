@@ -120,7 +120,9 @@ const OnlineDisk = (() => {
       const start=state.page*pageSize;
       const filtered=matched.some(row=>row.hint);
       const count=filtered?' 个归属 · 命中 ':' 项 · 合计 ';
-      status.textContent=matched.length?matched.length+count+Usage.amount(subtotal(matched)):'没有匹配项';
+      const gap=matched.find(row=>row.kind==='unknown');
+      const size=gap?DiskCapacity.fmt(subtotal(matched).allocated)+'（含差额 '+Usage.amount(gap)+'）':Usage.amount(subtotal(matched));
+      status.textContent=matched.length?matched.length+count+size:'没有匹配项';
       columns.children[2].textContent=filtered?'命中用量':'占用量';
       columns.hidden=!matched.length;
       Usage.sync(list,matched.slice(start,start+pageSize),rankRow,(el,row,i)=>{
@@ -300,7 +302,7 @@ const OnlineDisk = (() => {
         return;
       }
       ranks.clear();
-      const sum=nested?subtotal(visible):{allocated:total};
+      const sum=nested||view.group?subtotal(visible):{allocated:total};
       share.textContent=nested?'占'+(view.group?'该归属':title)+' '+percentLabel(sum.allocated,total):'';
       const top=visible.length>chartLimit?visible.slice(0,chartLimit-1):visible;
       remainder=visible.slice(top.length);

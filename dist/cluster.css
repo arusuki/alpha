@@ -22,6 +22,7 @@
 .cluster-stats article:last-child { border:0; }
 .cluster-stats article>span { font-size:.82rem; color:var(--muted); }
 .cluster-stats strong { font-size:1.85rem; line-height:1.2; font-weight:600; letter-spacing:-.035em; font-variant-numeric:tabular-nums; }
+.cluster-stats small span { display:none; }
 .cluster-stats small,.allocation-metrics small { font-size:.76rem; margin-left:6px; white-space:nowrap; }
 .cluster-toolbar { display:flex; align-items:center; gap:12px 28px; margin-bottom:16px; }
 .cluster-toolbar h2 { font-size:1.12rem; white-space:nowrap; }
@@ -86,6 +87,9 @@
 .node-disk b { text-align:right; font-weight:550; }
 .node-disk-track { height:6px; background:#e5e7df; border-radius:3px; overflow:hidden; }
 .node-disk-track i { display:block; height:100%; background:#68906f; border-radius:inherit; }
+.node-disk[data-pressure=elevated] { color:#815019; }
+.node-disk[data-pressure=elevated] i { background:#b9812f; }
+.node-disk .node-free { white-space:nowrap; grid-column:1/-1; margin-top:-7px; font-size:.75rem; color:inherit; }
 .node-disk[data-pressure=high] { color:#9b3d1c; grid-template-columns:30% minmax(0,1fr) 56px; }
 .node-disk[data-pressure=high] i { background:#b95124; }
 .node-disks a:hover code { text-decoration:underline; }
@@ -122,10 +126,12 @@
 .registry-invite { color:#913b21; background:transparent; border-color:transparent; font-weight:550; }
 
 @container (max-width:950px) {
-  .node-columns { display:none; }
+  .node-columns { display:flex; justify-content:space-between; padding:8px 16px; }
+  .node-columns>span:not(:first-child,.node-color-key) { display:none; }
   .node-summary { gap:12px 18px; }
   .worker-grid { grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto; }
   .node-mobile-label { display:inline; margin-right:5px; font-size:.78rem; color:var(--muted); }
+  .node-color-key { white-space:nowrap; }
   .node-identity { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; }
   .node-metrics { display:flex; gap:12px; }
   .node-service-health { text-align:right; }
@@ -169,6 +175,13 @@
   .registry-seen { grid-row:auto; justify-self:start; }
   .registry-invite { grid-row:4; justify-self:stretch; }
 }
+@container(max-width:320px) {
+  .node-card h3 { font-size:.92rem; }
+  .node-identity { gap:2px 6px; }
+  .node-gpu-total { display:grid; }
+  .node-gpu-icon { width:27px; }
+  .node-gpu-icons { gap:3px; }
+}
 @media(max-width:1100px) {
   .cluster-toolbar { flex-wrap:wrap; }
   .cluster-node-tools { flex-basis:100%; }
@@ -190,8 +203,21 @@
   .cluster-stats strong { font-size:1.38rem; }
   .cluster-toolbar { gap:10px; margin-bottom:10px; }
   .cluster-toolbar h2 { position:absolute; clip-path:inset(50%); height:1px; width:1px; overflow:hidden; }
-  .cluster-node-tools { flex-wrap:wrap; gap:10px; }
-  .cluster-node-tools .cluster-search { order:1; }
+  .cluster-toolbar:has(.cluster-filters [aria-pressed=true]:not([data-node-filter=all]),#clusterSearch:not(:placeholder-shown)) h2 {
+    position:static; order:2; clip-path:none; width:auto; height:auto; font-size:1rem;
+  }
+  .cluster-node-tools { gap:8px; min-width:0; }
+  .cluster-node-tools .cluster-search { flex:1; }
+  .cluster-node-tools .cluster-search:has(input:not(:placeholder-shown)) .ui-icon { display:none; }
+  #clusterSearch:not(:placeholder-shown) { padding-inline:8px 4px; }
+  .cluster-node-tools .cluster-search:has(input:placeholder-shown)::after {
+    content:'搜节点'; position:absolute; left:33px; font-size:.85rem; color:var(--muted); pointer-events:none;
+  }
+  #clusterSearch::placeholder { color:transparent; }
+  #clusterAdd { min-height:44px; min-width:44px; justify-content:center; padding:8px; }
+  #clusterAdd { gap:2px; font-size:.78rem; }
+  #clusterAdd span { font-size:0; }
+  #clusterAdd span::after { content:'添加'; font-size:.76rem; }
   .cluster-filters button { font-size:.78rem; padding:7px 8px; min-height:38px; }
   .cluster-search { width:100%; }
   .cluster-search input { font-size:16px; min-height:44px; }
@@ -210,7 +236,12 @@
 }
 @media(max-width:370px) {
   .cluster-filters button { padding-inline:5px; }
-  #clusterAdd { padding-inline:8px; }
+  .cluster-node-tools { gap:5px; }
+  .cluster-node-tools .cluster-search:has(input:placeholder-shown) .ui-icon { display:none; }
+  .cluster-node-tools .cluster-search:has(input:placeholder-shown)::after { left:8px; font-size:.75rem; }
+  .cluster-stats article { padding-inline:9px; }
+  .cluster-stats article>span>span { display:none; }
+  .cluster-stats small span { display:inline; }
   .platform-nav button { padding:10px 4px; gap:5px; font-size:.78rem; }
 }
 .cluster-notice{padding:13px 16px;border:1px solid #dfccb1;border-left:2px solid var(--amber);border-radius:3px;background:var(--apricot);color:var(--amber);font-size:.76rem;margin-bottom:24px}
@@ -269,6 +300,9 @@
 .allocation-sites { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .allocation-content { background:#faf9f5; padding:0 18px 14px; }
 .allocation-content table { table-layout:fixed; }
+.allocation-content caption { text-align:left; font-size:.8rem; padding:12px 10px 0; color:var(--muted); }
+.allocation-content caption code { margin-left:8px; color:var(--ink); user-select:all; }
+.allocation-content .container-state { font-size:.82rem; }
 .allocation-content :is(th,td) { padding:12px 10px; font-size:.79rem; overflow-wrap:anywhere; }
 .allocation-content th { background:none; text-align:left; border:0; }
 .allocation-content thead th { font-size:.75rem; font-weight:500; }
@@ -295,6 +329,7 @@
   #page-allocations .directory-tools .directory-count { grid-column:1/-1; margin:0; }
   #allocationFilter label { padding-inline:8px; font-size:.78rem; min-height:40px; }
   #allocationSearch { padding-left:30px; text-overflow:ellipsis; }
+  #allocationSearch::placeholder { font-size:.76rem; }
   .app-shell[data-page=allocations] .allocation-heading button { position:absolute; top:0; right:0; min-height:44px; }
   #allocationStatus { text-align:left; margin-top:4px; width:calc(100% - 84px); }
   .allocation-metrics { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); row-gap:8px; padding:10px 0; margin:0 0 8px; }
@@ -317,9 +352,10 @@
   .allocation-sites,.allocation-counts { margin-left:35px; font-size:.75rem; }
   .container-directory .allocation-grid { padding:11px 14px; row-gap:4px; }
   .allocation-content { padding:0 14px 14px; }
-  .allocation-content :is(table,tbody) { display:block; }
+  .allocation-content :is(table,tbody,caption) { display:block; }
+  .allocation-content caption { padding:12px 0 2px; }
   .allocation-content thead { display:none; }
-  .allocation-node tr { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; padding:14px 0; border-bottom:1px solid var(--line); }
+  .allocation-node tr { display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 8px; padding:8px 0 12px; border-bottom:1px solid var(--line); }
   .allocation-node :is(th,td) { border:0; padding:0; }
   .allocation-node :is(th,td:first-of-type) { grid-column:1/-1; }
   .allocation-node th,.allocation-node td:last-child { display:flex; flex-wrap:wrap; gap:4px 10px; justify-content:space-between; }
@@ -332,8 +368,16 @@
 @media(max-width:390px) {
   #allocationFilter label { padding-inline:6px; }
   #allocationSearch { padding-right:4px; }
+  .allocation-content caption code { display:block; margin:6px 0 0; }
   .allocation-grid .allocation-avatar { display:none; }
   .allocation-sites,.allocation-counts { margin-left:0; }
+}
+@media(max-width:360px) {
+  #allocationFilter label { padding-inline:5px; font-size:.74rem; }
+  #allocationSearch { padding-inline:8px 3px; }
+  #allocationSearch::placeholder { font-size:.72rem; }
+  #allocationSearch:placeholder-shown::-webkit-search-cancel-button { display:none; }
+  #page-allocations .cluster-search .ui-icon { display:none; }
 }
 .resource-tag{display:inline-flex;align-items:center;max-width:100%;padding:4px 8px;border:1px solid var(--line);border-radius:4px;background:#f1f2ec;color:var(--muted);font-size:.66rem;font-weight:400;line-height:1.4;overflow-wrap:anywhere}
 .resource-tag[data-tone=success]{background:#edf3e9;border-color:#d8e2d2;color:var(--green)}

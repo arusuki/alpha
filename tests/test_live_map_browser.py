@@ -361,6 +361,8 @@ try:
         expect(limits).not_to_contain_text('无法完整核验')
         expect(notes).not_to_contain_text('已消失')
         page.set_viewport_size(dict(width=390,height=844))
+        rank_mode.click()
+        expect(page.locator('.rank-tools [role=status]')).to_contain_text('含差额 100 B')
         search.fill('交换')
         expect(ranks.first.locator('strong')).to_have_text('100 B')
         expect(ranks.first.locator('.rank-match')).to_contain_text('整组 600 B')

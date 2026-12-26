@@ -42,10 +42,11 @@ type Inventory struct {
 	GPU         gpu.Summary                `json:"gpu"`
 }
 type Filesystem struct {
-	Mount string  `json:"mount"`
-	FS    string  `json:"fs"`
-	Total *uint64 `json:"total"`
-	Used  *uint64 `json:"used"`
+	Mount     string  `json:"mount"`
+	FS        string  `json:"fs"`
+	Total     *uint64 `json:"total"`
+	Used      *uint64 `json:"used"`
+	Available *uint64 `json:"available"`
 }
 type Info struct {
 	ManagementProtocol int    `json:"management_protocol"`

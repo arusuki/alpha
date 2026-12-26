@@ -16,7 +16,7 @@ func inventory(ctx context.Context, db *platform.Database) (cluster.Inventory, e
 	out.Host, _ = os.Hostname()
 	out.ObservedAt = time.Now().UTC().Format(time.RFC3339)
 	for _, fs := range storage.Filesystems() {
-		out.Filesystems = append(out.Filesystems, cluster.Filesystem{Mount: fs.Mount, FS: fs.FS, Total: &fs.Total, Used: &fs.Used})
+		out.Filesystems = append(out.Filesystems, cluster.Filesystem{Mount: fs.Mount, FS: fs.FS, Total: &fs.Total, Used: &fs.Used, Available: &fs.Available})
 	}
 	live, err := storage.Containers(ctx)
 	if err != nil {

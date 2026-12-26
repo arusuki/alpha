@@ -12,6 +12,7 @@ permissions = dict(username='node-service', uid=1001, endpoint=config['endpoint'
                    directory_writable=False, directory_error='permission denied', docker_available=False,
                    docker_error='socket permission denied', sudo_error='')
 actions = []
+records = []
 
 
 class Handler(NodeHandler):
@@ -22,7 +23,7 @@ class Handler(NodeHandler):
         if path == '/api/session':
             return self.respond(dict(user=user, csrf='test', setup_required=False))
         if path == '/api/containers':
-            return self.respond(dict(managed=[], error='' if permissions['docker_available'] else 'socket permission denied'))
+            return self.respond(dict(managed=records,error='' if permissions['docker_available'] else permissions['docker_error']))
         if path == '/api/containers/settings':
             return self.respond(config)
         if path == '/api/containers/permissions':
@@ -92,7 +93,20 @@ try:
         page.locator('#containerPermissionsRefresh').click()
         page.wait_for_function('document.querySelector("#containerSudoStatus").textContent==="无法验证 sudo"')
         assert page.locator('#containerGroupStatus').inner_text() == '账号不可解析'
-        assert 'socket permission denied' in page.locator('#containerDockerStatus').inner_text()
+        assert 'socket permission denied' in page.locator('#containerAvailability').inner_text()
+        assert '连接异常' in page.locator('#containerDockerStatus').inner_text()
+        failure='worker 找不到 docker 命令，请安装 Docker CLI 并检查服务的 PATH'
+        permissions['docker_error']=failure
+        records.append(dict(name='legacy',id='1'*64,owner='alice',state='',origin='create',initialized=True,error=failure,
+                            spec=dict(image='training:test',port=2200,network='bridge',gpus='all')))
+        page.locator('#containersRefresh').click()
+        page.wait_for_function('!document.getElementById("containersRefresh").disabled')
+        page.locator('#managedContainerRows summary').click()
+        assert page.locator('#page-containers').inner_text().count(failure)==1
+        assert '仅显示已保存的配置' in page.locator('.managed-details').inner_text()
+        assert page.locator('[data-container-action=release]').is_visible()
+        assert page.locator('[data-container-action=start]').count()==0
+        assert not page.locator('[data-copy-ssh]').count()
         assert page.locator('#containerDirectoryRepair').is_disabled()
         page.route('**/api/containers/permissions', lambda route: route.fulfill(status=500, json=dict(error='节点检查中断')))
         page.locator('#containerPermissionsRefresh').click()

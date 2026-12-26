@@ -332,15 +332,18 @@ footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
 .container-directory details[open]>summary { background:#f4eee6; box-shadow:inset 3px 0 var(--blue); }
 .directory-chevron { font-size:1.35rem; text-align:center; color:var(--muted); line-height:1; transition:transform .15s; }
 details[open]>summary .directory-chevron { transform:rotate(90deg); color:var(--blue); }
-.container-state { display:inline-flex; align-items:center; gap:7px; color:#5f6258; font-size:.79rem; font-weight:500; white-space:nowrap; }
+.container-state { display:inline-flex; align-items:center; gap:7px; color:#474d44; font-size:.83rem; font-weight:550; white-space:nowrap; }
 .container-state::before { content:''; background:currentColor; width:7px; height:7px; border-radius:50%; }
-.container-state[data-state=running] { color:#406740; }
+.container-state[data-state=running] { color:#286240; }
 .container-state:is([data-state=mixed],[data-state=restarting],[data-state=created]) { color:#90512a; }
 .container-state:is([data-state=dead],[data-state=missing]) { color:#a13524; }
 .managed-directory { min-width:0; }
 .managed-grid { grid-template-columns:minmax(0,1.1fr) minmax(84px,.5fr) minmax(0,1.2fr) minmax(80px,.45fr) 16px; }
 .managed-identity,.managed-spec,.managed-state { display:grid; gap:3px; min-width:0; }
 .managed-identity strong { font-size:.92rem; }
+.managed-identity .generated-name { max-width:18ch; color:#62665f; font-size:.72rem; }
+.managed-container[open] .managed-identity code { display:none; }
+.managed-offline { font-size:.8rem; color:#85501e; margin-bottom:10px; }
 .managed-identity code,.managed-spec span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
 .managed-identity code,.managed-spec small,.managed-state small { font-size:.76rem; color:#555a50; }
 .managed-spec span { font-size:.84rem; }
@@ -360,14 +363,17 @@ details[open]>summary .directory-chevron { transform:rotate(90deg); color:var(--
 .managed-details dt { color:#64675d; padding-top:2px; }
 .managed-details dd { display:flex; align-items:center; margin:0; gap:6px 12px; flex-wrap:wrap; }
 .managed-details code { user-select:all; font-size:.8rem; }
-.managed-details [data-copy-ssh] { color:#93391e; padding:6px 10px; font-size:.76rem; }
+.managed-details [data-copy-ssh] { color:#fff; border-color:#2d5141; background:#2d5141; padding:7px 12px; font-size:.8rem; font-weight:550; }
+.managed-details [data-copy-ssh]:hover:not(:disabled) { color:#fff; background:#224132; border-color:#224132; }
 .managed-details [role=status] { font-size:.75rem; }
 .managed-details .managed-hardware { display:none; }
-.managed-actions,.allocation-account-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.managed-actions,.managed-maintenance,.allocation-account-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .managed-actions { margin-top:12px; }
-.managed-actions button,.allocation-account-actions button { font-size:.8rem; }
-.managed-actions [data-container-action=release] { margin-left:auto; color:#904723; }
-#containersError:empty,#containersStatus:empty { display:none; }
+.managed-actions button,.managed-maintenance button,.allocation-account-actions button { font-size:.8rem; }
+.managed-maintenance { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); justify-content:flex-end; }
+.managed-maintenance [data-container-action=release] { border-color:transparent; background:transparent; color:#91451f; }
+#containersError:empty,#containersStatus:empty,#containerAvailability:empty { display:none; }
+#containerAvailability:not(:empty) { padding:12px 16px; margin-bottom:16px; font-size:.84rem; overflow-wrap:anywhere; background:#f6ece0; color:#843f1b; border-left:3px solid #b55932; }
 #containersError:not(:empty),#containersStatus:not(:empty),.managed-details .error-text { margin:0 0 16px; overflow-wrap:anywhere; }
 #containerCredentials,#containerActionTitle { white-space:pre-wrap; overflow-wrap:anywhere; }
 #containerActionHint { margin:12px 0; font-size:.88rem; line-height:1.7; color:#64675d; }
@@ -385,7 +391,7 @@ details[open]>summary .directory-chevron { transform:rotate(90deg); color:var(--
 @media(max-width:700px) {
   .directory-tools .cluster-search { flex-basis:100%; max-width:none; }
   .directory-tools .cluster-search input { font-size:16px; min-height:44px; }
-  .directory-filter label,.managed-actions button,.allocation-account-actions button,.managed-details [data-copy-ssh],.container-id [data-copy-id] { min-height:44px; }
+  .directory-filter label,.managed-actions button,.managed-maintenance button,.allocation-account-actions button,.managed-details [data-copy-ssh],.container-id [data-copy-id] { min-height:44px; }
   .directory-count { margin-left:auto; }
   .directory-tools { gap:8px; margin-bottom:10px; }
   .directory-columns { display:none; }
@@ -396,16 +402,22 @@ details[open]>summary .directory-chevron { transform:rotate(90deg); color:var(--
   .managed-grid .directory-chevron { grid-column:3; grid-row:1/3; }
   .managed-port { font-size:.75rem; text-align:right; }
   .managed-port span { display:inline; }
-  .managed-spec small { display:none; }
+  .managed-identity .generated-name { display:none; }
+  .managed-directory:has(#containerSearch:not(:placeholder-shown)) .managed-container:not([open]) .generated-name { display:block; max-width:100%; }
+  .managed-spec small { order:-1; color:var(--ink); font-weight:550; }
+  .managed-container[open] .managed-spec small { display:none; }
   .managed-details .managed-hardware { display:block; }
-  .managed-spec span { font-size:.76rem; }
+  .managed-spec span { font-size:.76rem; color:#545951; }
   .managed-details { padding:14px; }
   .managed-details dl { grid-template-columns:minmax(0,1fr); gap:4px; }
   .managed-details dt:not(:first-child) { margin-top:6px; }
   .managed-access { gap:4px 10px; }
   .managed-access>span:first-child { display:none; }
-  .managed-access code { flex:1 0 100%; }
+  .managed-access code { flex:1 1 175px; }
   .managed-actions { gap:8px; }
+  .managed-maintenance { margin-top:10px; padding-top:8px; }
+  #managedResultCount { order:3; }
+  .managed-spec { padding-top:2px; }
   .managed-actions button { flex:none; padding:9px 11px; }
 }
 @media(max-width:540px) {

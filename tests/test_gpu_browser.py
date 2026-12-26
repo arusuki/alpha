@@ -73,6 +73,11 @@ with sync_playwright() as p:
     assert page.locator('#gpuCount').inner_text()=='4'
     assert page.locator('#gpuBusy').inner_text()=='3'
     assert page.locator('#gpuMean').inner_text()=='61.8%'
+    assert page.locator('.gpu-hours h2').inner_text()=='全节点占用时长'
+    assert page.locator('#gpuWindow').is_hidden()
+    assert page.locator('.gpu-gap').count()==4
+    assert page.locator('.gpu-gap').evaluate_all('rects=>rects.every(r=>Number(r.getAttribute("width"))>0)')
+    assert page.locator('#gpuPan').get_attribute('aria-valuetext')
     assert page.locator('.gpu-card .gpu-trend svg').count()==4
     assert page.locator('#gpuTrendWindow').inner_text()=='负载趋势 · 6h'
     assert page.locator('.gpu-card .gpu-trend path').first.get_attribute('d').count('M')==2, 'missing samples cannot be interpolated'
@@ -151,6 +156,7 @@ with sync_playwright() as p:
             return Math.abs(plot.viewBox.baseVal.width-plot.clientWidth)<2;
         }''')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+        assert page.locator('#gpuMean').is_visible()
         assert page.locator('.gpu-card,.gpu-summary').evaluate_all('els=>els.every(e=>e.scrollWidth<=e.clientWidth+1)'),width
     assert page.locator('.gpu-chart').evaluate_all('charts=>charts[0].offsetTop<charts[1].offsetTop')
     assert page.locator('.gpu-card').first.bounding_box()['y']<305
@@ -212,6 +218,10 @@ with sync_playwright() as p:
     page.wait_for_timeout(100)
     assert len(calls)==n
     assert calls and all(urlsplit(path).path==PROXY_PATH+'/api/gpu/overview' for path in calls)
+    mode='normal'
+    page.goto(f'http://127.0.0.1:{server.server_port}{NODE_PATH}?gpu=2#gpus')
+    page.wait_for_selector('[data-gpu-select="GPU-test-2"][aria-pressed=true]')
+    assert unowned_name in page.locator('#gpuProcessRows').inner_text()
     assert not errors,errors
     browser.close()
 server.shutdown()

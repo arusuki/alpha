@@ -113,13 +113,13 @@
       </header>
       <div class="cluster-stats" aria-label="集群概览">
         <article><span>在线节点</span><div><strong id="clusterOnline">—</strong><small>台</small></div></article>
-        <article><span>容器总数</span><div><strong id="clusterContainers">—</strong><small>个</small></div></article>
+        <article><span id="clusterCountLabel">容器总数</span><div><strong id="clusterContainers">—</strong><small>个</small></div></article>
         <article><span>有容器的使用者</span><div><strong id="clusterOwners">—</strong><small>人</small></div></article>
-        <article><span>未关联成员的容器</span><div><strong id="clusterUnassigned">—</strong><small>个</small></div></article>
+        <article><span>未关联成员<span>的容器</span></span><div><strong id="clusterUnassigned">—</strong><small>个<span>容器</span></small></div></article>
       </div>
       <p id="clusterError" class="error-text" role="alert"></p><p id="clusterPartial" class="cluster-notice" hidden></p>
       <div class="cluster-toolbar">
-        <h2>节点目录 <span id="clusterNodeCount"></span></h2>
+        <h2>节点目录 <span id="clusterNodeCount" role="status"></span></h2>
 
         <div class="cluster-node-tools">
           <div class="cluster-filters" role="group" aria-label="筛选节点状态">
@@ -128,8 +128,8 @@
             <button data-node-filter="offline" aria-pressed="false">不可用</button>
           </div>
           <label class="cluster-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg><span class="sr-only">搜索节点</span><input id="clusterSearch" type="search" placeholder="搜索节点名称、主机或地址"></label>
-          <button id="clusterAdd" type="button" data-admin>
-            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>添加节点
+          <button id="clusterAdd" type="button" data-admin aria-label="添加节点" title="添加节点">
+            <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg><span>添加节点</span>
           </button>
         </div>
       </div>
@@ -151,7 +151,7 @@
         </fieldset>
         <span id="allocationResultCount" role="status" class="directory-count"></span>
         <label class="cluster-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
-          <span class="sr-only">查找使用者或容器</span><input id="allocationSearch" type="search" placeholder="使用者或容器" title="按使用者、节点、容器名或 ID 搜索">
+          <span class="sr-only">查找使用者、节点、容器名或 ID</span><input id="allocationSearch" type="search" placeholder="使用者/节点/容器 ID" title="按使用者、节点、容器名或 ID 搜索">
         </label>
       </div>
       <div class="container-directory">
@@ -422,6 +422,7 @@ proxy-groups:
    <div class="form-actions"><button type="submit" class="primary">创建并启动容器</button><button id="containerCreateCancel" type="button">取消</button></div></form>
   </section>
   <section class="managed-directory" aria-label="已接管容器">
+   <p id="containerAvailability" role="alert" class="error-text"></p>
    <p id="containersError" role="alert" class="error-text"></p><p id="containersStatus" role="status" class="form-note"></p>
    <div class="directory-tools">
     <fieldset id="containerFilter" class="directory-filter" aria-label="按容器状态筛选">
@@ -430,6 +431,7 @@ proxy-groups:
      <label><input type="radio" name="state" value="exited">已停止 <span id="managedStopped"></span></label>
      <label><input type="radio" name="state" value="other">其他 <span id="managedOther"></span></label>
     </fieldset>
+    <span id="managedResultCount" role="status" class="directory-count" hidden></span>
     <label class="cluster-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
      <span class="sr-only">查找节点容器</span><input id="containerSearch" type="search" placeholder="使用者、容器、ID、镜像或端口">
     </label>

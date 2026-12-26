@@ -6,7 +6,7 @@ function view(snapshot,error=''){
  const note=error||snapshot?.error||(!snapshot?.at?'GPU 状态待获取':snapshot.stale?'GPU 数据已过期':snapshot.warning);
  return {unavailable,note,devices:unavailable?devices.map(d=>({...d,state:'unknown'})):devices};
 }
-function create(root,{request,active,toolbar}){
+function create(root,{request,active,toolbar,initialCard}){
 root.classList.add('gpu-view');
 root.innerHTML=`<div class="gpu-layout">
   <div class="gpu-live">
@@ -57,12 +57,12 @@ root.innerHTML=`<div class="gpu-layout">
       </div>
     </section>
     <section class="gpu-panel gpu-hours">
-      <header><h2>占用时长</h2><span class="gpu-meta">最近 72 小时 · GPU 小时</span></header>
+      <header><h2>全节点占用时长</h2><span class="gpu-meta">最近 72 小时 · GPU 小时</span></header>
       <div id="gpuRanking" class="gpu-ranking"></div>
       <details class="gpu-method">
         <summary>时长如何计算</summary>
         <p id="gpuCoverage" class="gpu-footnote"></p>
-        <p class="gpu-footnote">同一用户在同卡上的进程按时间去重，多卡累加。多人共享时各自计时。进程运行时间从启动时算起，GPU 占用时长按采样记录计算。</p>
+        <p class="gpu-footnote">此榜固定统计最近 72 小时，不受单卡选择和历史图视窗影响。同一用户在同卡上的进程按时间去重，多卡累加。多人共享时各自计时。进程运行时间从启动时算起，GPU 占用时长按采样记录计算。</p>
       </details>
     </section>
   </div>
@@ -82,10 +82,10 @@ root.innerHTML=`<div class="gpu-layout">
       </label>
       <button id="gpuLive" aria-pressed="true">● 跟随实时</button>
     </div>
-    <div class="gpu-pan"><span>72h 前</span><input id="gpuPan" type="range" min="0" max="66" step="0.25" value="66" aria-label="在最近 72 小时内平移时间窗口"><span>现在</span></div>
+    <div class="gpu-pan"><span>72h 前</span><div class="gpu-pan-track"><input id="gpuPan" type="range" min="0" max="66" step="0.25" value="66" aria-label="在最近 72 小时内平移时间窗口"></div><span>现在</span></div>
     <div id="gpuLegend" class="gpu-legend"></div>
     <div id="gpuCharts"></div>
-    <p class="gpu-footnote">曲线表示整卡利用率，下方色带表示每位用户的占用时间。缺测时留空，利用率为零时也可能有进程占用。</p>
+    <p class="gpu-footnote">曲线表示整卡利用率，下方色带表示每位用户的占用时间。灰色背景表示该段没有利用率采样。利用率为零时也可能有进程占用。</p>
   </section>
 </div>`;
 if(toolbar)toolbar.append(root.querySelector('.gpu-update'));
@@ -108,10 +108,20 @@ const dot=name=>`<i style="background:${color(name)}"></i>`;
 function replace(id,html){const el=$(id);if(el.innerHTML!==html)el.innerHTML=html;}
 function controls(){
  root.querySelectorAll('[data-gpu-hours]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.gpuHours)===state.hours));
- $('gpuWindow').textContent=`${value(state.hours,2)}h`;$('gpuLive').setAttribute('aria-pressed',state.end===null);
+ $('gpuWindow').textContent=[1,6,24,72].includes(state.hours)?'':`${value(state.hours,2)}h`;$('gpuLive').setAttribute('aria-pressed',state.end===null);
  $('gpuZoomIn').disabled=state.hours<=.25;$('gpuZoomOut').disabled=state.hours>=72;
  const max=72-state.hours,now=state.data?.now||Date.now()/1000,offset=state.end===null?0:Math.max(0,(now-state.end)/3600);
- $('gpuPan').max=String(max);$('gpuPan').value=String(Math.max(0,max-offset));$('gpuPan').disabled=max<=0;
+ const pan=$('gpuPan');
+ pan.max=String(max);pan.value=String(Math.max(0,max-offset));pan.disabled=max<=0;
+ showWindow(pan);
+}
+function showWindow(pan){
+ const start=Number(pan.value),end=(state.data?.now||Date.now()/1000)-(72-start-state.hours)*3600;
+ const range=timestamp(end-state.hours*3600)+' — '+timestamp(end);
+ pan.setAttribute('aria-valuetext',range);
+ pan.title=range;
+ pan.parentElement.style.setProperty('--start',start/72*100+'%');
+ pan.parentElement.style.setProperty('--length',state.hours/72*100+'%');
 }
 const gpuName=device=>'GPU '+String(device.index).padStart(2,'0');
 const gib=mib=>mib>0&&mib<51.2?'<0.1':value(mib/1024,1);
@@ -231,7 +241,8 @@ function render(){
  controls();
  const current=state.data?.current,{devices,unavailable:stale,note}=view(current,state.error);
  renderSummary(devices,stale,current,note);
- const selected=devices.find(d=>d.uuid===state.selected)||devices.find(d=>d.state==='busy')||devices[0];
+ const selected=devices.find(d=>d.uuid===state.selected)||devices.find(d=>String(d.index)===initialCard)||
+   devices.find(d=>d.state==='busy')||devices[0];
  state.selected=selected?.uuid||null;
  const focused=document.activeElement?.dataset?.gpuSelect;
  const history=state.data?.history;
@@ -268,10 +279,24 @@ function renderHistory(){
    <strong>${value(u.seconds/3600,2)}</strong></div>`).join('')||'<p class="gpu-no-data">最近 72 小时尚无已记录的用户占用。</p>');
  $('gpuCoverage').textContent=h.since?`统计窗口 ${timestamp(state.data.now-72*3600)} — ${timestamp(state.data.now)} · 最早有效采样 ${timestamp(h.since)}`:'服务开始采集后逐步积累，采集空档不计时。';
 }
+function missingSamples(points,h,x){
+ let start=h.from,svg='';
+ function shade(end){
+  if(end-start<.01)return;
+  svg+=`<rect class="gpu-gap" x="${x(start)}" y="13" width="${x(end)-x(start)}" height="93"><title>${timestamp(start)} — ${timestamp(end)} · 缺少利用率采样</title></rect>`;
+ }
+ for(const point of points){
+  if(!hasLoad(point))continue;
+  shade(point.at);
+  start=Math.min(h.to,point.at+h.step);
+ }
+ shade(h.to);
+ return svg;
+}
 function chart(s,h,current,width){
  const device=current.find(d=>d.uuid===s.uuid);
  const left=34,plot=width-left-10,span=h.to-h.from||1,x=t=>left+(t-h.from)/span*plot,y=v=>106-v*.93;
- let svg=[0,50,100].map(v=>`<path class="gpu-grid" d="M${left} ${y(v)}H${width-10}"/><text x="0" y="${y(v)+4}">${v}%</text>`).join('');
+ let svg=missingSamples(s.points,h,x)+[0,50,100].map(v=>`<path class="gpu-grid" d="M${left} ${y(v)}H${width-10}"/><text x="0" y="${y(v)+4}">${v}%</text>`).join('');
  const days=span>=86400,ticks=days&&width<480?2:4;
  for(let i=0;i<=ticks;i++){
   const t=h.from+span*i/ticks;
@@ -343,6 +368,7 @@ $('gpuRanges').addEventListener('click',e=>{const b=e.target.closest('[data-gpu-
 $('gpuZoomIn').addEventListener('click',()=>zoom(state.hours/2));$('gpuZoomOut').addEventListener('click',()=>zoom(state.hours*2));
 $('gpuStep').addEventListener('change',e=>{state.step=Number(e.target.value);reload();});
 $('gpuLive').addEventListener('click',()=>{state.end=null;reload();});
+$('gpuPan').addEventListener('input',e=>showWindow(e.target));
 $('gpuPan').addEventListener('change',e=>{const offset=Number(e.target.max)-Number(e.target.value);state.end=offset<=0?null:(state.data?.now||Date.now()/1000)-offset*3600;reload();});
 let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);if(active())resizeTimer=setTimeout(renderHistory,150);});
 return {
@@ -359,5 +385,9 @@ return {
 }
 window.GPUUI={create,view,ownerLabel};
 const root=document.getElementById('page-gpus');
-if(root)Object.assign(window.GPUUI,create(root,{toolbar:document.getElementById('gpuTools'),request:(...args)=>api(...args),active:()=>!!platform.user&&platform.page==='gpus'}));
+if(root)Object.assign(window.GPUUI,create(root,{
+ toolbar:document.getElementById('gpuTools'),
+ initialCard:new URLSearchParams(window.location.search).get('gpu'),
+ request:(...args)=>api(...args),active:()=>!!platform.user&&platform.page==='gpus'
+}));
 })();

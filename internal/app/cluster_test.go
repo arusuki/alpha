@@ -36,6 +36,11 @@ func TestInventoryUsesLiveDockerAndCurrentOwner(t *testing.T) {
 	if err != nil || inv.DockerError != "" || len(inv.Containers) != 1 || inv.Containers[0].Name != "live-name" || inv.Containers[0].Owner != "alice" || !inv.Containers[0].Managed || inv.Containers[0].State != "running" || len(inv.Filesystems) == 0 || inv.ObservedAt == "" {
 		t.Fatal(inv, err)
 	}
+	for _, fs := range inv.Filesystems {
+		if fs.Available == nil || fs.Total == nil || fs.Used == nil || *fs.Used > *fs.Total || *fs.Available > *fs.Total-*fs.Used {
+			t.Fatal("missing or invalid filesystem capacity", fs)
+		}
+	}
 	mustWrite(t, filepath.Join(path, "docker"), []byte("#!/bin/sh\necho 'truncated train running'\n"))
 	inv, err = inventory(t.Context(), db)
 	if err != nil || inv.DockerError == "" || len(inv.Containers) != 1 || inv.Containers[0].Name != "train" || inv.Containers[0].Owner != "alice" {

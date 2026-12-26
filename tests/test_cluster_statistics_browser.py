@@ -74,7 +74,7 @@ try:
         expect(page.locator('.node-gpu-icon[data-state="idle"]')).to_have_count(1)
         expect(page.locator('.node-gpu-icon[data-state="busy"]')).to_have_count(7)
         expect(page.locator('.node-gpu-icon').nth(1)).to_have_attribute('aria-label', 'GPU 1 · Test GPU · 有进程使用 · 2 个进程 · alice、宿主机 · root')
-        expect(page.locator('.node-gpu-icon').first).to_have_attribute('href', f'/nodes/{node_id}/#gpus')
+        expect(page.locator('.node-gpu-icon').first).to_have_attribute('href', f'/nodes/{node_id}/?gpu=0#gpus')
         expect(page.locator('.node-gpus img')).to_have_count(0)
         assert page.locator('.node-card').bounding_box()['height'] < 160
         page.screenshot(path='/tmp/project-alpha-node-resources-desktop.png', full_page=True)
@@ -88,13 +88,17 @@ try:
         expect(page.locator('.node-gpu-info').first).to_contain_text('显存 未知')
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'node resources mobile overflow'
+        expect(page.locator('.node-color-key')).to_be_visible()
+        expect(page.locator('.node-color-key')).to_contain_text('空闲')
+        expect(page.locator('.node-color-key')).to_contain_text('使用中')
         page.screenshot(path='/tmp/project-alpha-node-resources-mobile.png', full_page=True)
         page.locator('.node-gpu-icon').nth(1).click()
         expect(card.locator('a')).to_be_visible()
-        expect(card.locator('a')).to_have_attribute('href', f'/nodes/{node_id}/#gpus')
+        expect(card.locator('a')).to_have_attribute('href', f'/nodes/{node_id}/?gpu=1#gpus')
         page.set_viewport_size(dict(width=1440, height=1080))
         page.locator('.node-gpu-icon').nth(1).focus()
-        node['inventory']['filesystems'].append(dict(mount='/almost-full', fs='ext4', used=950, total=1000))
+        node['inventory']['filesystems'].append(dict(mount='/almost-full', fs='ext4', used=950, total=1000, available=36))
+        node['inventory']['filesystems'][0].update(used=898,available=62)
         gpu['stale'] = True
         for device in gpu['devices']:
             device['state'] = 'unknown'
@@ -103,6 +107,8 @@ try:
         expect(page.locator('.node-gpus')).to_contain_text('GPU 数据已过期')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('/almost-full')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('95.0%')
+        expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('可用 36 B')
+        expect(page.locator('.node-disk[data-pressure=elevated]')).to_contain_text('可用 62 B')
         expect(page.locator('.node-disks')).to_contain_text('另有 1 个分区')
         expect(page.locator('.node-gpu-icon').nth(1)).to_be_focused()
         expect(card).to_contain_text('显存 未知')
@@ -217,7 +223,17 @@ try:
         page.locator('.platform-nav [data-page="cluster"]').click()
         expect(page.locator('#clusterOnline')).to_have_text('2 / 2')
         expect(page.locator('#clusterHealth')).to_have_text('1 个节点暂时不可用')
+        expect(page.locator('#clusterPartial')).to_contain_text('1 / 2 台计算节点')
+        expect(page.locator('#clusterPartial')).to_contain_text('GPU 02')
+        expect(page.locator('#clusterCountLabel')).to_have_text('已读取容器')
+        page.locator('#clusterSearch').fill('GPU 02')
+        expect(page.locator('#clusterNodeCount')).to_have_text('1 / 2')
+        page.locator('#clusterSearch').fill('no such node')
+        expect(page.locator('#clusterNodeCount')).to_have_text('0 / 2')
+        page.locator('[data-clear-nodes]').click()
+        expect(page.locator('#clusterNodeCount')).to_have_text('2')
         page.locator('[data-node-filter="offline"]').click()
+        expect(page.locator('#clusterNodeCount')).to_have_text('1 / 2')
         expect(page.locator('.node-card')).to_have_count(1)
         expect(page.locator('.node-status')).to_have_text('详情不可用')
         expect(page.locator('.node-metrics strong').nth(1)).to_have_text('—')
@@ -233,6 +249,7 @@ try:
         data.update(online=1, partial=False)
         page.locator('#clusterRefresh').click()
         expect(page.locator('#clusterPartial')).to_be_hidden()
+        expect(page.locator('#clusterCountLabel')).to_have_text('容器总数')
         expect(page.locator('#clusterHealth')).to_have_text('1 个节点暂时不可用')
         expect(page.locator('#clusterInvite')).to_be_visible()
         page.locator('#controlMenu').click()
@@ -291,6 +308,31 @@ try:
         expect(page.locator('#allocationRows > details')).to_have_count(10)
         expect(page.locator('#clusterInvite')).to_be_hidden()
         expect(page.locator('[data-share-registry]')).to_have_count(0)
+        sample = dict(id='1'*64,name='dev-2-16',state='running',managed=True)
+        data['members'] = [dict(username='', registered=False, count=32, nodes=[
+            dict(id=node_id,name='GPU 01',containers=[dict(sample,id=f'{i:064x}',name=f'dev-2-{i}') for i in range(32)])])]
+        data['container_count'] = 32
+        page.evaluate('ClusterUI.refresh()')
+        page.get_by_label('按归属筛选').get_by_text('未关联成员',exact=True).click()
+        result = page.locator('#allocationResultCount')
+        expect(result).to_have_text('32 个容器')
+        page.locator('#allocationSearch').fill('dev-2-16')
+        expect(result).to_have_text('1 个容器')
+        page.locator('#allocationSearch').fill('')
+        expect(result).to_have_text('32 个容器')
+        page.get_by_label('按归属筛选').get_by_text('使用者',exact=True).click()
+        expect(page.locator('#allocationRows')).to_contain_text('暂无使用者容器记录')
+        expect(result).to_have_text('0 名使用者')
+        page.evaluate('ClusterUI.refresh()')
+        expect(result).to_have_text('0 名使用者')
+        data['members']=[dict(username='alice',registered=True,count=2,nodes=[
+            dict(id=f'{i:032x}',name=f'GPU {i}',containers=[dict(sample,id=f'{i:064x}')]) for i in range(2)])]
+        data['container_count']=2
+        page.evaluate('ClusterUI.refresh()')
+        alice.locator('summary').click()
+        expect(alice.locator('caption')).to_contain_text('dev-2-16')
+        assert alice.inner_text().count('dev-2-16') == 1
+        expect(alice.locator('[data-copy-id]')).to_have_count(2)
         assert not errors, errors
         browser.close()
     print('Cluster statistics browser checks passed: 19 containers / 1 member / 18 unassigned, both roles, search, dates, failed details, stale results and mobile layouts.')
