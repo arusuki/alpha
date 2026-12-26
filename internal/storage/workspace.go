@@ -133,7 +133,7 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	if q.Action == "sync" && (existing == nil || existing.Session != q.Session) {
 		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新打开")
 	}
-	plan, err := node.plan(ctx)
+	plan, err := node.plan(ctx, h.db.Directory)
 	if err != nil {
 		return 0, nil, httpapi.NewError(503, "无法读取节点容器列表："+err.Error())
 	}
@@ -161,6 +161,7 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	}
 	node.indexes.mu.Lock()
 	node.indexes.interval = interval
+	node.indexes.tracking = node.indexes.tracking || plan.autostart
 	node.indexes.mu.Unlock()
 	s, err := node.launch(ctx, owner, plan)
 	if err != nil {

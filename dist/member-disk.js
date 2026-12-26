@@ -54,7 +54,7 @@ const OnlineDisk = (() => {
 
   const short=id=>id.slice(0,8);
   function ownerLabel(t,targets){
-    if(!t.owner)return '未归属 · '+short(t.id);
+    if(!t.owner)return (t.accounting?t.accounting+' · 仅统计':'未归属')+' · '+short(t.id);
     return t.owner+(targets.filter(row=>row.owner===t.owner).length>1?' · '+short(t.id):'');
   }
   const chartLimit=8,pageSize=8;
@@ -181,19 +181,30 @@ const OnlineDisk = (() => {
       },d=>d.mount);
       const groups=disk.groups.map(g=>({...g,color:g.kind==='host'?'#586b60':g.kind==='shared'?'#bf8e48':null}));
       if(disk.difference>0)groups.push({
-        name:'待归属与系统开销',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
+        name:'未识别差额',allocated:disk.difference,kind:'unknown',color:'#d6d3c9',lines:[]
       });
       groups.sort((a,b)=>b.allocated-a.allocated||a.name.localeCompare(b.name));
       const group=groups.find(g=>canOpen(g)&&view.group===g.kind+'/'+g.name);
-      const pending=disk.pending?`还有 ${disk.pending.toLocaleString()} 个目录待统计`:'';
-      const gaps=disk.gaps?`${disk.gaps.toLocaleString()} 处无法完整核验，请检查挂载和权限`:'';
-      const excess=disk.difference<0?'已归属超出当前已用 '+fmt(-disk.difference):'';
-      note.textContent=[pending,gaps,excess,'按实际分配块去重','后台定期复查，统计可能滞后',data.updated?'归属变更于 '+Usage.time(data.updated):''].filter(Boolean).join(' · ');
+      note.textContent=coverage(disk);
       if(group)detail(group);
       else{
         if(view.group)backToGroups();
         summary(groups,disk);
       }
+    }
+    function coverage(disk){
+      const {used,difference,pending,gaps,missing,unavailable}=disk;
+      const measured=used-difference;
+      const issues=unavailable?.length?'（'+unavailable.slice(0,3).join('、')+(unavailable.length>3?' 等':'')+'）':'';
+      return [
+        '已识别 '+fmt(measured)+(used>0&&difference>=0?'，占已用 '+percentLabel(measured,used):''),
+        difference<0?'已识别量超出当前已用 '+fmt(-difference):'',
+        pending?`${pending.toLocaleString()} 个目录待统计`:'',
+        gaps?`${gaps.toLocaleString()} 处无法完整核验`+issues+'，请检查挂载和权限':'',
+        missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:'',
+        '按实际分配块去重，后台定期复查',
+        data.updated?'归属变更于 '+Usage.time(data.updated):''
+      ].filter(Boolean).join(' · ');
     }
     function render(name,title,total,rows,description){
       modes.hidden=rows.length<=chartLimit;
@@ -239,7 +250,7 @@ const OnlineDisk = (() => {
       const rows=groups.map((g,i)=>({...g,pick:picks[i]?i:null,color:g.color||colors[index++%colors.length]}));
       const total=Math.max(disk.used,disk.used-disk.difference);
       const tip=admin?'点击扇区或名称查看明细。':'点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
-      render('',disk.difference<0?'已归属合计':'分区已用',total,rows,tip+'同一用户的共享挂载只计算一次。');
+      render('',disk.difference<0?'已识别合计':'分区已用',total,rows,tip+'同一份数据只计一次。统计归属不授予访问权。');
     }
     function detail(group){
       picks=[];
@@ -250,12 +261,13 @@ const OnlineDisk = (() => {
         return {...line,name,pick};
       });
       const tips={
-        host:'Host 已识别部分仅含镜像与基础层。分区中尚未归属的文件和系统开销另列。',
-        shared:'多个用户共同引用，整盘只计算一次。',
-        unknown:'分区已用减去已识别的占用。包括尚未统计的文件、其他宿主机文件、元数据和已删除但仍打开的文件。'
+        host:'Host 包括 Docker 镜像与基础层，以及节点明确配置的系统来源。仅显示用量。',
+        group:'节点配置的统计分组。只能进入已有的容器来源，宿主路径仅显示用量。',
+        shared:'同一份数据由多个归属共同引用，整盘只计算一次。',
+        unknown:'分区已用减去已识别量。包括待统计或未覆盖的文件、文件系统开销、已删除仍打开的文件及采样时差。'
       };
       if(!rows.length)rows.push({name:group.name,allocated:group.allocated,color:group.color});
-      render(group.name,group.kind==='unknown'?'待归属':'已识别占用',group.allocated,rows,tips[group.kind]||'点击可写层或业务挂载进入目录。日志和已停止的实例仅显示用量。');
+      render(group.name,group.kind==='unknown'?'未识别差额':'已识别占用',group.allocated,rows,tips[group.kind]||'点击可写层或业务挂载进入目录。日志、已停止实例和额外统计来源仅显示用量。');
     }
     function backToGroups(){
       view=parent;parent=null;

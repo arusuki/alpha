@@ -133,7 +133,7 @@ func TestMountPlanExcludesFilesystemRootAndMergedLayer(t *testing.T) {
 	target := inspectedTarget{ID: "alpha", Name: "hidden", Status: "running", Driver: map[string]string{"MergedDir": "/docker/merged", "UpperDir": "/docker/diff", "LowerDir": "/layers/base/diff"}, LogPath: "/logs/id/output.log"}
 	target.Mounts = append(target.Mounts, struct{ Type, Source, Destination string }{"bind", "/data", "/data"})
 	plan := workspacePlan{targets: []workspaceTarget{target.target()}}
-	plan.prepareMounts([]Filesystem{{Mount: "/"}, {Mount: "/data"}})
+	plan.prepareMounts([]Filesystem{{Mount: "/"}, {Mount: "/data"}}, nil)
 	if len(plan.resources) != 3 {
 		t.Fatal(plan.resources)
 	}

@@ -16,13 +16,14 @@ window.StorageWorkspace=(()=>{
     area.innerHTML='<button data-owner>设置容器归属</button>';
     area.querySelector('button').onclick=()=>{
       ownerId=target.id;
-      $('ownerContainer').textContent=(target.owner||'未归属')+' · '+target.id.slice(0,8);
+      const label=target.accounting?'未绑定 · 仅统计为 '+target.accounting:'未归属';
+      $('ownerContainer').textContent=(target.owner||label)+' · '+target.id.slice(0,8);
       $('ownerInput').value=target.owner||'';
       $('ownerDialog').showModal();
     };
   }
   function mountChange(area,session){
-    area.innerHTML='<span>容器或挂载已变化，目录列表尚未更新。</span><button data-sync>更新挂载</button>';
+    area.innerHTML='<span>容器、挂载或归属配置已变化，当前仍显示原统计范围。</span><button data-sync>更新挂载</button>';
     const button=area.querySelector('button');
     button.onclick=async()=>{
       if(!confirm('更新此节点的只读挂载？目录浏览会短暂中断，业务容器会继续运行。'))return;

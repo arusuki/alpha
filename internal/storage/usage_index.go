@@ -64,6 +64,8 @@ type tallyIndex struct {
 	cursor   int
 	views    []*mountIndex
 	viewTurn int
+	sent     time.Time
+	pause    time.Duration
 	cycle    pollCycle
 	flight   []int
 	turn     int
@@ -75,7 +77,7 @@ type tallyIndex struct {
 }
 
 func newTally() *tallyIndex {
-	return &tallyIndex{roots: map[string]*usageDir{}, byAlias: map[string]string{}, files: map[fileKey]*usageLink{}, cycle: pollCycle{interval: defaultPoll}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
+	return &tallyIndex{pause: scanPause, roots: map[string]*usageDir{}, byAlias: map[string]string{}, files: map[fileKey]*usageLink{}, cycle: pollCycle{interval: defaultPoll}, wake: make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
 func (a *tallyIndex) signal() {
@@ -138,9 +140,17 @@ func (a *tallyIndex) start(resources []diskResource) {
 		}
 	}
 	for _, r := range resources {
+		if r.kind == "宿主路径" && r.alias == "" {
+			parent := filepath.Dir(r.path)
+			a.exclude[parent] = append(a.exclude[parent], filepath.Base(r.path))
+		}
 		if r.id == "" && r.alias != "" && a.roots[r.path] == nil {
 			a.addRoot(r.path, r.alias)
-			a.roots[r.path].lane.image = r.kind == "镜像层"
+			lane := a.roots[r.path].lane
+			lane.image = r.kind == "镜像层"
+			if r.kind == "宿主路径" {
+				lane.object = &r.object
+			}
 		}
 	}
 	a.cycle.begin(time.Now())

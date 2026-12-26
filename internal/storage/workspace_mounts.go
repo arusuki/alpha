@@ -30,14 +30,15 @@ type workspaceSource struct {
 }
 
 type workspaceTarget struct {
-	Owner     string            `json:"owner,omitempty"`
-	ID        string            `json:"id"`
-	Name      string            `json:"-"`
-	Sources   []workspaceSource `json:"sources"`
-	Warning   string            `json:"warning,omitempty"`
-	started   string
-	resources []diskResource
-	stopped   bool
+	Owner      string            `json:"owner,omitempty"`
+	Accounting string            `json:"accounting,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"-"`
+	Sources    []workspaceSource `json:"sources"`
+	Warning    string            `json:"warning,omitempty"`
+	started    string
+	resources  []diskResource
+	stopped    bool
 }
 
 type workspacePlan struct {
@@ -46,6 +47,7 @@ type workspacePlan struct {
 	mounts    []string
 	digest    string
 	image     string
+	autostart bool
 }
 
 type inspectedTarget struct {
@@ -142,8 +144,13 @@ func validMountSource(path string) bool {
 	return true
 }
 
-func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
+func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan, error) {
 	plan := workspacePlan{targets: []workspaceTarget{}}
+	rules, err := readAttribution(dir)
+	if err != nil {
+		return plan, err
+	}
+	plan.autostart = len(rules) > 0
 	list, err := dockerInventory(ctx, node.run, 15)
 	if err != nil {
 		return plan, err
@@ -166,12 +173,12 @@ func (node *nodeWorkspace) plan(ctx context.Context) (workspacePlan, error) {
 	plan.image = platform.WorkspaceImage()
 	hash := sha256.New()
 	fmt.Fprintln(hash, plan.image)
-	plan.prepareMounts(Filesystems())
+	plan.prepareMounts(Filesystems(), rules)
 	for _, target := range plan.targets {
 		fmt.Fprintln(hash, target.ID, target.Name, target.started)
 	}
 	for _, resource := range plan.resources {
-		fmt.Fprintln(hash, resource.id, resource.path, resource.kind, resource.destination)
+		fmt.Fprintf(hash, "%q %q %q %q %q %v %t\n", resource.id, resource.path, resource.kind, resource.destination, resource.charge, resource.object, resource.missing)
 	}
 	for _, mount := range plan.mounts {
 		fmt.Fprintln(hash, mount)

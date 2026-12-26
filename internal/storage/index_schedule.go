@@ -7,8 +7,9 @@ import (
 )
 
 const (
-	scanSlots = 8
-	scanPause = 30 * time.Millisecond
+	scanSlots  = 8
+	scanPause  = 30 * time.Millisecond
+	lightPause = 15 * time.Millisecond
 	// Keep resumable cursors separate from the per-batch budget. Two are
 	// exclusive to user requests, so even a full background cannot block them.
 	cursorCount      = 2 * scanSlots
@@ -28,6 +29,7 @@ type scanJob struct {
 }
 
 type scanLane struct {
+	object                *fileKey
 	busy                  int
 	files                 map[fileKey]*usageLink
 	dirty, image, browser bool
@@ -73,6 +75,9 @@ func (a *tallyIndex) path(slot int, j *scanJob) tallyPath {
 		p = tallyPath{Alias: j.view.alias, Path: j.path, Details: true}
 	} else {
 		p = j.dir.location()
+		if p.Path == "" {
+			p.Expected = j.dir.lane.object
+		}
 		p.Skip = a.exclude[filepath.Join(a.byAlias[p.Alias], p.Path)]
 	}
 	p.Resume, p.Slot = a.slots[slot] != nil, slot
@@ -86,6 +91,7 @@ func (a *tallyIndex) next(now time.Time) []tallyPath {
 		return nil
 	}
 	a.restart(now)
+	a.sent = now
 	var paths []tallyPath
 	const normal = cursorCount - interactiveSlots
 	for slot := normal; slot < cursorCount; slot++ {
@@ -130,12 +136,12 @@ func (a *tallyIndex) delay(now time.Time) time.Duration {
 	}
 	for _, j := range a.slots {
 		if j != nil {
-			return scanPause
+			return a.pause
 		}
 	}
 	for _, l := range a.lanes {
 		if len(l.queue) > 0 {
-			return scanPause
+			return a.pause
 		}
 	}
 	var due time.Time
@@ -178,6 +184,22 @@ func (j *scanJob) merge(s tallySample) {
 	}
 }
 
+// Spend less time idle only for quick batches with at most one fragment
+// of names in total. Wide directories, failures and slow disks keep the full pause.
+func batchPause(elapsed time.Duration, samples []tallySample) time.Duration {
+	if elapsed > lightPause/2 {
+		return scanPause
+	}
+	seen := 0
+	for _, s := range samples {
+		seen += s.Seen
+		if s.More || s.Failed || seen > scanNames || len(s.Entries) != 0 {
+			return scanPause
+		}
+	}
+	return lightPause
+}
+
 func (a *tallyIndex) complete(samples []tallySample) bool {
 	if len(a.flight) == 0 || len(samples) != len(a.flight) {
 		return false
@@ -206,6 +228,7 @@ func (a *tallyIndex) complete(samples []tallySample) bool {
 		}
 		j.sample = tallySample{}
 	}
+	a.pause = batchPause(time.Since(a.sent), samples)
 	a.flight = nil
 	if changed {
 		a.signal()

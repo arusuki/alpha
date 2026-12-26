@@ -22,11 +22,13 @@ type usageOverview struct {
 
 type usageDisk struct {
 	Filesystem
-	Groups     []*usageGroup `json:"groups"`
-	Pending    int           `json:"pending"`
-	Gaps       int           `json:"gaps"`
-	Difference int64         `json:"difference"`
-	byName     map[string]*usageGroup
+	Groups      []*usageGroup `json:"groups"`
+	Pending     int           `json:"pending"`
+	Gaps        int           `json:"gaps"`
+	Difference  int64         `json:"difference"`
+	Missing     int           `json:"missing,omitempty"`
+	Unavailable []string      `json:"unavailable,omitempty"`
+	byName      map[string]*usageGroup
 }
 
 type usageGroup struct {
@@ -65,10 +67,12 @@ func (b *attribution) prepare(disks []Filesystem, resources []diskResource) []*u
 	b.refs = map[string][]diskResource{}
 	for _, r := range resources {
 		if r.alias == "" {
-			if d := b.disks[r.mount]; d != nil {
-				d.Gaps++
-			} else if d = b.disks["/"]; d != nil {
-				d.Gaps++
+			d := b.disks[r.mount]
+			if d == nil {
+				d = b.disks["/"]
+			}
+			if d != nil {
+				d.unmounted(r, b.member == "")
 			}
 			continue
 		}
@@ -77,26 +81,41 @@ func (b *attribution) prepare(disks []Filesystem, resources []diskResource) []*u
 	return result
 }
 
-func (b *attribution) identity(id string) string {
-	if id == "" {
-		return "Host"
+func (d *usageDisk) unmounted(r diskResource, admin bool) {
+	if r.missing {
+		d.Missing++
+		return
 	}
-	if o := b.owners[id]; o != "" {
-		return o
+	d.Gaps++
+	if !admin {
+		return
 	}
-	return "未归属 · " + id[:min(8, len(id))]
+	if r.kind == "宿主路径" {
+		d.Unavailable = append(d.Unavailable, r.kind+" · "+r.charge.name)
+	} else if r.id != "" {
+		d.Unavailable = append(d.Unavailable, r.kind+" · "+r.id[:min(8, len(r.id))])
+	}
 }
 
 type sourceGroup struct{ kind, name string }
 
-func (b *attribution) group(refs []diskResource) sourceGroup {
-	first := refs[0]
-	group := sourceGroup{"owner", b.identity(first.id)}
-	if first.id == "" {
-		group.kind = "host"
+func (b *attribution) identity(r diskResource) sourceGroup {
+	if owner := b.owners[r.id]; r.id != "" && owner != "" {
+		return sourceGroup{"owner", owner}
 	}
+	if r.charge.name != "" && r.charge.kind != "host" {
+		return r.charge
+	}
+	if r.id == "" || r.charge.kind == "host" {
+		return sourceGroup{"host", "Host"}
+	}
+	return sourceGroup{"owner", "未归属 · " + r.id[:min(8, len(r.id))]}
+}
+
+func (b *attribution) group(refs []diskResource) sourceGroup {
+	group := b.identity(refs[0])
 	for _, r := range refs[1:] {
-		if b.identity(r.id) != group.name {
+		if b.identity(r) != group {
 			return sourceGroup{"shared", "跨用户共享"}
 		}
 	}
@@ -113,7 +132,7 @@ func (b *attribution) references(path string) []diskResource {
 			break
 		}
 		for _, outer := range b.refs[p] {
-			if outer.mount == refs[0].mount {
+			if outer.mount == refs[0].mount && outer.kind != "宿主路径" {
 				refs = append(refs, outer)
 			}
 		}
@@ -142,35 +161,48 @@ func (b *attribution) add(refs []diskResource, group sourceGroup, bytes int64, p
 	disk.Gaps += gaps
 	disk.Difference -= bytes
 	if b.member != "" && (kind != "owner" || r.id != b.member) {
-		return
+		if kind != "owner" || b.owners[b.member] != name {
+			return
+		}
+		label = "其他计量来源"
 	}
 	line := usageLine{Allocated: bytes, Pending: pending, Gaps: gaps, Source: -1}
-	if label != "" {
+	switch {
+	case label != "":
 		line.Name = label
-	} else if kind == "host" {
-		line.Name = "Docker 镜像与基础层"
-	} else if kind == "shared" {
+	case kind == "shared":
 		line.Name = "共享挂载"
-	} else {
-		line.Name = r.kind
-		if r.destination != "" {
-			line.Name += " " + r.destination
-		}
-		if r.stopped {
-			line.Name += " · 已停止"
-		}
-		if len(refs) > 1 {
-			line.Name += " · 共享引用"
-		}
-		line.Source = r.source
-		line.Container = r.id
+	case kind == "host" && r.charge.kind == "host":
+		line.Name = r.charge.name
+	case kind == "host":
+		line.Name = "Docker 镜像与基础层"
+	default:
+		line = r.describe(line, len(refs))
 	}
+	g.addLine(line)
+}
+
+func (r diskResource) describe(line usageLine, references int) usageLine {
+	line.Name, line.Source, line.Container = r.kind, r.source, r.id
+	if r.destination != "" {
+		line.Name += " " + r.destination
+	}
+	if r.stopped {
+		line.Name += " · 已停止"
+	}
+	if references > 1 {
+		line.Name += " · 共享引用"
+	}
+	return line
+}
+
+func (g *usageGroup) addLine(line usageLine) {
 	if line.Container == "" {
 		for i, v := range g.Lines {
-			if v.Name == line.Name {
-				g.Lines[i].Allocated += bytes
-				g.Lines[i].Pending += pending
-				g.Lines[i].Gaps += gaps
+			if v.Container == "" && v.Name == line.Name {
+				g.Lines[i].Allocated += line.Allocated
+				g.Lines[i].Pending += line.Pending
+				g.Lines[i].Gaps += line.Gaps
 				return
 			}
 		}

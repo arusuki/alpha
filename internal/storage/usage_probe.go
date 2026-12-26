@@ -11,6 +11,7 @@ const scanNames = 128
 
 type tallyPath struct {
 	Alias, Path     string
+	Expected        *fileKey
 	Slot            int
 	Resume, Details bool
 	Skip            []string
@@ -20,6 +21,7 @@ type (
 	fileKey     struct{ Device, Inode uint64 }
 	tallySample struct {
 		Direct       int64
+		Seen         int
 		Dirs         map[string]uint64
 		Links        map[fileKey]int64
 		Failed, More bool
@@ -69,8 +71,12 @@ func (m *indexMonitor) open(p tallyPath, s *tallySample) {
 		s.Failed = true
 		return
 	}
-	dir, err := openWorkspaceDirectory(p.Alias, p.Path)
 	var st unix.Stat_t
+	if p.Expected != nil && (unix.Lstat(p.Alias, &st) != nil || st.Dev != p.Expected.Device || st.Ino != p.Expected.Inode) {
+		s.Failed = true
+		return
+	}
+	dir, err := openWorkspaceDirectory(p.Alias, p.Path)
 	if err != nil {
 		if !p.Details && p.Path == "" && err == unix.ENOTDIR && unix.Lstat(p.Alias, &st) == nil && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink > 0 {
 			s.include(&st)
@@ -98,6 +104,7 @@ func (m *indexMonitor) sample(p tallyPath) tallySample {
 		return s
 	}
 	names, err := dir.Readdirnames(scanNames)
+	s.Seen = len(names)
 	s.More = err == nil && len(names) == scanNames
 	if !s.More {
 		defer dir.Close()

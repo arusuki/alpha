@@ -58,7 +58,7 @@ func WorkspaceHelper(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 1 && args[0] == "index" {
 		return surveyWorkspace(ctx)
 	}
-	if len(args) != 4 || args[0] != "list" {
+	if len(args) != 4 || args[0] != "list" || !strings.HasPrefix(args[1], "/mnt/") {
 		return fmt.Errorf("需要操作、挂载别名、相对目录和偏移量")
 	}
 	offset, err := strconv.Atoi(args[3])

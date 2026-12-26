@@ -294,6 +294,32 @@ try:
         expect(heading).to_have_text('按归属查看')
         expect(keys).to_have_count(7)
         expect(back).to_be_hidden()
+        targets[1].pop('owner')
+        targets[1]['accounting']='旧项目'
+        disk.update(used=1000, difference=100, missing=3, gaps=1,
+                    unavailable=['宿主路径 · 未挂载'],
+                    groups=[dict(name='Host',kind='host',allocated=600,
+                                 lines=[dict(name='旧系统交换文件',source=-1,allocated=600)]),
+                            dict(name='旧项目',kind='group',allocated=300,
+                                 lines=[dict(name='宿主路径',source=-1,allocated=300)])])
+        page.reload()
+        expect(page.locator('[data-slot=target]')).to_contain_text('旧项目 · 仅统计 · other')
+        limits=page.locator('[data-slot=limits]')
+        expect(limits).to_contain_text('已识别 900 B，占已用 90%')
+        expect(limits).to_contain_text('3 个挂载源已不存在')
+        expect(limits).to_contain_text('宿主路径 · 未挂载')
+        keys.filter(has_text='Host').click()
+        expect(keys).to_contain_text('旧系统交换文件')
+        expect(page.locator('button.usage-key')).to_have_count(0)
+        back.click()
+        keys.filter(has_text='旧项目').click()
+        expect(keys).to_contain_text('宿主路径')
+        expect(page.locator('button.usage-key')).to_have_count(0)
+        back.click()
+        keys.filter(has_text='未识别差额').click()
+        expect(page.locator('[data-slot=breakdown]')).to_contain_text('分区已用减去已识别量')
+        back.click()
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         overview['disks']=[]
         expect(heading).to_have_text('没有可用分区')
         expect(keys).to_have_count(0)

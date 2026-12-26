@@ -309,6 +309,17 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
+	hostDir := t.TempDir()
+	swap := filepath.Join(hostDir, "swapfile")
+	if err := os.WriteFile(swap, make([]byte, 256*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeAttribution(t, p.api.db.Directory, fmt.Sprintf(`[
+		{"path":%q,"host":"旧系统"},
+		{"path":%q,"group":"交换区"},
+		{"path":%q,"host":"已缺失"},
+		{"container":%q,"owner":"alice"}
+	]`, hostDir, swap, filepath.Join(hostDir, "missing"), ids[0]))
 	ready := make(chan string, 2)
 	p.api.Start(ctx, func(connected bool, err error) {
 		if connected {
@@ -326,15 +337,17 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 		}
 	}
 	first := waitForHelper()
+	waitForWorkspaceUsage(t, &node.indexes, swap)
 	w := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil)
 	id := w["session"].(string)
 	if id != first {
 		t.Fatal("opening storage replaced the running helper")
 	}
 	s := node.current.Load()
-	if len(s.Targets) != 2 {
-		t.Fatal(s.Targets)
+	if len(s.Targets) != 2 || strings.Contains(httpapi.JSONText(w), hostDir) {
+		t.Fatal("private source in workspace response", s.Targets)
 	}
+	checkHostMounts(t, ctx, node, s, hostDir, swap)
 	waitForWorkspaceUsage(t, &node.indexes, source)
 	for _, size := range []int{0, 65536, 1} {
 		if err := os.WriteFile(checkpoint, make([]byte, size), 0o600); err != nil {
@@ -367,6 +380,33 @@ func TestDockerWorkspaceIntegration(t *testing.T) {
 	}
 	if next := waitForHelper(); next == id || !node.indexes.connected(next) {
 		t.Fatal("worker did not reconnect to a new helper", next)
+	}
+}
+
+func checkHostMounts(t *testing.T, ctx context.Context, node *nodeWorkspace, s *workspaceSession, hostDir, swap string) {
+	t.Helper()
+	node.indexes.mu.Lock()
+	a := node.indexes.link.tally
+	root := a.roots[hostDir]
+	file := a.roots[swap]
+	separate := root != nil && file != nil && root.bytes > 0 && root.bytes < file.bytes
+	node.indexes.mu.Unlock()
+	if !separate {
+		t.Fatal("configured file repeated in parent or missing")
+	}
+	for _, r := range s.resources {
+		if r.kind != "宿主路径" || r.alias == "" {
+			continue
+		}
+		if !strings.HasPrefix(r.alias, "/opt/alpha-usage/") {
+			t.Fatal("unexpected host alias", r.alias)
+		}
+		if _, err := node.docker(ctx, "exec", s.Session, "touch", r.alias); err == nil {
+			t.Fatal("writable host mount")
+		}
+		if _, err := node.docker(ctx, "exec", s.Session, opsHelper, "workspace-helper", "list", r.alias, "", "0"); err == nil {
+			t.Fatal("host mount listed")
+		}
 	}
 }
 

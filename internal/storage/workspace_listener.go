@@ -239,8 +239,8 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	return s, nil
 }
 
-// Start launches the shared process without walking any directory. Once
-// connected, it sleeps until the socket breaks or the worker shuts down.
+// Start reconnects the shared process. Configured workers start accounting
+// immediately, even before a browser opens the storage page.
 func (h *Handler) Start(parent context.Context, report func(bool, error)) {
 	node := &h.workspaceNode
 	ctx, cancel := context.WithCancel(parent)

@@ -305,3 +305,19 @@ func TestPollPermissionAndRequestBoundaries(t *testing.T) {
 	p.Expect(403, "POST", workspaceRoute, object{"action": "poll", "session": d.id, "interval_minutes": 5}, nil)
 	p.Expect(403, "POST", workspaceRoute, object{"action": "recheck", "session": d.id}, nil)
 }
+
+func TestShortPauseOnlyForLightBackgroundBatches(t *testing.T) {
+	batch := make([]tallySample, scanSlots)
+	for i := range batch {
+		batch[i].Seen = scanNames / scanSlots
+	}
+	if batchPause(time.Millisecond, batch) != lightPause || batchPause(lightPause, batch) != scanPause {
+		t.Fatal("slow batches must keep the normal pause")
+	}
+	for _, heavy := range []tallySample{{Seen: scanNames}, {Failed: true}, {More: true}, {Entries: []diskStat{{Name: "."}}}} {
+		batch[0] = heavy
+		if batchPause(time.Millisecond, batch) != scanPause {
+			t.Fatal("reduced pause for busy batch", heavy)
+		}
+	}
+}
