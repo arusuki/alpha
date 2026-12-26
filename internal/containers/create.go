@@ -223,7 +223,7 @@ func (req CreateRequest) dockerArgs(cfg Config, gate string) []string {
 	return args
 }
 
-func (h *containerNode) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
+func (h *containerLifecycle) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
 	if err := h.db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
 		return 0, err
 	}
@@ -236,12 +236,12 @@ func (h *containerNode) availablePort(ctx context.Context, cfg Config, daemon st
 		return 0, err
 	}
 	// Include stopped containers: their configured ports remain reserved here.
-	ids, err := h.run(ctx, cfg.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
+	ids, err := h.docker.run(ctx, cfg.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
 	if err != nil {
 		return 0, err
 	}
 	for _, id := range strings.Fields(ids) {
-		c, e := h.inspect(ctx, cfg.Endpoint, id)
+		c, e := h.docker.inspect(ctx, cfg.Endpoint, id)
 		if e != nil {
 			return 0, e
 		}
@@ -260,7 +260,7 @@ func (h *containerNode) availablePort(ctx context.Context, cfg Config, daemon st
 	return used.choose(req.Port, cfg.StartPort)
 }
 
-func (h *containerNode) create(ctx context.Context, cfg Config, req CreateRequest, actor string) (map[string]any, error) {
+func (h *containerLifecycle) create(ctx context.Context, cfg Config, req CreateRequest, actor string) (map[string]any, error) {
 	if err := req.validate(cfg); err != nil {
 		return nil, err
 	}
@@ -268,7 +268,7 @@ func (h *containerNode) create(ctx context.Context, cfg Config, req CreateReques
 	if err != nil {
 		return nil, err
 	}
-	daemon, err := h.daemon(ctx, cfg.Endpoint)
+	daemon, err := h.docker.daemon(ctx, cfg.Endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +277,7 @@ func (h *containerNode) create(ctx context.Context, cfg Config, req CreateReques
 		return nil, err
 	}
 	req.Port = port
-	if _, err = h.run(ctx, cfg.Endpoint, []string{"image", "inspect", req.Image}, ""); err != nil {
+	if _, err = h.docker.run(ctx, cfg.Endpoint, []string{"image", "inspect", req.Image}, ""); err != nil {
 		return nil, fmt.Errorf("镜像不可用，请先在本机准备镜像: %w", err)
 	}
 	gate, err := req.prepareData(h.db.SQL, cfg, daemon)
@@ -285,7 +285,7 @@ func (h *containerNode) create(ctx context.Context, cfg Config, req CreateReques
 		return nil, err
 	}
 	args := req.dockerArgs(cfg, gate)
-	out, err := h.run(ctx, cfg.Endpoint, args, "")
+	out, err := h.docker.run(ctx, cfg.Endpoint, args, "")
 	if err != nil {
 		return nil, fmt.Errorf("创建失败；数据目录已保留，请核对容器和目录后重试: %w", err)
 	}
@@ -293,15 +293,15 @@ func (h *containerNode) create(ctx context.Context, cfg Config, req CreateReques
 	if !fullID.MatchString(id) {
 		return nil, fmt.Errorf("Docker create 未返回完整 ID；请刷新并检查 %s 的实际状态", req.Name)
 	}
-	c, err := h.inspect(ctx, cfg.Endpoint, id)
+	c, err := h.docker.inspect(ctx, cfg.Endpoint, id)
 	if err != nil {
-		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
+		return nil, h.docker.rollbackCreated(cfg.Endpoint, id, err)
 	}
 	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{Image: req.Image, Network: req.Network, Port: port, GPUs: req.GPUs, LocalProxy: req.LocalProxy, BaseDir: cfg.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: gate}
-	if err = h.save(r, actor); err != nil {
-		return nil, h.rollbackCreated(cfg.Endpoint, id, err)
+	if err = saveManaged(h.db, r, actor); err != nil {
+		return nil, h.docker.rollbackCreated(cfg.Endpoint, id, err)
 	}
-	if _, err = h.run(ctx, cfg.Endpoint, []string{"start", id}, ""); err != nil {
+	if _, err = h.docker.run(ctx, cfg.Endpoint, []string{"start", id}, ""); err != nil {
 		return nil, fmt.Errorf("容器 %s 已登记但启动失败；可重试初始化: %w", req.Name, err)
 	}
 	if req.MemberID != "" {
@@ -315,7 +315,7 @@ func (h *containerNode) create(ctx context.Context, cfg Config, req CreateReques
 	return map[string]any{"id": id, "name": req.Name, "port": port, "password": pass}, nil
 }
 
-func (h *containerNode) initialize(ctx context.Context, r Record, pass, actor string) error {
+func (h *containerLifecycle) initialize(ctx context.Context, r Record, pass, actor string) error {
 	port := 22
 	if r.Spec.Network == "host" {
 		port = r.Spec.Port
@@ -323,11 +323,11 @@ func (h *containerNode) initialize(ctx context.Context, r Record, pass, actor st
 	// Persist the SSH port in the new container's config so ordinary sshd -T
 	// reports the same effective port during subsequent adoption checks.
 	setup := fmt.Sprintf("command -v chpasswd && mkdir -p /run/sshd && sed -i '/^[[:space:]]*Port[[:space:]]/d' /etc/ssh/sshd_config && sed -i '1iPort %d\\nPermitRootLogin yes\\nPasswordAuthentication yes' /etc/ssh/sshd_config && /usr/sbin/sshd -t", port)
-	_, err := h.run(ctx, r.Endpoint, []string{"exec", r.ID, "/bin/sh", "-c", setup}, "")
+	_, err := h.docker.run(ctx, r.Endpoint, []string{"exec", r.ID, "/bin/sh", "-c", setup}, "")
 	if err != nil {
 		return fmt.Errorf("镜像的 chpasswd、sed 或 SSH 配置检查失败: %w", err)
 	}
-	out, err := h.run(ctx, r.Endpoint, []string{"exec", r.ID, "/usr/sbin/sshd", "-T"}, "")
+	out, err := h.docker.run(ctx, r.Endpoint, []string{"exec", r.ID, "/usr/sbin/sshd", "-T"}, "")
 	if err != nil {
 		return fmt.Errorf("读取新容器 SSH 配置失败: %w", err)
 	}
@@ -335,7 +335,7 @@ func (h *containerNode) initialize(ctx context.Context, r Record, pass, actor st
 	if len(ports) != 1 || ports[0] != port {
 		return fmt.Errorf("新容器 SSH 端口应为 %d，实际为 %v；请检查镜像中 SSH Include 配置", port, ports)
 	}
-	_, err = h.run(ctx, r.Endpoint, []string{"exec", "-i", r.ID, "/bin/sh", "-c", `set -e; chpasswd; touch "$1"; i=0; while [ ! -f "$1.started" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i+1)); done; test -f "$1.started"`, "sh", r.Gate}, "root:"+pass+"\n")
+	_, err = h.docker.run(ctx, r.Endpoint, []string{"exec", "-i", r.ID, "/bin/sh", "-c", `set -e; chpasswd; touch "$1"; i=0; while [ ! -f "$1.started" ] && [ "$i" -lt 10 ]; do sleep 1; i=$((i+1)); done; test -f "$1.started"`, "sh", r.Gate}, "root:"+pass+"\n")
 	if err != nil {
 		return fmt.Errorf("密码设置或 SSH 启动失败，请检查容器运行状态后重试初始化: %w", err)
 	}

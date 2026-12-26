@@ -30,17 +30,17 @@ func (r *Report) add(name string, ok bool, reason string) {
 	}
 }
 
-func (h *containerNode) check(ctx context.Context, cfg Config, ref string) (Report, Record) {
+func (h *containerLifecycle) check(ctx context.Context, cfg Config, ref string) (Report, Record) {
 	report := Report{OK: true, Checks: []Check{}}
 	record := Record{Endpoint: cfg.Endpoint, Origin: "adopt", Initialized: true}
-	daemon, err := h.daemon(ctx, cfg.Endpoint)
+	daemon, err := h.docker.daemon(ctx, cfg.Endpoint)
 	if err != nil {
 		report.add("Docker 连接", false, err.Error())
 		return report, record
 	}
 	record.Daemon = daemon
 	report.add("Docker 连接", true, "已确认本机 Linux daemon: "+daemon)
-	c, err := h.inspect(ctx, cfg.Endpoint, ref)
+	c, err := h.docker.inspect(ctx, cfg.Endpoint, ref)
 	if err != nil {
 		report.add("容器身份", false, err.Error())
 		return report, record
@@ -68,7 +68,7 @@ func (h *containerNode) check(ctx context.Context, cfg Config, ref string) (Repo
 	gpuConfig, _ := json.Marshal(c.HostConfig.DeviceRequests)
 	report.add("GPU", spec.GPUs != "", "要求 NVIDIA GPU 请求为 all 或 1–7 张；实际请求: "+string(gpuConfig))
 	if c.State.Running && !c.State.Paused && !c.State.Restarting && !c.State.Dead {
-		out, sshErr := h.run(ctx, cfg.Endpoint, []string{"exec", c.ID, "/usr/sbin/sshd", "-T"}, "")
+		out, sshErr := h.docker.run(ctx, cfg.Endpoint, []string{"exec", c.ID, "/usr/sbin/sshd", "-T"}, "")
 		spec.Port = report.checkSSH(c, sshPorts(out), sshErr)
 	}
 	record.Spec = spec

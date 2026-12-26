@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"project-alpha/internal/httpapi"
@@ -18,27 +16,26 @@ import (
 )
 
 type Handler struct {
-	*containerNode
-	nodeServices
-	permissions    nodePermissions
-	linkHelper     func(context.Context, link.Request) (link.Status, error)
-	linkWake       chan struct{}
-	linkApplying   atomic.Int64
-	linkMu         sync.Mutex
-	stopLinkEvents context.CancelFunc // protected by linkMu
+	db          *platform.Database
+	docker      *dockerClient
+	ops         *operations
+	lifecycle   *containerLifecycle
+	members     *memberManager
+	services    *nodeServices
+	links       *linkManager
+	permissions nodePermissions
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	node := &containerNode{db: db, dockerClient: dockerClient{run: runDocker}}
-	node.ops.active = make(map[*operation]bool)
-	node.ops.waiting = make(map[*operation]bool)
-	node.ops.changed = make(chan struct{})
+	docker := &dockerClient{run: runDocker}
+	ops := &operations{active: make(map[*operation]bool), waiting: make(map[*operation]bool), changed: make(chan struct{})}
+	services := &nodeServices{db: db, docker: docker, serviceRun: runServiceDocker, readControl: readServiceControl, writeControl: writeServiceControl}
+	lifecycle := &containerLifecycle{db: db, docker: docker, ops: ops, services: services}
 	return &Handler{
-		containerNode: node,
-		nodeServices:  nodeServices{node: node, serviceRun: runServiceDocker, mountControl: callServiceControl},
-		permissions:   nodePermissions{node: node, sudo: "/usr/bin/sudo"},
-		linkHelper:    runLinkHelper,
-		linkWake:      make(chan struct{}, 1),
+		db: db, docker: docker, ops: ops, services: services, lifecycle: lifecycle,
+		members:     &memberManager{db: db, docker: docker, ops: ops, lifecycle: lifecycle, services: services},
+		permissions: nodePermissions{db: db, docker: docker, sudo: "/usr/bin/sudo"},
+		links:       &linkManager{db: db, docker: docker, ops: ops, helper: runLinkHelper, wake: make(chan struct{}, 1)},
 	}
 }
 
@@ -55,25 +52,25 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
 	if r.URL.Path == link.WorkerPath {
-		return h.linkDispatch(w, r, user)
+		return h.links.dispatch(w, r, user)
 	}
 	path := r.URL.Path
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
-	request := containerRequest{handler: h, writer: w, request: r.WithContext(ctx), user: user}
+	bounded := r.WithContext(ctx)
 	if strings.HasPrefix(path, httpapi.MemberContainerPrefix) {
 		id := strings.TrimPrefix(path, httpapi.MemberContainerPrefix)
 		if memberID, ok := strings.CutSuffix(id, "/password"); ok {
-			return h.resetMemberPassword(w, request.request, user, memberID)
+			return h.members.resetMemberPassword(w, bounded, user, memberID)
 		}
-		return h.memberOperation(w, request.request, user, id)
+		return h.members.dispatch(w, bounded, user, id)
 	}
 	if path == httpapi.OwnersPath && r.Method == "PUT" {
-		return request.assignOwner()
+		return h.lifecycle.assignOwner(w, bounded, user)
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/api/containers/"), "/")
 	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
-		return request.action(parts[0], parts[1])
+		return h.lifecycle.action(w, bounded, user, parts[0], parts[1])
 	}
 	if r.Method != "GET" {
 		op := &operation{node: true}
@@ -83,9 +80,9 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		defer h.ops.done(op)
 	}
 	if path == servicesPath || strings.HasPrefix(path, servicesPath+"/") {
-		return h.dispatchServices(w, r, user)
+		return h.services.dispatchServices(w, r, user)
 	}
-	cfg, err := h.config()
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -97,26 +94,25 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		return 200, value, err
 	}
 	if path == "/api/containers/permissions" {
-		return h.permissions.dispatch(w, request.request, user, cfg)
+		return h.permissions.dispatch(w, bounded, user, cfg)
 	}
 	if path == "/api/containers/settings" {
-		return request.settings(cfg)
+		return h.lifecycle.settings(w, bounded, user, cfg)
 	}
 	if path == httpapi.ContainersPath {
-		return request.collection(cfg)
+		return h.lifecycle.collection(w, bounded, user, cfg)
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
-type containerRequest struct {
-	handler *Handler
-	writer  http.ResponseWriter
-	request *http.Request
-	user    platform.User
+type containerLifecycle struct {
+	db       *platform.Database
+	docker   *dockerClient
+	ops      *operations
+	services *nodeServices
 }
 
-func (q containerRequest) settings(cfg Config) (int, any, error) {
-	h, w, r, user := q.handler, q.writer, q.request, q.user
+func (h *containerLifecycle) settings(w http.ResponseWriter, r *http.Request, user platform.User, cfg Config) (int, any, error) {
 	var err error
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
@@ -154,8 +150,7 @@ func (q containerRequest) settings(cfg Config) (int, any, error) {
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
-func (q containerRequest) collection(cfg Config) (int, any, error) {
-	h, w, r, user := q.handler, q.writer, q.request, q.user
+func (h *containerLifecycle) collection(w http.ResponseWriter, r *http.Request, user platform.User, cfg Config) (int, any, error) {
 	ctx := r.Context()
 	if r.Method == "GET" {
 		v, e := h.list(ctx, cfg)
@@ -173,13 +168,12 @@ func (q containerRequest) collection(cfg Config) (int, any, error) {
 		if e != nil {
 			return containerConflict(e)
 		}
-		return 201, h.containerServiceResult(ctx, value["id"].(string), value), nil
+		return 201, h.services.containerServiceResult(ctx, value["id"].(string), value), nil
 	}
 	return 0, nil, httpapi.NewError(404, "接口不存在")
 }
 
-func (q containerRequest) action(id, action string) (int, any, error) {
-	h, w, r, user := q.handler, q.writer, q.request, q.user
+func (h *containerLifecycle) action(w http.ResponseWriter, r *http.Request, user platform.User, id, action string) (int, any, error) {
 	ctx := r.Context()
 	switch action {
 	case "start", "stop", "restart", "delete", "release", "initialize":
@@ -219,7 +213,7 @@ func (q containerRequest) action(id, action string) (int, any, error) {
 			}
 			return 200, map[string]bool{"ok": true}, nil
 		}
-		c, e := h.verify(ctx, record)
+		c, e := h.docker.verify(ctx, record)
 		if e != nil {
 			return containerConflict(e)
 		}
@@ -231,7 +225,7 @@ func (q containerRequest) action(id, action string) (int, any, error) {
 	return 0, nil, httpapi.NewError(404, "容器未接管，不能执行管理操作")
 }
 
-func (h *Handler) checkRemoval(record Record, confirm string) error {
+func (h *containerLifecycle) checkRemoval(record Record, confirm string) error {
 	if confirm != record.Name {
 		return fmt.Errorf("请填写完整容器名 %s 确认操作", record.Name)
 	}
@@ -242,10 +236,10 @@ func (h *Handler) checkRemoval(record Record, confirm string) error {
 	if linked {
 		return fmt.Errorf("请先退出容器互联")
 	}
-	return h.checkServiceMounts(record.ID)
+	return h.services.checkServiceMounts(record.ID)
 }
 
-func (h *Handler) initializeRecord(ctx context.Context, record Record, running bool, requested, actor string) (int, any, error) {
+func (h *containerLifecycle) initializeRecord(ctx context.Context, record Record, running bool, requested, actor string) (int, any, error) {
 	if record.Initialized || record.Gate == "" {
 		return containerConflict(fmt.Errorf("此容器不需要初始化"))
 	}
@@ -254,17 +248,17 @@ func (h *Handler) initializeRecord(ctx context.Context, record Record, running b
 		return containerConflict(e)
 	}
 	if !running {
-		if _, e = h.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); e != nil {
+		if _, e = h.docker.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); e != nil {
 			return containerConflict(e)
 		}
 	}
 	if e = h.initialize(ctx, record, pass, actor); e != nil {
 		return containerConflict(e)
 	}
-	return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"password": pass, "port": record.Spec.Port, "name": record.Name}), nil
+	return 200, h.services.containerServiceResult(ctx, record.ID, map[string]any{"password": pass, "port": record.Spec.Port, "name": record.Name}), nil
 }
 
-func (h *Handler) changeContainer(ctx context.Context, record Record, c inspection, action, actor string) (int, any, error) {
+func (h *containerLifecycle) changeContainer(ctx context.Context, record Record, c inspection, action, actor string) (int, any, error) {
 	var err error
 	if !record.Initialized && action != "delete" && action != "stop" {
 		return containerConflict(fmt.Errorf("容器尚未完成密码初始化，请先执行初始化"))
@@ -282,7 +276,7 @@ func (h *Handler) changeContainer(ctx context.Context, record Record, c inspecti
 	if action == "stop" || action == "restart" {
 		args = []string{action, "--time", "10", record.ID}
 	}
-	if _, err = h.run(ctx, record.Endpoint, args, ""); err != nil {
+	if _, err = h.docker.run(ctx, record.Endpoint, args, ""); err != nil {
 		return containerConflict(err)
 	}
 	if action == "delete" {
@@ -294,42 +288,17 @@ func (h *Handler) changeContainer(ctx context.Context, record Record, c inspecti
 		return containerConflict(fmt.Errorf("Docker 操作已完成，但管理记录/审计写入失败，请刷新核对: %w", err))
 	}
 	if action == "start" || action == "restart" {
-		return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"ok": true}), nil
+		return 200, h.services.containerServiceResult(ctx, record.ID, map[string]any{"ok": true}), nil
 	}
 	return 200, map[string]bool{"ok": true}, nil
 }
 
-func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
-	daemon, err := h.daemon(ctx, r.Endpoint)
-	if err != nil {
-		return inspection{}, err
-	}
-	if daemon != r.Daemon {
-		return inspection{}, fmt.Errorf("Docker daemon 身份改变，拒绝操作容器 %s", r.Name)
-	}
-	c, err := h.inspect(ctx, r.Endpoint, r.ID)
-	if err != nil {
-		return c, fmt.Errorf("无法核实原容器 %s（%s），不会使用同名容器替代: %w", r.Name, r.ID, err)
-	}
-	if !c.MatchesFingerprint(r.Fingerprint) {
-		return c, fmt.Errorf("容器 %s 配置已在平台外修改；请解除接管后用命令行重新导入", r.Name)
-	}
-	for _, m := range c.Mounts {
-		if m.Type == "bind" {
-			if err = directory(m.Source); err != nil {
-				return c, err
-			}
-		}
-	}
-	return c, nil
-}
-
-func (h *containerNode) list(ctx context.Context, cfg Config) (any, error) {
+func (h *containerLifecycle) list(ctx context.Context, cfg Config) (any, error) {
 	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}
-	daemon, err := h.daemon(ctx, cfg.Endpoint)
+	daemon, err := h.docker.daemon(ctx, cfg.Endpoint)
 	if err != nil {
 		message := dockerUnavailable(err)
 		for i := range records {
@@ -343,7 +312,7 @@ func (h *containerNode) list(ctx context.Context, cfg Config) (any, error) {
 			record.Error = "Docker endpoint 或 daemon 身份不匹配"
 			continue
 		}
-		c, e := h.inspect(ctx, record.Endpoint, record.ID)
+		c, e := h.docker.inspect(ctx, record.Endpoint, record.ID)
 		if e != nil {
 			record.Error = "无法核实原容器，请检查其是否仍存在以及 Docker 是否允许读取详情"
 			continue

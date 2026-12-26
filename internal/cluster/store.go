@@ -8,11 +8,15 @@ import (
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
+	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 )
 
 func Initialize(tx *sql.Tx) error {
+	if err := mihomo.Initialize(tx); err != nil {
+		return err
+	}
 	if err := members.Initialize(tx); err != nil {
 		return err
 	}

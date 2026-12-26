@@ -24,7 +24,7 @@ func workerBeforeOwnershipMerge(tx *sql.Tx) error {
 		return err
 	}
 	for _, module := range []string{
-		"v0.8.5/containers", "v0.8.5/container_ownership", "v0.8.5/node_service_settings",
+		"v0.8.5/mihomo", "v0.8.5/containers", "v0.8.5/container_ownership", "v0.8.5/node_service_settings",
 		"v0.8.5/node_services", "v0.8.5/gpu", "v0.9.0-rc1/interconnect_worker",
 	} {
 		data, err := os.ReadFile(filepath.Join("../../internal/updater/testdata", module+".sql"))

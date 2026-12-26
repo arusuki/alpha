@@ -3,6 +3,7 @@ package containers
 import (
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"unicode/utf8"
 
@@ -10,8 +11,8 @@ import (
 	"project-alpha/internal/platform"
 )
 
-func (q containerRequest) assignOwner() (int, any, error) {
-	value, err := httpapi.RequestBody(q.writer, q.request)
+func (h *containerLifecycle) assignOwner(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
+	value, err := httpapi.RequestBody(w, r)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -21,25 +22,24 @@ func (q containerRequest) assignOwner() (int, any, error) {
 		return 0, nil, httpapi.NewError(400, "容器标识或所属用户无效")
 	}
 	op := &operation{containers: []string{id}}
-	if !q.handler.ops.try(op) {
+	if !h.ops.try(op) {
 		return containerConflict(errBusy)
 	}
-	defer q.handler.ops.done(op)
-	db := q.handler.db
-	err = db.Transaction(func(tx *sql.Tx) error {
+	defer h.ops.done(op)
+	err = h.db.Transaction(func(tx *sql.Tx) error {
 		if err := platform.SetContainerOwner(tx, id, strings.TrimSpace(*owner)); err != nil {
 			if platform.IsConstraint(err) {
 				return httpapi.NewError(409, "归属修改失败：每用户每节点最多一个容器；已领养容器需先回收。"+err.Error())
 			}
 			return err
 		}
-		return platform.Audit(tx, q.user.Username, "container.owner", id+" / "+*owner)
+		return platform.Audit(tx, user.Username, "container.owner", id+" / "+*owner)
 	})
 	if err != nil {
 		return 0, nil, err
 	}
 	result := map[string]any{"ok": true}
-	if err := q.handler.reconcileRunningService(q.request.Context(), id); err != nil {
+	if err := h.services.reconcileRunningService(r.Context(), id); err != nil {
 		result["warning"] = "容器归属已保存，服务挂载尚未完成，请在节点服务中重试应用：" + err.Error()
 	}
 	return 200, result, nil
@@ -47,7 +47,7 @@ func (q containerRequest) assignOwner() (int, any, error) {
 
 // The owner index is unique. Recheck after admission so a reassignment
 // between lookup and reservation cannot redirect a credential write.
-func (h *containerNode) reserveOwner(op *operation, owner string) (Record, error) {
+func (h *memberManager) reserveOwner(op *operation, owner string) (Record, error) {
 	before, err := platform.ManagedByOwner(h.db.SQL, owner)
 	if err != nil {
 		return Record{}, err

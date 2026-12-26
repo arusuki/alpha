@@ -13,13 +13,6 @@ import (
 	"project-alpha/internal/platform"
 )
 
-// Every entry point on this worker reserves operations on the same node.
-type containerNode struct {
-	db *platform.Database
-	dockerClient
-	ops operations
-}
-
 type Config struct {
 	Endpoint  string `json:"endpoint"`
 	Image     string `json:"image"`
@@ -71,7 +64,7 @@ func cleanPath(s string) bool {
 var schema string
 
 func Initialize(tx *sql.Tx) error {
-	_, err := tx.Exec(schema)
+	err := platform.InstallContainers(tx)
 	if err != nil {
 		return err
 	}
@@ -81,7 +74,7 @@ func Initialize(tx *sql.Tx) error {
 	if err = platform.InstallInterconnect(tx, "worker"); err != nil {
 		return err
 	}
-	if err = platform.InstallNodeServices(tx); err != nil {
+	if _, err = tx.Exec(schema); err != nil {
 		return err
 	}
 	if err = platform.InstallContainerOwnership(tx); err != nil {
@@ -96,14 +89,14 @@ type (
 	Record = platform.ManagedContainer
 )
 
-func (h *containerNode) config() (Config, error) {
+func loadConfig(db *platform.Database) (Config, error) {
 	var c Config
-	if err := platform.ContainerSettings(h.db.SQL, &c); err != nil {
+	if err := platform.ContainerSettings(db.SQL, &c); err != nil {
 		return c, err
 	}
 	return c, c.validate()
 }
 
-func (h *containerNode) save(r Record, actor string) error {
-	return h.db.Transaction(func(tx *sql.Tx) error { return platform.SaveManaged(tx, r, actor) })
+func saveManaged(db *platform.Database, r Record, actor string) error {
+	return db.Transaction(func(tx *sql.Tx) error { return platform.SaveManaged(tx, r, actor) })
 }

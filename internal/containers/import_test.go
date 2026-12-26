@@ -46,7 +46,7 @@ func TestImportDryRunAndRepeat(t *testing.T) {
 	if len(rows) != 1 || rows[0].Owner != "bob" || !strings.Contains(out.String(), "已登记跳过 1") {
 		t.Fatalf("repeat import: %s %+v", &out, rows)
 	}
-	current, _ := h.config()
+	current, _ := loadConfig(h.db)
 	if current != cfg {
 		t.Fatal("unexpected settings change")
 	}
@@ -55,7 +55,7 @@ func TestImportDryRunAndRepeat(t *testing.T) {
 func TestImportContinuesAfterRejectedContainer(t *testing.T) {
 	h, f, _ := fixture(t)
 	badID := strings.Repeat("b", 64)
-	h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[0] == "ps" {
 			return badID + "\n" + f.c.ID, nil
 		}
@@ -77,7 +77,7 @@ func TestImportRejectsChangesDuringScan(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			h, f, _ := fixture(t)
 			inspections := 0
-			h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+			h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 				if args[0] == "container" {
 					inspections++
 				}
@@ -114,7 +114,7 @@ func TestImportRegistrationRollback(t *testing.T) {
 	}
 	err := h.Import(context.Background(), ImportOptions{Endpoint: "unix:///tmp/other.sock"}, io.Discard)
 	rows, _ := platform.ManagedContainers(h.db.SQL)
-	current, _ := h.config()
+	current, _ := loadConfig(h.db)
 	var audits int
 	if e := h.db.SQL.QueryRow("SELECT COUNT(*) FROM audit").Scan(&audits); e != nil {
 		t.Fatal(e)

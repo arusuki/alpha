@@ -57,22 +57,22 @@ func addSecondContainer(t *testing.T, h *Handler, first *fakeDocker) (*fakeDocke
 	t.Helper()
 	bob := &fakeDocker{c: first.c, daemonID: first.daemonID}
 	bob.c.ID, bob.c.Name = strings.Repeat("c", 64), "/bob"
-	run := h.run
-	h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	run := h.docker.run
+	h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[len(args)-1] == bob.c.ID {
 			return bob.run(ctx, endpoint, args, input)
 		}
 		return run(ctx, endpoint, args, input)
 	}
-	config, err := h.config()
+	config, err := loadConfig(h.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := h.inspect(t.Context(), config.Endpoint, bob.c.ID)
+	c, err := h.docker.inspect(t.Context(), config.Endpoint, bob.c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.save(Record{ID: c.ID, Name: "bob", Owner: "bob", Endpoint: config.Endpoint, Daemon: bob.daemonID, Fingerprint: c.Fingerprint(), Initialized: true}, "admin"); err != nil {
+	if err := saveManaged(h.db, Record{ID: c.ID, Name: "bob", Owner: "bob", Endpoint: config.Endpoint, Daemon: bob.daemonID, Fingerprint: c.Fingerprint(), Initialized: true}, "admin"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -91,9 +91,9 @@ func TestRestartReservesOnlyItsContainerThroughMount(t *testing.T) {
 	bob, config := addSecondContainer(t, h, s.docker)
 	alice := httpapi.ContainersPath + "/" + s.docker.c.ID
 	member := httpapi.MemberContainerPrefix + strings.Repeat("f", 32)
-	control := h.mountControl
+	control := h.services.writeControl
 	status, body := whileBlocked(t, func(block func()) (int, string) {
-		h.mountControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+		h.services.writeControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
 			if args[0] == "add" {
 				block()
 				return "", errors.New("mount failed")
@@ -128,7 +128,7 @@ func TestRestartReservesOnlyItsContainerThroughMount(t *testing.T) {
 	if status != 200 || !strings.Contains(body, "mount failed") {
 		t.Fatal(status, body)
 	}
-	h.mountControl = control
+	h.services.writeControl = control
 	if err := h.ReconcileServices(t.Context()); err != nil || len(s.bindings) != 1 {
 		t.Fatal("failed reservation was not released", err, s.bindings)
 	}
@@ -141,9 +141,9 @@ func TestPasswordResetBlocksOwnerChangeAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := httpapi.MemberContainerPrefix + strings.Repeat("b", 32)
-	run := h.run
+	run := h.docker.run
 	status, body := whileBlocked(t, func(block func()) (int, string) {
-		h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+		h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 			if args[0] == "exec" {
 				block()
 			}
@@ -158,7 +158,7 @@ func TestPasswordResetBlocksOwnerChangeAndLifecycle(t *testing.T) {
 	if status != 200 || !strings.Contains(body, `"updated":1`) {
 		t.Fatal(status, body)
 	}
-	h.run = run
+	h.docker.run = run
 	if code, text := call(h, "POST", httpapi.ContainersPath+"/"+f.c.ID+"/stop", "{}", admin); code != 200 {
 		t.Fatal(code, text)
 	}
@@ -167,9 +167,9 @@ func TestPasswordResetBlocksOwnerChangeAndLifecycle(t *testing.T) {
 func TestCreateReservesPortsAndSettingsButAllowsQueries(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
-	run := h.run
+	run := h.docker.run
 	status, body := whileBlocked(t, func(block func()) (int, string) {
-		h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+		h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 			if args[0] == "create" {
 				block()
 				return "", errors.New("create failed")

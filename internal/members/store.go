@@ -26,10 +26,8 @@ import (
 var schemaSQL string
 
 func Initialize(tx *sql.Tx) error {
-	if _, err := tx.Exec(schemaSQL); err != nil {
-		return err
-	}
-	return platform.InstallMemberNodePermissions(tx)
+	_, err := tx.Exec(schemaSQL)
+	return err
 }
 
 type (

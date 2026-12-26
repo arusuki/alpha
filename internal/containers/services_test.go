@@ -33,7 +33,7 @@ func TestServiceStatuses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, cfg := fixture(t)
-			h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+			h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 				deadline, ok := ctx.Deadline()
 				if endpoint != cfg.Endpoint || !ok || time.Until(deadline) > 2*time.Second || input != "" {
 					t.Fatalf("query must use configured Docker endpoint with bounded deadline")
@@ -60,7 +60,7 @@ func TestServiceStatusesPropagateCancellation(t *testing.T) {
 	h, _, _ := fixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	h.run = func(ctx context.Context, _ string, _ []string, _ string) (string, error) {
+	h.docker.run = func(ctx context.Context, _ string, _ []string, _ string) (string, error) {
 		if ctx.Err() != context.Canceled {
 			t.Fatal("request cancellation lost")
 		}

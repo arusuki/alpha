@@ -19,8 +19,6 @@ func testManager(t *testing.T) (*manager, account) {
 	writeTestFile(t, bin+"/dockerd-rootless.sh", "#!/bin/sh\nexit 0\n", 0o755)
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	m := newManager()
-	m.out = &bytes.Buffer{}
-	m.errOut = &bytes.Buffer{}
 	m.run = func([]string, []string, time.Duration, bool) (result, error) { return result{}, nil }
 	return m, u
 }

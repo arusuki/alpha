@@ -28,11 +28,11 @@ type bindingEvent struct {
 func (d *daemon) syncWatchers() {
 	wanted := map[string]bool{}
 	if d.ctx.Err() == nil {
-		for _, b := range d.store.Bindings {
+		for _, b := range d.journal.store.Bindings {
 			wanted[b.Host] = true
 		}
-		if len(wanted) > 0 && d.sourceSocket == "" {
-			wanted["unix://"+layout(d.user).Socket] = true
+		if len(wanted) > 0 && d.journal.manager.service == serviceRootless {
+			wanted["unix://"+layout(d.journal.user).Socket] = true
 		}
 	}
 	for host, watcher := range d.watchers {
@@ -61,13 +61,13 @@ func (d *daemon) syncWatchers() {
 func (d *daemon) watchEvents(ctx context.Context, host string, watcher *eventWatcher) {
 	socket := strings.TrimPrefix(host, "unix://")
 	transport := unixTransport(socket)
-	if d.sourceSocket != "" {
-		transport = hostUnixTransport(socket)
+	if d.journal.manager.service == serviceDRAM {
+		transport = d.journal.manager.dramTransport(socket)
 	}
 	transport.ResponseHeaderTimeout = 10 * time.Second
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
-	rootless := host == "unix://"+layout(d.user).Socket
+	rootless := host == "unix://"+layout(d.journal.user).Socket
 	filters := map[string][]string{"type": {"container"}, "event": {"start", "unpause", "die", "destroy"}}
 	if rootless {
 		// Only stream lifetime matters here; do not consume workload events.
@@ -146,27 +146,27 @@ func (d *daemon) recoverEvent(e bindingEvent) error {
 		return nil // The last binding was removed before the event was processed.
 	}
 	if !e.source {
-		err := d.reconcile(e.host, e.id)
+		err := d.journal.reconcile(e.host, e.id)
 		if e.watcher != nil {
 			e.watcher.ready = true
 		}
 		return err
 	}
-	source, err := socketIdentity(d.source())
+	source, err := socketIdentity(d.journal.sourceSocket)
 	if err != nil {
 		return err
 	}
 	// Target subscriptions own initial recovery. Only retry changed or
 	// missing receipts when the source reconnects.
 	var affected []*binding
-	for i, b := range d.store.Bindings {
+	for i, b := range d.journal.store.Bindings {
 		watcher := d.watchers[b.Host]
 		if watcher == nil || !watcher.ready {
 			continue
 		}
 		if b.Receipt == nil || b.Receipt.Device != uint64(source.Dev) || b.Receipt.Inode != source.Ino {
-			affected = append(affected, &d.store.Bindings[i])
+			affected = append(affected, &d.journal.store.Bindings[i])
 		}
 	}
-	return d.reconcileBindings(affected)
+	return d.journal.reconcileBindings(affected)
 }

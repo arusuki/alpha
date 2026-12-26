@@ -68,9 +68,6 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 		if _, err = tx.Exec(schema + archiveSchema); err != nil {
 			return fail(err)
 		}
-		if err = installMihomo(tx); err != nil {
-			return fail(err)
-		}
 		if initialize != nil {
 			if err = initialize(tx); err != nil {
 				return fail(err)

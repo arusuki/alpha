@@ -161,7 +161,7 @@ func fixture(t *testing.T) (*Handler, *fakeDocker, Config) {
 		c.Mounts = append(c.Mounts, containerorigin.Mount{Type: "bind", Source: source, Destination: "/" + dest, RW: true})
 	}
 	h := NewHandler(db)
-	h.run = f.run
+	h.docker.run = f.run
 	return h, f, cfg
 }
 
@@ -261,7 +261,7 @@ func TestAdoptionFailureReasons(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, f, cfg := fixture(t)
 			tc.change(f, cfg)
-			report, _ := h.check(context.Background(), cfg, "alice")
+			report, _ := h.lifecycle.check(context.Background(), cfg, "alice")
 			if report.OK {
 				t.Fatal("accepted unsafe container")
 			}
@@ -325,7 +325,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
 	req := CreateRequest{Name: "bob", Port: 32189, Password: "quote'$(danger)123", Network: "host", GPUs: "2"}
-	value, err := h.create(context.Background(), cfg, req, "admin")
+	value, err := h.lifecycle.create(context.Background(), cfg, req, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 	f2.absent = true
 	f2.failAction = "exec"
 	req.Name = "charlie"
-	_, err = h2.create(context.Background(), cfg2, req, "admin")
+	_, err = h2.lifecycle.create(context.Background(), cfg2, req, "admin")
 	if err == nil || !strings.Contains(err.Error(), "重试初始化") {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestCreatePasswordAndFailureRecovery(t *testing.T) {
 func TestCreateRejectsExistingDataAndInvalidValues(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
-	_, err := h.create(context.Background(), cfg, CreateRequest{Name: "alice", Port: 32189}, "admin")
+	_, err := h.lifecycle.create(context.Background(), cfg, CreateRequest{Name: "alice", Port: 32189}, "admin")
 	if err == nil || !strings.Contains(err.Error(), "已存在") {
 		t.Fatal(err)
 	}
@@ -402,7 +402,7 @@ func TestHostAdoptionAndSymlinkRejection(t *testing.T) {
 	f.c.HostConfig.NetworkMode = "host"
 	f.c.HostConfig.PortBindings = nil
 	f.sshPort = 2233
-	report, record := h.check(context.Background(), cfg, "alice")
+	report, record := h.lifecycle.check(context.Background(), cfg, "alice")
 	if !report.OK || record.Spec.Port != 2233 {
 		t.Fatalf("host adoption: %+v", report)
 	}
@@ -413,7 +413,7 @@ func TestHostAdoptionAndSymlinkRejection(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), path); err != nil {
 		t.Fatal(err)
 	}
-	report, _ = h.check(context.Background(), cfg, "alice")
+	report, _ = h.lifecycle.check(context.Background(), cfg, "alice")
 	if report.OK {
 		t.Fatal("adopted symlink")
 	}
@@ -455,7 +455,7 @@ func TestPlatformAuthenticationAndCSRF(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatalf("missing csrf: %d %s", w.Code, w.Body.String())
 	}
-	cfg, _ := h.config()
+	cfg, _ := loadConfig(h.db)
 	raw, _ := json.Marshal(cfg)
 	w = request("PUT", "/api/containers/settings", string(raw), session.CSRF, cookie)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"endpoint":`) {
@@ -466,7 +466,7 @@ func TestPlatformAuthenticationAndCSRF(t *testing.T) {
 func TestCreateCanBeReadopted(t *testing.T) {
 	h, f, cfg := fixture(t)
 	f.absent = true
-	_, err := h.create(context.Background(), cfg, CreateRequest{Name: "bob", Port: 32190, Network: "host"}, "admin")
+	_, err := h.lifecycle.create(context.Background(), cfg, CreateRequest{Name: "bob", Port: 32190, Network: "host"}, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +474,7 @@ func TestCreateCanBeReadopted(t *testing.T) {
 	if status != 200 {
 		t.Fatal(body)
 	}
-	report, record := h.check(context.Background(), cfg, "bob")
+	report, record := h.lifecycle.check(context.Background(), cfg, "bob")
 	if !report.OK || record.Spec.Port != 32190 {
 		t.Fatalf("cannot readopt: %+v", report)
 	}
@@ -500,12 +500,12 @@ func TestConnectionConfigValidation(t *testing.T) {
 
 func TestFingerprintIgnoresMountOrderButDetectsChanges(t *testing.T) {
 	h, f, cfg := fixture(t)
-	first, err := h.inspect(context.Background(), cfg.Endpoint, "alice")
+	first, err := h.docker.inspect(context.Background(), cfg.Endpoint, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
 	slices.Reverse(f.c.Mounts)
-	second, err := h.inspect(context.Background(), cfg.Endpoint, "alice")
+	second, err := h.docker.inspect(context.Background(), cfg.Endpoint, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestFingerprintIgnoresMountOrderButDetectsChanges(t *testing.T) {
 		t.Fatal("mount ordering changed identity")
 	}
 	f.c.Mounts[0].RW = false
-	third, err := h.inspect(context.Background(), cfg.Endpoint, "alice")
+	third, err := h.docker.inspect(context.Background(), cfg.Endpoint, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}

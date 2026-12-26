@@ -19,13 +19,17 @@ type ImportOptions struct {
 
 // Import scans Docker and registers matching containers without changing them.
 // Each record, ownership overlay, settings and audit entry commit together.
-func (h *containerNode) Import(ctx context.Context, opts ImportOptions, out io.Writer) error {
+func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer) error {
+	return h.lifecycle.importContainers(ctx, opts, out)
+}
+
+func (h *containerLifecycle) importContainers(ctx context.Context, opts ImportOptions, out io.Writer) error {
 	op := &operation{node: true}
 	if err := h.ops.wait(ctx, op); err != nil {
 		return err
 	}
 	defer h.ops.done(op)
-	original, err := h.config()
+	original, err := loadConfig(h.db)
 	if err != nil {
 		return err
 	}
@@ -37,11 +41,11 @@ func (h *containerNode) Import(ctx context.Context, opts ImportOptions, out io.W
 	if err != nil {
 		return err
 	}
-	daemon, err := h.daemon(ctx, cfg.Endpoint)
+	daemon, err := h.docker.daemon(ctx, cfg.Endpoint)
 	if err != nil {
 		return err
 	}
-	refs, err := h.importRefs(ctx, cfg.Endpoint, opts.Containers)
+	refs, err := h.docker.importRefs(ctx, cfg.Endpoint, opts.Containers)
 	if err != nil {
 		return err
 	}
@@ -55,7 +59,7 @@ func (h *containerNode) Import(ctx context.Context, opts ImportOptions, out io.W
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		c, err := h.inspect(ctx, cfg.Endpoint, ref)
+		c, err := h.docker.inspect(ctx, cfg.Endpoint, ref)
 		if err != nil {
 			fmt.Fprintf(out, "失败 %s：%v\n", ref, err)
 			failed++

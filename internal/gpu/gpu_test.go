@@ -21,7 +21,7 @@ func ptr(n float64) *float64 { return &n }
 func testMonitor(t *testing.T) *Monitor {
 	t.Helper()
 	db, err := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
-		if err := platform.InstallGPUHistory(tx); err != nil {
+		if err := Initialize(tx); err != nil {
 			return err
 		}
 		_, err := tx.Exec("CREATE TABLE managed_containers(id TEXT PRIMARY KEY,name TEXT); CREATE TABLE node_service_settings(name TEXT PRIMARY KEY,config TEXT); INSERT INTO service_identity VALUES(1,'worker','test')")

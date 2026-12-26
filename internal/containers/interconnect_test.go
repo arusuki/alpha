@@ -41,7 +41,7 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	// Interrupt the helper after the durable intent and claims have been committed.
 	interrupted := errors.New("interrupted")
 	var guards int
-	h.linkHelper = func(ctx context.Context, req link.Request) (link.Status, error) {
+	h.links.helper = func(ctx context.Context, req link.Request) (link.Status, error) {
 		if req.Operation == "guard" {
 			guards++
 			return link.Status{Protocol: link.Protocol}, nil
@@ -52,7 +52,7 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 		}
 		return link.Status{}, interrupted
 	}
-	if _, err := h.linkApply(context.Background(), c, "admin"); !errors.Is(err, interrupted) || guards != 1 {
+	if _, err := h.links.apply(context.Background(), c, "admin"); !errors.Is(err, interrupted) || guards != 1 {
 		t.Fatal(err, guards)
 	}
 	if err := CheckLinkRemoval(h.db.SQL); err == nil {
@@ -65,11 +65,11 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 		t.Fatal("released a pending endpoint")
 	}
 	recovered := NewHandler(h.db)
-	recovered.run = d.run
-	recovered.linkHelper = func(_ context.Context, r link.Request) (link.Status, error) {
+	recovered.docker.run = d.run
+	recovered.links.helper = func(_ context.Context, r link.Request) (link.Status, error) {
 		return link.Status{Protocol: link.Protocol, Applied: r.Config.Revision}, nil
 	}
-	recovered.restoreLinks(context.Background(), "", "", "startup")
+	recovered.links.restoreLinks(context.Background(), "", "", "startup")
 	var applied int64
 	if err := h.db.SQL.QueryRow("SELECT applied FROM link_local").Scan(&applied); err != nil || applied != 1 {
 		t.Fatal(applied, err)
@@ -79,14 +79,14 @@ func TestInterconnectDurableIntentAndIdentity(t *testing.T) {
 	}
 	other := c
 	other.Endpoints = nil
-	if _, err := recovered.linkApply(context.Background(), other, "admin"); err == nil {
+	if _, err := recovered.links.apply(context.Background(), other, "admin"); err == nil {
 		t.Fatal("different payload accepted under same version")
 	}
 	other.Revision++
-	if _, err := recovered.linkApply(context.Background(), other, "admin"); err != nil {
+	if _, err := recovered.links.apply(context.Background(), other, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := recovered.linkApply(context.Background(), c, "admin"); err == nil {
+	if _, err := recovered.links.apply(context.Background(), c, "admin"); err == nil {
 		t.Fatal("stale grant restored")
 	}
 	if err := CheckLinkRemoval(h.db.SQL); err != nil {

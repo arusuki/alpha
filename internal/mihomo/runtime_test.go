@@ -136,6 +136,9 @@ func testDB(t *testing.T) *platform.Database {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	db, err := platform.OpenDatabase(dir, func(tx *sql.Tx) error {
+		if err := Initialize(tx); err != nil {
+			return err
+		}
 		_, e := tx.Exec("INSERT INTO service_identity VALUES(1,'control',?)", platform.RandomHex(16))
 		return e
 	})

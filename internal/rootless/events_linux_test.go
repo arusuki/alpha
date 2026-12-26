@@ -113,7 +113,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := newDaemon(ctx, &mountJournal{
-		manager: m, user: u, businessSocket: business, bootID: "boot", stateFile: dir + "/bindings.json",
+		manager: m, user: u, sourceSocket: business, bootID: "boot", stateFile: dir + "/bindings.json",
 		store: bindingStore{Version: 1, Bindings: []binding{{
 			Host: host, Container: "target", Name: "target", SocketPath: "/sock",
 			BootID: "boot", PID: 42, StartedAt: "first", Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "2"},
@@ -135,7 +135,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	if inspections.Load() != 1 {
 		t.Fatal("duplicate initial reconciliation", inspections.Load())
 	}
-	before, err := os.Stat(d.stateFile)
+	before, err := os.Stat(d.journal.stateFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestEventStreamsOwnRecoveryAndStopWithLastBinding(t *testing.T) {
 	if err := d.notify(ctx, bindingEvent{host: "unrelated"}); err != nil {
 		t.Fatal(err)
 	}
-	after, err := os.Stat(d.stateFile)
+	after, err := os.Stat(d.journal.stateFile)
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatal("unchanged/unrelated event rewrote state", err)
 	}
@@ -220,7 +220,7 @@ func TestFailedEventSubscriptionDoesNotReconcile(t *testing.T) {
 		t.Error("reconciled before successful subscription")
 		return result{}, nil
 	}
-	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket})
+	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}))
@@ -237,21 +237,24 @@ func TestBusyJournalAllowsReadsAndCancelsWaitingWriters(t *testing.T) {
 	m, u := testManager(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
-	m.run = func([]string, []string, time.Duration, bool) (result, error) {
-		if calls.Add(1) == 1 {
-			close(started)
-		}
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
-		return result{}, errors.New("inspection failed")
+	m.service = serviceDRAM
+	m.dramTransport = func(_ string) *http.Transport {
+		return &http.Transport{DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("inspection failed")
+		}}
 	}
 	d := newDaemon(ctx, &mountJournal{
 		manager: m, user: u, sourceSocket: t.TempDir() + "/dram.sock",
 		store: bindingStore{Version: 1, Bindings: []binding{}},
 	})
-	socketFile(t, d.sourceSocket)
+	socketFile(t, d.journal.sourceSocket)
 	d.start()
 	defer func() {
 		stop()
@@ -273,7 +276,7 @@ func TestBusyJournalAllowsReadsAndCancelsWaitingWriters(t *testing.T) {
 	}
 	for _, command := range []string{"list", "bindings", "status"} {
 		read, done := context.WithTimeout(ctx, time.Second)
-		resp, err := d.submit(read, options{Command: command})
+		resp, err := d.read(read, command)
 		done()
 		if err != nil || resp.Error != "" || command != "status" && resp.Output != "[]\n" {
 			t.Fatal("journal read blocked or leaked state", command, resp, err)
@@ -288,7 +291,7 @@ func TestBusyJournalAllowsReadsAndCancelsWaitingWriters(t *testing.T) {
 	follow, done := context.WithTimeout(ctx, time.Second)
 	defer done()
 	resp, err := d.submit(follow, add)
-	if err != nil || resp.Error != "inspection failed" || calls.Load() != 2 {
+	if err != nil || !strings.Contains(resp.Error, "inspection failed") || calls.Load() != 2 {
 		t.Fatal("abandoned request blocked the next command or queued request ran", resp, err, calls.Load())
 	}
 	stop()

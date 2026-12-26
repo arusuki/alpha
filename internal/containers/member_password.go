@@ -17,7 +17,7 @@ type PasswordResetResult struct {
 	Errors  []string `json:"errors"`
 }
 
-func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, user platform.User, id string) (int, any, error) {
+func (h *memberManager) resetMemberPassword(w http.ResponseWriter, r *http.Request, user platform.User, id string) (int, any, error) {
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "不支持该方法")
 	}
@@ -66,8 +66,8 @@ func (h *Handler) resetMemberPassword(w http.ResponseWriter, r *http.Request, us
 	return 200, result, nil
 }
 
-func (h dockerClient) resetPassword(ctx context.Context, record Record, password string) error {
-	c, err := h.verify(ctx, record)
+func (h *memberManager) resetPassword(ctx context.Context, record Record, password string) error {
+	c, err := h.docker.verify(ctx, record)
 	if err != nil {
 		return err
 	}
@@ -75,7 +75,7 @@ func (h dockerClient) resetPassword(ctx context.Context, record Record, password
 		return fmt.Errorf("容器已停止，请启动后重试")
 	}
 	// Keep the secret out of argv, environment, Docker config and diagnostics.
-	if _, err = h.run(ctx, record.Endpoint, []string{"exec", "-i", "--user", "0", record.ID, "chpasswd"}, "root:"+password+"\n"); err != nil {
+	if _, err = h.docker.run(ctx, record.Endpoint, []string{"exec", "-i", "--user", "0", record.ID, "chpasswd"}, "root:"+password+"\n"); err != nil {
 		return fmt.Errorf("密码设置失败，请检查容器状态后重试（密码未回显）")
 	}
 	return nil

@@ -1,7 +1,6 @@
 package rootless
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -13,7 +12,7 @@ import (
 )
 
 func TestDRAMControlCannotManageRootlessEngine(t *testing.T) {
-	d := newDaemon(t.Context(), &mountJournal{manager: newManager(), sourceSocket: "/missing/dram.sock"})
+	d := newDaemon(t.Context(), &mountJournal{manager: newServiceManager(t.Context(), serviceDRAM), sourceSocket: "/missing/dram.sock"})
 	for _, args := range [][]string{{"restart"}, {"proxy"}, {"docker", "info"}, {"test", "up"}, {"daemon"}} {
 		raw, _ := json.Marshal(controlRequest{Args: args})
 		w := httptest.NewRecorder()
@@ -22,10 +21,10 @@ func TestDRAMControlCannotManageRootlessEngine(t *testing.T) {
 			t.Fatal(args, w.Code, w.Body.String())
 		}
 	}
-	if d.source() != "/missing/dram.sock" {
-		t.Fatal(d.source())
+	if d.journal.sourceSocket != "/missing/dram.sock" {
+		t.Fatal(d.journal.sourceSocket)
 	}
-	if err := d.verifySource(); err == nil {
+	if err := d.journal.verifySource(); err == nil {
 		t.Fatal("missing sampling socket accepted")
 	}
 }
@@ -62,31 +61,33 @@ func TestDRAMDockerReadAPI(t *testing.T) {
 	go server.Serve(listener)
 	defer server.Close()
 	host := "unix://" + path
-	r, err := dockerReadAPI(context.Background(), host, unixTransport(path), "container", "ls")
-	if err != nil || r.Out != "abc\ndef" {
-		t.Fatal(r, err)
+	m := newServiceManager(t.Context(), serviceDRAM)
+	m.dramTransport = unixTransport
+	ids, err := m.listContainerIDs(account{}, host)
+	if err != nil || strings.Join(ids, ",") != "abc,def" {
+		t.Fatal(ids, err)
 	}
-	m := newManager()
-	m.dockerAPI = func(host string, args ...string) (result, error) {
-		return dockerReadAPI(context.Background(), host, unixTransport(path), args...)
+	info, err := m.dockerInfo(account{}, host)
+	if err != nil || info.SecurityOptions == nil {
+		t.Fatal(info, err)
 	}
-	c, err := m.inspect(account{}, host, "--", "abc")
+	c, err := m.inspectContainer(account{}, host, "abc")
 	if err != nil || c.Id != "abc" || c.State.Pid != 55 {
 		t.Fatal(c, err)
 	}
-	if _, err = m.inspect(account{}, host, "missing"); err == nil {
+	if _, err = m.inspectContainer(account{}, host, "missing"); err == nil {
 		t.Fatal("Docker error ignored")
 	}
-	if _, err = dockerReadAPI(context.Background(), host, unixTransport(path), "rm", "abc"); err == nil {
-		t.Fatal("mutation accepted")
+	if _, err = m.inspectContainer(account{}, host, "../invalid"); err == nil {
+		t.Fatal("invalid container accepted")
 	}
 }
 
 func TestServiceControlRejectsWrongManager(t *testing.T) {
-	for _, source := range []string{"", dramSource} {
-		d := newDaemon(t.Context(), &mountJournal{sourceSocket: source})
+	for _, kind := range []serviceKind{serviceRootless, serviceDRAM} {
+		d := newDaemon(t.Context(), &mountJournal{manager: newServiceManager(t.Context(), kind)})
 		service := "dram-bw"
-		if source != "" {
+		if kind == serviceDRAM {
 			service = "rootless-docker"
 		}
 		raw, _ := json.Marshal(controlRequest{Args: []string{"add", "container"}, Service: service})

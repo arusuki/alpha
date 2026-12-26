@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -26,13 +27,41 @@ func isRootless(info daemonInfo) bool {
 	return false
 }
 
-func (m *manager) verifyDaemon(u account) error {
-	r, err := m.docker(u, "", "info", "--format", "{{json .}}")
-	if err != nil {
-		return err
-	}
+func (m *manager) dockerInfo(u account, host string) (daemonInfo, error) {
 	var info daemonInfo
-	if err = json.Unmarshal([]byte(r.Out), &info); err != nil {
+	if m.service == serviceDRAM {
+		err := m.dramDockerGet(host, "/info", &info)
+		return info, err
+	}
+	r, err := m.docker(u, host, "info", "--format", "{{json .}}")
+	if err == nil {
+		err = json.Unmarshal([]byte(r.Out), &info)
+	}
+	return info, err
+}
+
+func (m *manager) listContainerIDs(u account, host string) ([]string, error) {
+	if m.service == serviceDRAM {
+		var items []struct{ ID string }
+		if err := m.dramDockerGet(host, "/containers/json?all=1", &items); err != nil {
+			return nil, err
+		}
+		ids := make([]string, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
+		}
+		return ids, nil
+	}
+	r, err := m.docker(u, host, "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(r.Out), nil
+}
+
+func (m *manager) verifyDaemon(u account) error {
+	info, err := m.dockerInfo(u, "")
+	if err != nil {
 		return err
 	}
 	if !isRootless(info) {
@@ -119,7 +148,7 @@ func (m *manager) initialize(o options) error {
 			return err
 		}
 	}
-	if err = m.worker(workerRequest{Action: "prepare", User: u, Options: o}, true); err != nil {
+	if err = m.worker(workerRequest{Action: "prepare", User: u, Options: o}, true, os.Stdout, os.Stderr); err != nil {
 		return err
 	}
 	p := layout(u)
@@ -133,7 +162,7 @@ func (m *manager) initialize(o options) error {
 	return err
 }
 
-func (m *manager) configureProxy(u account, o options) error {
+func (m *manager) configureProxy(u account, o options, out io.Writer) error {
 	p := layout(u)
 	for _, path := range []string{p.Unit, p.Config + "/daemon.json"} {
 		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
@@ -146,9 +175,9 @@ func (m *manager) configureProxy(u account, o options) error {
 	}
 	defer lock.Close()
 	if len(o.Proxies) == 0 && !o.Clear && o.AllowLoopback == nil {
-		return m.worker(workerRequest{Action: "show-proxy", User: u}, true)
+		return m.worker(workerRequest{Action: "show-proxy", User: u}, true, out, out)
 	}
-	if err = m.worker(workerRequest{Action: "prepare", User: u, Options: o}, true); err != nil {
+	if err = m.worker(workerRequest{Action: "prepare", User: u, Options: o}, true, out, out); err != nil {
 		return err
 	}
 	if _, err = m.systemctl(u, "daemon-reload"); err != nil {
@@ -159,14 +188,14 @@ func (m *manager) configureProxy(u account, o options) error {
 		err = m.verifyDaemon(u)
 	}
 	if err != nil {
-		fmt.Fprintf(m.errOut, "代理配置已保存，但服务启动/验证失败；请查看 %s/dockerd.log。\n", p.Log)
+		fmt.Fprintf(out, "代理配置已保存，但服务启动/验证失败；请查看 %s/dockerd.log。\n", p.Log)
 		return err
 	}
 	action := "更新"
 	if o.Clear {
 		action = "清除"
 	}
-	fmt.Fprintf(m.out, "代理配置已%s，rootless dockerd 已重启。\n", action)
+	fmt.Fprintf(out, "代理配置已%s，rootless dockerd 已重启。\n", action)
 	return nil
 }
 
@@ -180,8 +209,16 @@ type containerInfo struct {
 	State containerState
 }
 
-func (m *manager) inspect(u account, host string, args ...string) (containerInfo, error) {
-	r, err := m.docker(u, host, append([]string{"container", "inspect"}, args...)...)
+func (m *manager) inspectContainer(u account, host, ref string) (containerInfo, error) {
+	if m.service == serviceDRAM {
+		var c containerInfo
+		if !validContainerName(ref) {
+			return c, errors.New("容器 ID 无效")
+		}
+		err := m.dramDockerGet(host, "/containers/"+ref+"/json", &c)
+		return c, err
+	}
+	r, err := m.docker(u, host, "container", "inspect", "--", ref)
 	if err != nil {
 		return containerInfo{}, err
 	}

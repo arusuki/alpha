@@ -14,6 +14,14 @@ import (
 	"project-alpha/internal/sshkeys"
 )
 
+type memberManager struct {
+	db        *platform.Database
+	docker    *dockerClient
+	ops       *operations
+	lifecycle *containerLifecycle
+	services  *nodeServices
+}
+
 type memberPlan struct {
 	Request  CreateRequest `json:"request"`
 	Endpoint string        `json:"endpoint"`
@@ -43,7 +51,7 @@ func saveMemberPlan(db *sql.DB, id string, p memberPlan) error {
 	return platform.SaveMemberPlan(db, id, string(raw))
 }
 
-func (h dockerClient) installMemberKey(ctx context.Context, r Record, id, key string) error {
+func (h *containerLifecycle) installMemberKey(ctx context.Context, r Record, id, key string) error {
 	value, err := sshkeys.Rewrite(nil, id, key)
 	if err != nil {
 		return err
@@ -51,7 +59,7 @@ func (h dockerClient) installMemberKey(ctx context.Context, r Record, id, key st
 	// The file is inside this member's dedicated container. Refuse links and use
 	// stdin for key material. The live file is replaced atomically before sshd opens.
 	script := `set -eu; test ! -L /root/.ssh; mkdir -p /root/.ssh; chmod 700 /root/.ssh; test ! -L /root/.ssh/authorized_keys; umask 077; target=/root/.ssh/authorized_keys; tmp=/root/.ssh/.alpha-key; test ! -L "$tmp"; touch "$target"; awk -v m="$1" '$0 != "# " m && $NF != m' "$target" > "$tmp"; cat >> "$tmp"; chmod 600 "$tmp"; mv "$tmp" "$target"`
-	_, err = h.run(ctx, r.Endpoint, []string{"exec", "-i", r.ID, "/bin/sh", "-c", script, "sh", sshkeys.Marker(id)}, string(value))
+	_, err = h.docker.run(ctx, r.Endpoint, []string{"exec", "-i", r.ID, "/bin/sh", "-c", script, "sh", sshkeys.Marker(id)}, string(value))
 	return err
 }
 
@@ -64,7 +72,7 @@ type memberRequest struct {
 	SSHKey        string `json:"ssh_public_key"`
 }
 
-func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u platform.User, id string) (int, any, error) {
+func (h *memberManager) dispatch(w http.ResponseWriter, r *http.Request, u platform.User, id string) (int, any, error) {
 	if u.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
@@ -82,7 +90,7 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 		return containerConflict(fmt.Errorf("使用者标识无效"))
 	}
 	if r.Method != "PUT" {
-		if err := req.changeAccess(r.Context(), h.containerNode, id, u.Username, r.Method == "DELETE"); err != nil {
+		if err := h.changeAccess(r.Context(), req, id, u.Username, r.Method == "DELETE"); err != nil {
 			if err == errBusy {
 				return 0, nil, httpapi.NewError(http.StatusLocked, err.Error())
 			}
@@ -106,7 +114,7 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 		return 0, nil, httpapi.NewError(http.StatusLocked, errBusy.Error())
 	}
 	defer h.ops.done(op)
-	cfg, err := h.config()
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -123,10 +131,10 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	if err != nil {
 		return containerConflict(err)
 	}
-	return req.create(r.Context(), h, cfg, plan, id, u.Username)
+	return h.createMember(r.Context(), req, cfg, plan, id, u.Username)
 }
 
-func (req memberRequest) changeAccess(ctx context.Context, h *containerNode, id, actor string, remove bool) error {
+func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id, actor string, remove bool) error {
 	op := &operation{member: id}
 	target, err := h.reserveOwner(op, req.Username)
 	if err != nil {
@@ -145,12 +153,8 @@ func (req memberRequest) changeAccess(ctx context.Context, h *containerNode, id,
 	}
 	keys := ""
 	if remove {
-		var mounted bool
-		if err := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM node_service_mounts WHERE owner=?)", req.Username).Scan(&mounted); err != nil {
+		if err := h.services.checkOwnerMounts(req.Username); err != nil {
 			return err
-		}
-		if mounted {
-			return fmt.Errorf("请先在节点服务中取消此使用者的服务挂载，再回收资源")
 		}
 	} else {
 		keys, err = sshkeys.NormalizeList(req.SSHKey)
@@ -159,14 +163,14 @@ func (req memberRequest) changeAccess(ctx context.Context, h *containerNode, id,
 		}
 	}
 	if target.ID != "" {
-		c, err := h.verify(ctx, target)
+		c, err := h.docker.verify(ctx, target)
 		if err != nil {
 			return err
 		}
 		if !c.State.Running {
 			return fmt.Errorf("容器 %s 已停止，请启动后重试公钥同步或删除", target.Name)
 		}
-		if err := h.installMemberKey(ctx, target, id, keys); err != nil {
+		if err := h.lifecycle.installMemberKey(ctx, target, id, keys); err != nil {
 			return err
 		}
 	}
@@ -176,9 +180,9 @@ func (req memberRequest) changeAccess(ctx context.Context, h *containerNode, id,
 	return releaseMember(h.db, id, req.Username, actor)
 }
 
-func (plan memberPlan) recover(ctx context.Context, h *containerNode, id, owner, actor string) (Record, error) {
+func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner, actor string) (Record, error) {
 	if plan.Endpoint != "" {
-		daemon, e := h.daemon(ctx, plan.Endpoint)
+		daemon, e := h.docker.daemon(ctx, plan.Endpoint)
 		if e != nil {
 			return Record{}, e
 		}
@@ -203,12 +207,12 @@ func (plan memberPlan) recover(ctx context.Context, h *containerNode, id, owner,
 	}
 	// Recover the narrow window between Docker create and saving the management row.
 	if record.ID == "" && plan.Endpoint != "" {
-		ids, e := h.run(ctx, plan.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
+		ids, e := h.docker.run(ctx, plan.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
 		if e != nil {
 			return Record{}, e
 		}
 		for _, cid := range strings.Fields(ids) {
-			c, e := h.inspect(ctx, plan.Endpoint, cid)
+			c, e := h.docker.inspect(ctx, plan.Endpoint, cid)
 			if e != nil {
 				return Record{}, e
 			}
@@ -219,14 +223,14 @@ func (plan memberPlan) recover(ctx context.Context, h *containerNode, id, owner,
 				return Record{}, err
 			}
 			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{Image: plan.Request.Image, Network: plan.Request.Network, Port: plan.Request.Port, GPUs: plan.Request.GPUs, LocalProxy: plan.Request.LocalProxy, BaseDir: plan.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: plan.Gate}
-			return record, h.save(record, actor)
+			return record, saveManaged(h.db, record, actor)
 		}
 	}
 	return record, nil
 }
 
-func (req memberRequest) create(ctx context.Context, h *Handler, cfg Config, plan memberPlan, id, actor string) (int, any, error) {
-	record, err := plan.recover(ctx, h.containerNode, id, req.Username, actor)
+func (h *memberManager) createMember(ctx context.Context, req memberRequest, cfg Config, plan memberPlan, id, actor string) (int, any, error) {
+	record, err := h.recover(ctx, plan, id, req.Username, actor)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -240,15 +244,15 @@ func (req memberRequest) create(ctx context.Context, h *Handler, cfg Config, pla
 		next.MemberID = id
 		next.SSHKey = req.SSHKey
 		next.Password = req.Password
-		value, e := h.create(ctx, cfg, next, actor)
+		value, e := h.lifecycle.create(ctx, cfg, next, actor)
 		if e != nil {
 			return containerConflict(e)
 		}
 		delete(value, "password")
 		value["ssh_host"] = cfg.SSHHost
-		return 200, h.containerServiceResult(ctx, value["id"].(string), value), nil
+		return 200, h.services.containerServiceResult(ctx, value["id"].(string), value), nil
 	}
-	c, err := h.verify(ctx, record)
+	c, err := h.docker.verify(ctx, record)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -257,18 +261,18 @@ func (req memberRequest) create(ctx context.Context, h *Handler, cfg Config, pla
 	}
 	if !record.Initialized {
 		if !c.State.Running {
-			if _, err = h.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); err != nil {
+			if _, err = h.docker.run(ctx, record.Endpoint, []string{"start", record.ID}, ""); err != nil {
 				return containerConflict(err)
 			}
 		}
-		if err = h.installMemberKey(ctx, record, id, req.SSHKey); err != nil {
+		if err = h.lifecycle.installMemberKey(ctx, record, id, req.SSHKey); err != nil {
 			return containerConflict(err)
 		}
-		if err = h.initialize(ctx, record, req.Password, actor); err != nil {
+		if err = h.lifecycle.initialize(ctx, record, req.Password, actor); err != nil {
 			return containerConflict(err)
 		}
 	}
-	return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"id": record.ID, "name": record.Name, "port": record.Spec.Port, "ssh_host": cfg.SSHHost}), nil
+	return 200, h.services.containerServiceResult(ctx, record.ID, map[string]any{"id": record.ID, "name": record.Name, "port": record.Spec.Port, "ssh_host": cfg.SSHHost}), nil
 }
 
 // Recovery must not legitimize an unrelated or externally reconfigured container.

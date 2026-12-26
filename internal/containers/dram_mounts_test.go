@@ -10,9 +10,9 @@ import (
 
 func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 	s := newServiceFixture(t)
-	original := s.handler.mountControl
+	original := s.control
 	bySocket := map[string][]rootlessBinding{}
-	s.handler.mountControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+	s.control = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
 		socket := c.ControlSocket
 		s.bindings = bySocket[socket]
 		if s.bindings == nil {
@@ -38,7 +38,7 @@ func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 			t.Fatal(name, code, out)
 		}
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 2 {
 		t.Fatal(mounts, err)
 	}
@@ -58,7 +58,7 @@ func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 	if code, out := configure("dram-bw", dram); code != 200 {
 		t.Fatal(code, out)
 	}
-	mounts, err = s.handler.serviceMounts()
+	mounts, err = s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Service != rootlessService {
 		t.Fatal("DRAM revocation affected Rootless", mounts, err)
 	}
@@ -71,7 +71,7 @@ func TestDRAMAndRootlessAuthorizationAreIndependent(t *testing.T) {
 	if code, out := configure("dram-bw", dram); code == 200 || !strings.Contains(out, "目标路径已被其他服务使用") {
 		t.Fatal(code, out)
 	}
-	mounts, err = s.handler.serviceMounts()
+	mounts, err = s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Service != rootlessService {
 		t.Fatal(mounts, err)
 	}
@@ -82,7 +82,7 @@ func TestDRAMFailedAttachmentKeepsOwnershipProtection(t *testing.T) {
 	s.service.Config.Labels["project-alpha.service"] = "dram-bw"
 	c := serviceConfigDefault("dram-bw")
 	c.Users = []string{"alice"}
-	s.handler.mountControl = func(_ context.Context, _ ServiceConfig, args []string) (string, error) {
+	s.control = func(_ context.Context, _ ServiceConfig, args []string) (string, error) {
 		if args[0] == "add" {
 			return "", errors.New("mount failed")
 		}
@@ -92,11 +92,11 @@ func TestDRAMFailedAttachmentKeepsOwnershipProtection(t *testing.T) {
 	if code, _ := call(s.handler, "PUT", servicesPath+"/dram-bw/settings", string(raw), admin); code == 200 {
 		t.Fatal("failed mount succeeded")
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Service != "dram-bw" || mounts[0].Error == "" {
 		t.Fatal(mounts, err)
 	}
-	if err = s.handler.checkServiceMounts(s.docker.c.ID); err == nil {
+	if err = s.handler.services.checkServiceMounts(s.docker.c.ID); err == nil {
 		t.Fatal("failed mount lost protection")
 	}
 }
@@ -112,8 +112,8 @@ func TestDRAMSamplingRepairDoesNotNeedCrashedManager(t *testing.T) {
 	}
 	s.service.State.Restarting = true
 	s.service.State.Status = "restarting"
-	original := s.handler.mountControl
-	s.handler.mountControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+	original := s.control
+	s.control = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
 		if s.service.State.Restarting {
 			return "", errors.New("manager unavailable while collector crashes")
 		}
@@ -124,7 +124,7 @@ func TestDRAMSamplingRepairDoesNotNeedCrashedManager(t *testing.T) {
 	if code, out := call(s.handler, "PUT", servicesPath+"/dram-bw/settings", string(raw), admin); code != 200 {
 		t.Fatal("sampling repair blocked by prior mounts", code, out)
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Error != "" {
 		t.Fatal(mounts, err)
 	}

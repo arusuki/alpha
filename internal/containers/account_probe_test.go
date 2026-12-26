@@ -32,7 +32,7 @@ func TestDockerOutageKeepsManagedRecordsAndRedactsErrors(t *testing.T) {
 		{runDocker, "Docker CLI"},
 		{fail, "套接字权限"},
 	} {
-		h.run = tc.run
+		h.docker.run = tc.run
 		status, body := call(h, "GET", httpapi.ContainersPath, "", admin)
 		var overview struct {
 			Error   string
@@ -52,7 +52,7 @@ func TestDockerOutageKeepsManagedRecordsAndRedactsErrors(t *testing.T) {
 			}
 		}
 	}
-	h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[0] == "info" {
 			return f.run(ctx, endpoint, args, input)
 		}
@@ -87,7 +87,7 @@ func TestUnmappedWorkerPermissions(t *testing.T) {
 	}
 	h, _, cfg := fixture(t)
 	t.Setenv("PATH", t.TempDir())
-	h.run = runDocker
+	h.docker.run = runDocker
 	for _, path := range []string{httpapi.ContainersPath, "/api/containers/permissions"} {
 		status, body := call(h, "GET", path, "", admin)
 		if status != 200 || !strings.Contains(body, "Docker CLI") || strings.Contains(body, "executable file not found") {
@@ -115,7 +115,7 @@ func TestUnmappedWorkerPermissions(t *testing.T) {
 func TestMissingWorkerCommands(t *testing.T) {
 	h, _, cfg := fixture(t)
 	t.Setenv("PATH", t.TempDir())
-	h.run = runDocker
+	h.docker.run = runDocker
 	want := dockerUnavailable(exec.ErrNotFound)
 	if _, err := runServiceDocker(t.Context(), cfg.Endpoint, []string{"exec", "test"}, permissionTestPassword); !errors.Is(err, exec.ErrNotFound) || err.Error() != want {
 		t.Error("service Docker", err)

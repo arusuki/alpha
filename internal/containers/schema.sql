@@ -1,11 +1,25 @@
-CREATE TABLE container_settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
-CREATE TABLE container_records (
- id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, daemon TEXT NOT NULL, name TEXT NOT NULL,
- spec TEXT NOT NULL, fingerprint TEXT NOT NULL, origin TEXT NOT NULL,
- gate TEXT NOT NULL, initialized INTEGER NOT NULL, created_at REAL NOT NULL,
- UNIQUE(endpoint,daemon,name));
-
-CREATE TABLE member_container_slots (member_id TEXT PRIMARY KEY, username TEXT NOT NULL, plan TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'create' CHECK(mode IN ('create','adopt')), container_id TEXT NOT NULL DEFAULT '', deleted INTEGER NOT NULL CHECK(deleted IN (0,1)));
-CREATE UNIQUE INDEX member_slot_owner ON member_container_slots(username) WHERE deleted=0;
-
-CREATE UNIQUE INDEX member_slot_container ON member_container_slots(container_id) WHERE deleted=0 AND container_id<>'';
+CREATE TABLE node_service_settings (
+ name TEXT PRIMARY KEY CHECK(name IN ('tetragon','dram-bw','rootless-docker')),
+ config TEXT NOT NULL CHECK(json_valid(config)),
+ CHECK(name <> 'dram-bw' OR (
+  json_type(config,'$.dram') IS 'object'
+  AND json_extract(config,'$.dram.backend') IS NOT NULL
+  AND json_extract(config,'$.dram.backend') IN ('amd-rome','auto','mock')
+  AND json_type(config,'$.dram.interval_us') IS 'integer'
+  AND json_extract(config,'$.dram.interval_us') BETWEEN 100 AND 10000000
+  AND json_type(config,'$.dram.peak_gbps') IN ('integer','real')
+  AND json_extract(config,'$.dram.peak_gbps') IS NOT NULL
+  AND json_extract(config,'$.dram.peak_gbps') BETWEEN 0 AND 1000000
+ ))
+);
+CREATE TABLE node_service_mounts (
+ service TEXT NOT NULL DEFAULT 'rootless-docker' CHECK(service IN ('rootless-docker','dram-bw')),
+ container_id TEXT NOT NULL, endpoint TEXT NOT NULL, daemon TEXT NOT NULL,
+ owner TEXT NOT NULL, name TEXT NOT NULL, socket_path TEXT NOT NULL,
+ error TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(endpoint,container_id,socket_path)
+);
+CREATE TRIGGER service_mount_release BEFORE DELETE ON container_records BEGIN
+ SELECT RAISE(ABORT,'请先在节点服务中取消此容器的服务挂载，再删除或解除接管')
+ WHERE EXISTS(SELECT 1 FROM node_service_mounts WHERE container_id=OLD.id);
+END;

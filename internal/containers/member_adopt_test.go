@@ -78,7 +78,7 @@ func TestAdoptionRejectsSecondContainerForOwner(t *testing.T) {
 	existing.ID = strings.Repeat("d", 64)
 	existing.Name = "another"
 	existing.Owner = "bob"
-	if err := h.save(existing, "admin"); err != nil {
+	if err := saveManaged(h.db, existing, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	before := len(f.calls)
@@ -148,7 +148,7 @@ func TestConcurrentAdoptionAcrossHandlersHasOneWinner(t *testing.T) {
 	h, f, _ := fixture(t)
 	adopt(t, h)
 	other := NewHandler(h.db)
-	other.run = f.run
+	other.docker.run = f.run
 	target := f.c.ID
 	type result struct {
 		status int
@@ -215,7 +215,7 @@ func TestDeleteFreesOwnershipButReleaseRetainsIt(t *testing.T) {
 
 func TestCreateRejectsOwnerOfUnimportedLiveContainer(t *testing.T) {
 	h, f, cfg := fixture(t)
-	_, err := h.create(context.Background(), cfg, CreateRequest{Name: "new-alice", Owner: "alice"}, "admin")
+	_, err := h.lifecycle.create(context.Background(), cfg, CreateRequest{Name: "new-alice", Owner: "alice"}, "admin")
 	if err == nil || !strings.Contains(err.Error(), "已有容器") {
 		t.Fatalf("created a second container for the same owner: %v", err)
 	}

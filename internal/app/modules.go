@@ -6,6 +6,7 @@ import (
 
 	"project-alpha/internal/containers"
 	"project-alpha/internal/gpu"
+	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/process"
 )
@@ -30,7 +31,10 @@ func (m Modules) Dispatch(w http.ResponseWriter, r *http.Request, user platform.
 
 // Initialize creates node tables and binds the directory to worker mode atomically.
 func Initialize(tx *sql.Tx) error {
-	if err := platform.InstallGPUHistory(tx); err != nil {
+	if err := mihomo.Initialize(tx); err != nil {
+		return err
+	}
+	if err := gpu.Initialize(tx); err != nil {
 		return err
 	}
 	if err := containers.Initialize(tx); err != nil {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -108,6 +109,13 @@ func userCommand(u account, args ...string) []string {
 
 var rootDockerEnv = []string{"PATH=" + systemPath, "LANG=C.UTF-8", "HOME=/root"}
 
+type serviceKind string
+
+const (
+	serviceRootless serviceKind = "rootless-docker"
+	serviceDRAM     serviceKind = "dram-bw"
+)
+
 type result struct {
 	Out, Err string
 	Code     int
@@ -115,34 +123,30 @@ type result struct {
 type (
 	runner  func([]string, []string, time.Duration, bool) (result, error)
 	manager struct {
-		dockerAPI   func(string, ...string) (result, error)
-		ctx         context.Context
-		run         runner
-		worker      func(workerRequest, bool) error
-		out, errOut io.Writer
-		readUIDMap  func(int) ([]byte, error)
+		service       serviceKind
+		dramTransport func(string) *http.Transport
+		ctx           context.Context
+		run           runner
+		worker        func(workerRequest, bool, io.Writer, io.Writer) error
+		readUIDMap    func(int) ([]byte, error)
 	}
 )
 
 func newManager() *manager {
-	m := &manager{ctx: context.Background(), out: os.Stdout, errOut: os.Stderr, readUIDMap: func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/uid_map", pid)) }}
+	m := &manager{ctx: context.Background(), service: serviceRootless, dramTransport: hostUnixTransport, readUIDMap: func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/uid_map", pid)) }}
 	m.run = func(args, env []string, timeout time.Duration, check bool) (result, error) {
 		return runCommandContext(m.ctx, args, env, timeout, check)
 	}
-	m.worker = func(r workerRequest, asUser bool) error {
-		return runWorkerContext(m.ctx, r, asUser, m.out, m.errOut)
+	m.worker = func(r workerRequest, asUser bool, out, errOut io.Writer) error {
+		return runWorkerContext(m.ctx, r, asUser, out, errOut)
 	}
 	return m
 }
 
-func newServiceManager(ctx context.Context, dram bool) *manager {
+func newServiceManager(ctx context.Context, service serviceKind) *manager {
 	m := newManager()
 	m.ctx = ctx
-	if dram {
-		m.dockerAPI = func(host string, args ...string) (result, error) {
-			return dockerReadAPI(m.ctx, host, hostUnixTransport(strings.TrimPrefix(host, "unix://")), args...)
-		}
-	}
+	m.service = service
 	return m
 }
 
@@ -203,9 +207,6 @@ func dockerArgs(u account, host string, args ...string) []string {
 }
 
 func (m *manager) docker(u account, host string, args ...string) (result, error) {
-	if m.dockerAPI != nil {
-		return m.dockerAPI(host, args...)
-	}
 	var env []string
 	if host != "" {
 		env = rootDockerEnv
@@ -268,10 +269,7 @@ type workerRequest struct {
 
 func (m *manager) workerResult(req workerRequest, value any) error {
 	var output bytes.Buffer
-	previous := m.out
-	m.out = &output
-	defer func() { m.out = previous }()
-	if err := m.worker(req, false); err != nil {
+	if err := m.worker(req, false, &output, os.Stderr); err != nil {
 		return err
 	}
 	if err := json.Unmarshal(output.Bytes(), value); err != nil {

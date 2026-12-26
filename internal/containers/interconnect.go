@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"project-alpha/internal/httpapi"
@@ -20,6 +22,64 @@ import (
 
 	link "project-alpha/internal/interconnect"
 )
+
+type linkManager struct {
+	db       *platform.Database
+	docker   *dockerClient
+	ops      *operations
+	helper   func(context.Context, link.Request) (link.Status, error)
+	wake     chan struct{}
+	applying atomic.Int64
+
+	mu             sync.Mutex
+	busy           chan struct{}
+	activeRevision int64
+	stopEvents     context.CancelFunc
+}
+
+// Recovery reserves the slot before loading the desired revision.
+func (h *linkManager) acquire(ctx context.Context, revision int64) error {
+	for {
+		if ctx.Err() != nil {
+			return httpapi.NewError(503, "配置请求已中断，等待重新确认执行结果")
+		}
+		h.mu.Lock()
+		done := h.busy
+		if done == nil {
+			h.busy = make(chan struct{})
+			h.activeRevision = revision
+			h.mu.Unlock()
+			return nil
+		}
+		duplicate := revision != 0 && h.activeRevision == revision
+		h.mu.Unlock()
+		if duplicate {
+			return httpapi.NewError(503, "worker 正在应用该配置版本，等待执行结果确认")
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func (h *linkManager) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	close(h.busy)
+	h.busy = nil
+	h.activeRevision = 0
+}
+
+func (h *linkManager) stopWatcher() {
+	h.mu.Lock()
+	stop := h.stopEvents
+	h.stopEvents = nil
+	h.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+}
 
 func runLinkHelper(ctx context.Context, req link.Request) (link.Status, error) {
 	var status link.Status
@@ -53,8 +113,8 @@ type LinkCandidate struct {
 	Owner string `json:"owner"`
 }
 
-func (h *Handler) linkCandidates() ([]LinkCandidate, error) {
-	cfg, err := h.config()
+func (h *linkManager) candidates() ([]LinkCandidate, error) {
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +131,8 @@ func (h *Handler) linkCandidates() ([]LinkCandidate, error) {
 	return out, nil
 }
 
-func (h *Handler) linkVerify(ctx context.Context, endpoints []link.Endpoint) error {
-	cfg, err := h.config()
+func (h *linkManager) verify(ctx context.Context, endpoints []link.Endpoint) error {
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return err
 	}
@@ -89,22 +149,25 @@ func (h *Handler) linkVerify(ctx context.Context, endpoints []link.Endpoint) err
 		if !ok || r.Owner != e.Owner || r.Spec.Network != "bridge" || r.Endpoint != cfg.Endpoint {
 			return fmt.Errorf("已接管的 bridge 容器身份或归属发生变化")
 		}
-		if _, err = h.verify(ctx, r); err != nil {
+		if _, err = h.docker.verify(ctx, r); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (link.Status, error) {
+func (h *linkManager) apply(ctx context.Context, c link.Config, actor string) (link.Status, error) {
 	var status link.Status
 	if err := c.Validate(); err != nil {
 		return status, err
 	}
 	// This is process state, not a durable pending marker: after an
 	// interruption the persisted intention must remain eligible for recovery.
-	h.linkApplying.Store(c.Revision)
-	defer h.linkApplying.Store(0)
+	h.mu.Lock()
+	h.activeRevision = c.Revision
+	h.mu.Unlock()
+	h.applying.Store(c.Revision)
+	defer h.applying.Store(0)
 	raw := httpapi.JSONText(c)
 	err := h.db.Transaction(func(tx *sql.Tx) error {
 		var rev int64
@@ -123,7 +186,7 @@ func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (l
 		if _, err := tx.Exec("UPDATE link_local SET desired=?,config=?,error='正在应用' WHERE id=1", c.Revision, raw); err != nil {
 			return err
 		}
-		// Only one apply can run under linkMu. An older pending row
+		// Only one apply can own the slot. An older pending row
 		// records an interruption between external effects and the final acknowledgement.
 		if _, err := tx.Exec("UPDATE link_operations SET result='interrupted' WHERE result='pending'"); err != nil {
 			return err
@@ -137,17 +200,17 @@ func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (l
 		return status, err
 	}
 	select {
-	case h.linkWake <- struct{}{}:
+	case h.wake <- struct{}{}:
 	default:
 	}
 	req := link.Request{Operation: "guard", Config: c}
-	_, err = h.linkHelper(ctx, req)
+	_, err = h.helper(ctx, req)
 	if err == nil {
-		err = h.linkVerify(ctx, c.Local())
+		err = h.verify(ctx, c.Local())
 	}
 	if err == nil {
 		req.Operation = "apply"
-		status, err = h.linkHelper(ctx, req)
+		status, err = h.helper(ctx, req)
 		if err == nil && status.Applied != c.Revision {
 			err = fmt.Errorf("helper 未确认配置版本")
 		}
@@ -178,13 +241,13 @@ func (h *Handler) linkApply(ctx context.Context, c link.Config, actor string) (l
 	if storeErr != nil {
 		return status, storeErr
 	}
-	if err == nil && len(c.Local()) == 0 && h.stopLinkEvents != nil {
-		h.stopLinkEvents()
+	if err == nil && len(c.Local()) == 0 {
+		h.stopWatcher()
 	}
 	return status, err
 }
 
-func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
+func (h *linkManager) dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "容器互联需要管理员权限")
 	}
@@ -193,14 +256,14 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 		return 0, nil, err
 	}
 	if r.Method == "GET" {
-		candidates, e := h.linkCandidates()
+		candidates, e := h.candidates()
 		if e != nil {
 			return 0, nil, e
 		}
 		var desired, applied int64
 		var msg, raw string
 		e = h.db.SQL.QueryRow("SELECT desired,applied,error,config FROM link_local").Scan(&desired, &applied, &msg, &raw)
-		return 200, map[string]any{"candidates": candidates, "desired": desired, "applied": applied, "error": msg, "applying": h.linkApplying.Load(), "config_digest": fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))}, e
+		return 200, map[string]any{"candidates": candidates, "desired": desired, "applied": applied, "error": msg, "applying": h.applying.Load(), "config_digest": fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))}, e
 	}
 	if r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "方法无效")
@@ -215,16 +278,15 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 	var result link.Status
 	switch req.Operation {
 	case "check", "probe":
-		result, err = h.linkHelper(r.Context(), req)
+		result, err = h.helper(r.Context(), req)
 	case "apply":
 		if err := req.Config.Validate(); err != nil {
 			return 0, nil, httpapi.NewError(409, err.Error())
 		}
-		if h.linkApplying.Load() == req.Config.Revision {
-			return 0, nil, httpapi.NewError(503, "worker 正在应用该配置版本，等待执行结果确认")
+		if err = h.acquire(r.Context(), req.Config.Revision); err != nil {
+			return 0, nil, err
 		}
-		h.linkMu.Lock()
-		defer h.linkMu.Unlock()
+		defer h.release()
 		targets, loadErr := linkTargets(h.db.SQL, req.Config)
 		if loadErr != nil {
 			return 0, nil, loadErr
@@ -241,14 +303,14 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 				return 0, nil, err
 			}
 			// Another request can finish between the control's status read
-			// and this lock. Only the exact completed payload is idempotent.
+			// and admission. Only the exact completed payload is idempotent.
 			if desired == req.Config.Revision && applied == desired && failure == "" && saved == httpapi.JSONText(req.Config) {
 				return 200, link.Status{Protocol: link.Protocol, Applied: applied}, nil
 			}
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
 		defer cancel()
-		result, err = h.linkApply(ctx, req.Config, user.Username)
+		result, err = h.apply(ctx, req.Config, user.Username)
 	default:
 		return 0, nil, httpapi.NewError(400, "未知互联操作")
 	}
@@ -258,7 +320,7 @@ func (h *Handler) linkDispatch(w http.ResponseWriter, r *http.Request, user plat
 	return 200, result, nil
 }
 
-// linkMu serializes revisions. A withdrawal also touches previously claimed
+// The apply slot serializes revisions. A withdrawal also touches previously claimed
 // endpoints, including claims left by an interrupted revision.
 func linkTargets(db *sql.DB, c link.Config) ([]string, error) {
 	rows, err := db.Query("SELECT container FROM link_claims")
@@ -308,9 +370,11 @@ func linkStored(db *sql.DB) (link.Config, error) {
 	return c, err
 }
 
-func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) {
-	h.linkMu.Lock()
-	defer h.linkMu.Unlock()
+func (h *linkManager) restoreLinks(ctx context.Context, id, network, action string) {
+	if h.acquire(ctx, 0) != nil {
+		return
+	}
+	defer h.release()
 	c, err := linkStored(h.db.SQL)
 	if err != nil || c.Revision == 0 {
 		return
@@ -341,18 +405,18 @@ func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) 
 		var applied int64
 		var failure string
 		if h.db.SQL.QueryRow("SELECT applied,error FROM link_local").Scan(&applied, &failure) == nil && applied == c.Revision && failure == "" {
-			if status, e := h.linkHelper(ctx, link.Request{Operation: "check", Config: c}); e == nil && status.Applied == c.Revision {
+			if status, e := h.helper(ctx, link.Request{Operation: "check", Config: c}); e == nil && status.Applied == c.Revision {
 				return
 			}
-			if changed != "" && h.linkVerify(ctx, c.Local()) == nil {
-				status, e := h.linkHelper(ctx, link.Request{Operation: "refresh", Config: c, Container: changed})
+			if changed != "" && h.verify(ctx, c.Local()) == nil {
+				status, e := h.helper(ctx, link.Request{Operation: "refresh", Config: c, Container: changed})
 				if e == nil && status.Applied == c.Revision {
 					return
 				}
 			}
 		}
 	}
-	if _, err = h.linkApply(ctx, c, "worker-recovery"); err != nil && ctx.Err() == nil {
+	if _, err = h.apply(ctx, c, "worker-recovery"); err != nil && ctx.Err() == nil {
 		log.Printf("互联恢复 %s: %v", action, err)
 	}
 }
@@ -360,18 +424,22 @@ func (h *Handler) restoreLinks(ctx context.Context, id, network, action string) 
 // Subscribe only while the node has reserved endpoints. Retry subscriptions on
 // disconnect and replay the persisted version before consuming missed events.
 func (h *Handler) WatchLinks(ctx context.Context) {
+	h.links.watch(ctx)
+}
+
+func (h *linkManager) watch(ctx context.Context) {
 	reason := "startup"
 	for ctx.Err() == nil {
 		// Register cancellation under the same lock as the last endpoint's
 		// withdrawal, including withdrawal racing subscription startup.
 		watchCtx, stop := context.WithCancel(ctx)
-		h.linkMu.Lock()
+		h.mu.Lock()
 		c, err := linkStored(h.db.SQL)
 		pending := c.Revision != 0
 		if pending {
-			h.stopLinkEvents = stop
+			h.stopEvents = stop
 		}
-		h.linkMu.Unlock()
+		h.mu.Unlock()
 		if err != nil {
 			stop()
 			return
@@ -381,7 +449,7 @@ func (h *Handler) WatchLinks(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-h.linkWake:
+			case <-h.wake:
 				reason = "activate"
 				continue
 			}
@@ -389,7 +457,7 @@ func (h *Handler) WatchLinks(ctx context.Context) {
 		since := fmt.Sprint(time.Now().Unix())
 		h.restoreLinks(ctx, "", "", reason)
 		reason = "reconnect"
-		cfg, err := h.config()
+		cfg, err := loadConfig(h.db)
 		if err != nil {
 			stop()
 			return
@@ -424,9 +492,9 @@ func (h *Handler) WatchLinks(ctx context.Context) {
 			_ = cmd.Wait()
 		}
 		stop()
-		h.linkMu.Lock()
-		h.stopLinkEvents = nil
-		h.linkMu.Unlock()
+		h.mu.Lock()
+		h.stopEvents = nil
+		h.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return

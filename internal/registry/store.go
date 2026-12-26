@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
 )
 
@@ -15,6 +16,9 @@ import (
 var schemaSQL string
 
 func Initialize(tx *sql.Tx) error {
+	if err := mihomo.Initialize(tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(schemaSQL); err != nil {
 		return err
 	}

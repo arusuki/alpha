@@ -145,7 +145,7 @@ func TestDetachChecksBootAndContainerIncarnation(t *testing.T) {
 	for _, kind := range []string{"same", "reboot", "restarted", "deleted", "docker-error", "foreign-mount"} {
 		t.Run(kind, func(t *testing.T) {
 			m, u := testManager(t)
-			d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot"}
+			d := &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, bootID: "boot"}
 			b := binding{Host: testHost, Container: "id", BootID: "boot", PID: 42, StartedAt: "first", SocketPath: "/run/socket", Receipt: &mountReceipt{Namespace: 1, Device: 2, Inode: 3, MountID: "4"}}
 			if kind == "reboot" {
 				d.bootID = "new"
@@ -168,7 +168,7 @@ func TestDetachChecksBootAndContainerIncarnation(t *testing.T) {
 				return result{Out: string(data)}, nil
 			}
 			detached := false
-			m.worker = func(r workerRequest, _ bool) error {
+			m.worker = func(r workerRequest, _ bool, out, _ io.Writer) error {
 				detached = true
 				if r.Action != "detach" || r.PID != 42 || r.Receipt.MountID != "4" {
 					t.Fatal(r)
@@ -202,7 +202,7 @@ func TestRemovePreservesBindingsOnSaveFailure(t *testing.T) {
 			}
 			dir := t.TempDir()
 			file := dir + "/bindings.json"
-			d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, stateFile: file, store: bindingStore{Version: 1, Bindings: []binding{}}}
+			d := &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, stateFile: file, store: bindingStore{Version: 1, Bindings: []binding{}}}
 			for i := 0; i < 3; i++ {
 				d.store.Bindings = append(d.store.Bindings, binding{Host: testHost, Container: fmt.Sprintf("id%d", i), Name: fmt.Sprintf("name%d", i), SocketPath: "/socket"})
 			}
@@ -212,7 +212,7 @@ func TestRemovePreservesBindingsOnSaveFailure(t *testing.T) {
 			before := readTestFile(t, file)
 			o := options{Host: testHost, Container: fmt.Sprintf("name%d", index), SocketPath: "/socket"}
 			d.stateFile = dir + "/unavailable/bindings.json"
-			if err := d.remove(o); err == nil {
+			if err := d.remove(o, io.Discard); err == nil {
 				t.Fatal("expected failed write")
 			}
 			memory, err := jsonBytes(d.store)
@@ -220,7 +220,7 @@ func TestRemovePreservesBindingsOnSaveFailure(t *testing.T) {
 				t.Fatal("failed removal changed other bindings or lost retry state", string(memory), err)
 			}
 			d.stateFile = file
-			if err := d.remove(o); err != nil {
+			if err := d.remove(o, io.Discard); err != nil {
 				t.Fatal("remove retry failed", err)
 			}
 			stored, err := loadBindings(file)
@@ -255,7 +255,7 @@ func TestControlProtocolAndDockerProxy(t *testing.T) {
 	upstream := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "rootless:"+r.URL.Path) })}
 	go upstream.Serve(backend)
 	defer upstream.Close()
-	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, store: bindingStore{Version: 1, Bindings: []binding{}}})
+	d := newDaemon(t.Context(), &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, store: bindingStore{Version: 1, Bindings: []binding{}}})
 	d.audit = &creationAudit{store: originStore{directory: t.TempDir()}, bootID: "boot", procRoot: "/proc"}
 	h := d.handler()
 	for _, args := range [][]string{{"daemon"}, {"daemon", "--host-namespaces"}, {"docker", "run", "x"}, {"test", "exec"}, {"add", "c", "--host", "tcp://host"}, {"remove", "c", "--socket-path", "/run/../socket"}} {
@@ -275,7 +275,7 @@ func TestControlProtocolAndDockerProxy(t *testing.T) {
 			t.Fatal("accepted oversized or trailing data", w.Code)
 		}
 	}
-	r := httptest.NewRequest("POST", controlPath, strings.NewReader(`{"args":["list"]}`))
+	r := httptest.NewRequest("GET", controlPath+"?command=list", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	var response controlResponse
@@ -302,15 +302,8 @@ func TestClientProtocolOverUnixSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != controlPath || r.Method != "POST" {
-			t.Error("wrong route")
-		}
-		var request controlRequest
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-		}
-		if len(request.Args) != 1 || request.Args[0] != "status" {
-			t.Error(request)
+		if r.URL.Path != controlPath || r.Method != "GET" || r.URL.RawQuery != "command=status" || r.ContentLength != 0 {
+			t.Error("wrong route", r.Method, r.URL)
 		}
 		json.NewEncoder(w).Encode(controlResponse{Output: "diagnostic\n", Error: "dockerd stopped"})
 	})}
@@ -414,7 +407,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	if err = syscall.Stat(fmt.Sprintf("/proc/%d/ns/mnt", os.Getpid()), &ns); err != nil {
 		t.Fatal(err)
 	}
-	m.worker = func(r workerRequest, _ bool) error {
+	m.worker = func(r workerRequest, _ bool, out, _ io.Writer) error {
 		switch r.Action {
 		case "attach":
 			attaches++
@@ -428,14 +421,14 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 				receipt = mountReceipt{Namespace: ns.Ino, Device: uint64(st.Dev), Inode: st.Ino, MountID: fmt.Sprint(serial)}
 				mounts[r.Destination] = receipt
 			}
-			return json.NewEncoder(m.out).Encode(receipt)
+			return json.NewEncoder(out).Encode(receipt)
 		case "verify-mount":
 			verifies++
 			receipt, mounted := mounts[r.Destination]
 			if mounted && receipt != *r.Receipt {
 				return errors.New("foreign mount")
 			}
-			return json.NewEncoder(m.out).Encode(mounted)
+			return json.NewEncoder(out).Encode(mounted)
 		case "detach":
 			if _, mounted := mounts[r.Destination]; !mounted {
 				return nil
@@ -450,9 +443,9 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 			return errors.New("unexpected worker")
 		}
 	}
-	d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot", stateFile: dir + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
+	d := &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, bootID: "boot", stateFile: dir + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
 	options := options{Host: testHost, Container: "target-name", SocketPath: "/run/socket"}
-	if err = d.add(options); err != nil {
+	if err = d.add(options, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	first := d.store.Bindings[0].Receipt.MountID
@@ -460,7 +453,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = d.add(options); err != nil {
+	if err = d.add(options, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if serial != 1 || first != d.store.Bindings[0].Receipt.MountID {
@@ -529,7 +522,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	// already completed unmount when the caller retries.
 	file := d.stateFile
 	d.stateFile = dir + "/missing/bindings.json"
-	if err = d.remove(options); err == nil {
+	if err = d.remove(options, io.Discard); err == nil {
 		t.Fatal("expected remove persistence failure")
 	}
 	if len(d.store.Bindings) != 1 || d.store.Bindings[0].Receipt != nil || len(mounts) != 0 {
@@ -537,7 +530,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	}
 	d.stateFile = file
 	beforeDetaches := detaches
-	if err = d.remove(options); err != nil {
+	if err = d.remove(options, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if len(d.store.Bindings) != 0 || len(mounts) != 0 || detaches != beforeDetaches {
@@ -546,7 +539,7 @@ func TestBindingsRecoverAfterDaemonSocketAndContainerRestart(t *testing.T) {
 	if saved, err = loadBindings(file); err != nil || len(saved.Bindings) != 0 {
 		t.Fatal("removed association remained on disk", saved, err)
 	}
-	if err = d.remove(options); err == nil {
+	if err = d.remove(options, io.Discard); err == nil {
 		t.Fatal("removed unowned mount")
 	}
 }
@@ -665,13 +658,13 @@ func TestBindingStatusesVerifyLiveIdentity(t *testing.T) {
 		raw, _ := json.Marshal([]containerInfo{{Id: "stable-id", State: state}})
 		return result{Out: string(raw)}, nil
 	}
-	m.worker = func(r workerRequest, _ bool) error {
+	m.worker = func(r workerRequest, _ bool, out, _ io.Writer) error {
 		if r.Action != "verify-mount" {
 			t.Fatal("observation changed mount", r.Action)
 		}
-		return json.NewEncoder(m.out).Encode(mounted)
+		return json.NewEncoder(out).Encode(mounted)
 	}
-	d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot", store: bindingStore{Version: 1, Bindings: []binding{{Host: testHost, Container: "stable-id", Name: "name", SocketPath: "/sock", BootID: "boot", PID: state.Pid, StartedAt: state.StartedAt, Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "4"}}}}}
+	d := &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, bootID: "boot", store: bindingStore{Version: 1, Bindings: []binding{{Host: testHost, Container: "stable-id", Name: "name", SocketPath: "/sock", BootID: "boot", PID: state.Pid, StartedAt: state.StartedAt, Receipt: &mountReceipt{Namespace: 1, Device: uint64(source.Dev), Inode: source.Ino, MountID: "4"}}}}}
 	check := func(want string) {
 		t.Helper()
 		before, _ := json.Marshal(d.store)
@@ -708,4 +701,41 @@ func TestBindingStatusesVerifyLiveIdentity(t *testing.T) {
 	}
 	socketFile(t, layout(u).Socket)
 	check("pending")
+}
+
+func TestControlReadRejectsMalformedOrMutatingCommands(t *testing.T) {
+	for _, kind := range []serviceKind{serviceRootless, serviceDRAM} {
+		d := newDaemon(t.Context(), &mountJournal{manager: newServiceManager(t.Context(), kind), store: bindingStore{Version: 1, Bindings: []binding{}}})
+		for _, tc := range []struct {
+			method, query, body string
+			want                int
+		}{
+			{"GET", "command=list&service=" + string(kind), "", 200},
+			{"GET", "command=bindings", "", 200},
+			{"GET", "command=add", "", 400},
+			{"GET", "command=remove", "", 400},
+			{"GET", "command=list&command=list", "", 400},
+			{"GET", "command=list&service=other", "", 400},
+			{"GET", "command=list&service=", "", 400},
+			{"GET", "command=list&bad=%xx", "", 400},
+			{"GET", "command=list&extra=1", "", 400},
+			{"GET", "command=list", "{}", 400},
+			{"GET", "", "", 400},
+			{"POST", "", `{"args":["status"]}`, 400},
+			{"POST", "", `{"args":["bindings"]}`, 400},
+			{"POST", "", `{"args":["list"]}`, 400},
+			{"POST", "command=list", `{"args":["add","test"]}`, 400},
+			{"DELETE", "", "", 405},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			r := httptest.NewRequestWithContext(ctx, tc.method, controlPath, strings.NewReader(tc.body))
+			r.URL.RawQuery = tc.query
+			w := httptest.NewRecorder()
+			d.control(w, r)
+			cancel()
+			if w.Code != tc.want {
+				t.Errorf("%s %v got %d %s", kind, tc, w.Code, w.Body.String())
+			}
+		}
+	}
 }

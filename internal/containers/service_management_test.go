@@ -17,6 +17,7 @@ import (
 
 type serviceFixture struct {
 	handler   *Handler
+	control   func(context.Context, ServiceConfig, []string) (string, error)
 	docker    *fakeDocker
 	service   inspection
 	bindings  []rootlessBinding
@@ -38,7 +39,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 	s.service.Config.Entrypoint = []string{"/rootless-docker", "--dram-daemon"}
 	s.service.State.Running = true
 	s.service.State.Status = "running"
-	h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[0] == "container" && args[1] == "ls" {
 			if slices.Contains(args, "--no-trunc") {
 				if s.duplicate {
@@ -54,7 +55,7 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		}
 		return f.run(ctx, endpoint, args, input)
 	}
-	h.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	h.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if endpoint != cfg.Endpoint {
 			t.Fatal("wrong endpoint", endpoint)
 		}
@@ -78,7 +79,13 @@ func newServiceFixture(t *testing.T) *serviceFixture {
 		}
 		return "", nil
 	}
-	h.mountControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+	h.services.readControl = func(ctx context.Context, c ServiceConfig, cmd string) (string, error) {
+		return s.control(ctx, c, []string{cmd})
+	}
+	h.services.writeControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+		return s.control(ctx, c, args)
+	}
+	s.control = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
 		s.calls = append(s.calls, "rootless "+strings.Join(args, " "))
 		if s.fail == args[0] {
 			return "", errors.New("injected " + args[0])
@@ -131,7 +138,7 @@ func TestServiceLifecycleRestoresSelectedUsers(t *testing.T) {
 		if code, out := call(s.handler, "POST", servicesPath+"/rootless-docker/"+action, "{}", admin); code != 200 {
 			t.Fatal(action, code, out)
 		}
-		mounts, err := s.handler.serviceMounts()
+		mounts, err := s.handler.services.serviceMounts()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +181,7 @@ func TestServiceRevocationFailurePreservesJournalAndOwnership(t *testing.T) {
 	if err != nil || !slices.Contains(cfg.Users, "alice") {
 		t.Fatal("lost prior desired config", cfg, err)
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Error == "" {
 		t.Fatal(mounts, err)
 	}
@@ -205,19 +212,20 @@ func TestServiceAttachFailurePersistsIntentAndRetriesAfterRestart(t *testing.T) 
 	if code, _ := s.configure(t, "alice"); code == 200 {
 		t.Fatal("attach failure ignored")
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Error == "" {
 		t.Fatal(mounts, err)
 	}
 	s.fail = ""
 	// Recreate the handler as a worker restart would; recover from database intent.
 	next := NewHandler(s.handler.db)
-	next.run = s.handler.run
-	next.mountControl = s.handler.mountControl
+	next.docker.run = s.handler.docker.run
+	next.services.readControl = s.handler.services.readControl
+	next.services.writeControl = s.handler.services.writeControl
 	if err = next.ReconcileServices(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	mounts, err = next.serviceMounts()
+	mounts, err = next.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].Error != "" || len(s.bindings) != 1 {
 		t.Fatal(mounts, s.bindings, err)
 	}
@@ -374,11 +382,11 @@ func TestInvalidBindingResponseCannotClearJournal(t *testing.T) {
 	if code, out := s.configure(t, "alice"); code != 200 {
 		t.Fatal(code, out)
 	}
-	s.handler.mountControl = func(context.Context, ServiceConfig, []string) (string, error) { return `[{}]`, nil }
+	s.handler.services.readControl = func(context.Context, ServiceConfig, string) (string, error) { return `[{}]`, nil }
 	if code, _ := s.configure(t); code == 200 {
 		t.Fatal("malformed observations accepted")
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 {
 		t.Fatal("journal cleared", mounts, err)
 	}
@@ -389,9 +397,9 @@ func TestDRAMSettingsReachDaemonAndStoppedServiceStaysStopped(t *testing.T) {
 	s.service.Config.Labels["project-alpha.service"] = "dram-bw"
 	s.service.State.Running = false
 	s.service.State.Status = "exited"
-	original := s.handler.serviceRun
+	original := s.handler.services.serviceRun
 	var payload string
-	s.handler.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	s.handler.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[0] == "cp" {
 			if !slices.Equal(args, []string{"cp", "-", s.service.ID + ":/run/dram-bw/"}) {
 				t.Fatal(args)
@@ -492,7 +500,7 @@ func TestContainerCredentialsSurviveServiceMountFailure(t *testing.T) {
 			if err != nil || len(records) != 1 || !records[0].Initialized {
 				t.Fatal("initialization did not commit", err)
 			}
-			mounts, err := s.handler.serviceMounts()
+			mounts, err := s.handler.services.serviceMounts()
 			if err != nil || len(mounts) != 1 || mounts[0].Error == "" {
 				t.Fatal("failed attachment was not retained for retry", err)
 			}
@@ -522,7 +530,7 @@ func TestContainerMountSynchronizationIsScoped(t *testing.T) {
 	if code, out := call(s.handler, "POST", "/api/containers/"+s.docker.c.ID+"/start", "{}", admin); code != 200 || strings.Contains(out, "warning") {
 		t.Fatal(code, out)
 	}
-	mounts, err := s.handler.serviceMounts()
+	mounts, err := s.handler.services.serviceMounts()
 	if err != nil || len(mounts) != 1 || mounts[0].ContainerID != s.docker.c.ID {
 		t.Fatal("synchronized an unrelated container", mounts, err)
 	}
@@ -531,7 +539,7 @@ func TestContainerMountSynchronizationIsScoped(t *testing.T) {
 	if code, out := call(s.handler, "POST", "/api/containers/"+s.docker.c.ID+"/stop", "{}", admin); code != 200 || strings.Contains(out, "warning") {
 		t.Fatal(code, out)
 	}
-	cfg, err := s.handler.config()
+	cfg, err := loadConfig(s.handler.db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,8 +591,8 @@ func TestDRAMCrashLoopRecoveryFailure(t *testing.T) {
 			s.service.State.Restarting = true
 			s.service.State.Status = "restarting"
 			s.fail = failure
-			original := s.handler.serviceRun
-			s.handler.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+			original := s.handler.services.serviceRun
+			s.handler.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 				out, err := original(ctx, endpoint, args, input)
 				if failure == "exits-again" && args[0] == "restart" {
 					s.service.State.Restarting = true
@@ -605,7 +613,7 @@ func TestDRAMCrashLoopRecoveryFailure(t *testing.T) {
 				t.Fatal("restarted despite copy failure")
 			}
 			s.fail = ""
-			s.handler.serviceRun = original
+			s.handler.services.serviceRun = original
 			if code, out := call(s.handler, "POST", servicesPath+"/dram-bw/start", "{}", admin); code != 200 {
 				t.Fatal("saved settings could not be retried", code, out)
 			}

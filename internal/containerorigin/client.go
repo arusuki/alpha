@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -25,9 +24,7 @@ func ReadParents(ctx context.Context, socket string, ids []string) (map[string]s
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-	}}
+	transport := controlTransport(socket)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
 	unique := []string{}

@@ -6,6 +6,14 @@ import (
 	"fmt"
 )
 
+//go:embed containers.sql
+var containersSQL string
+
+func InstallContainers(tx *sql.Tx) error {
+	_, err := tx.Exec(containersSQL)
+	return err
+}
+
 //go:embed container_ownership.sql
 var containerOwnershipSQL string
 

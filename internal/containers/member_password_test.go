@@ -43,7 +43,7 @@ func TestMemberPasswordResetOwnershipRetryAndSecrets(t *testing.T) {
 		}
 	}
 	f.c.State.Running = true
-	h.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
 		if args[0] == "exec" {
 			return "", fmt.Errorf("secret diagnostic: %s", input)
 		}
@@ -52,7 +52,7 @@ func TestMemberPasswordResetOwnershipRetryAndSecrets(t *testing.T) {
 	if status, body := request("bob", admin); status != 200 || strings.Contains(body, password) || !strings.Contains(body, `"ok":false`) {
 		t.Fatalf("failure %d %s", status, body)
 	}
-	h.run = f.run
+	h.docker.run = f.run
 	f.calls, f.inputs = nil, nil
 	for range 2 {
 		if status, body := request("bob", admin); status != 200 || !strings.Contains(body, `"ok":true`) || !strings.Contains(body, `"updated":1`) || strings.Contains(body, password) {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -23,7 +24,6 @@ type mountJournal struct {
 	manager           *manager
 	user              account
 	sourceSocket      string
-	businessSocket    string
 	store             bindingStore
 	stateFile, bootID string
 	savedBindings     []byte
@@ -138,7 +138,7 @@ func (d *mountJournal) detach(b *binding) error {
 		b.Receipt = nil
 		return nil
 	}
-	if err = d.manager.worker(workerRequest{Action: "detach", User: d.user, PID: b.PID, Destination: b.SocketPath, Receipt: b.Receipt}, false); err != nil {
+	if err = d.manager.worker(workerRequest{Action: "detach", User: d.user, PID: b.PID, Destination: b.SocketPath, Receipt: b.Receipt}, false, os.Stdout, os.Stderr); err != nil {
 		return err
 	}
 	b.Receipt = nil
@@ -148,21 +148,14 @@ func (d *mountJournal) detach(b *binding) error {
 func (d *mountJournal) findContainer(host, id string) (containerInfo, bool, error) {
 	// Listing distinguishes absence from Docker/transport/permission failures;
 	// an unavailable daemon must never be mistaken for a removed container.
-	r, err := d.manager.docker(d.user, host, "container", "ls", "--all", "--no-trunc", "--format", "{{.ID}}")
+	ids, err := d.manager.listContainerIDs(d.user, host)
 	if err != nil {
 		return containerInfo{}, false, err
 	}
-	found := false
-	for _, line := range strings.Fields(r.Out) {
-		if line == id {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !slices.Contains(ids, id) {
 		return containerInfo{}, false, nil
 	}
-	c, err := d.manager.inspect(d.user, host, "--", id)
+	c, err := d.manager.inspectContainer(d.user, host, id)
 	return c, true, err
 }
 
@@ -170,7 +163,7 @@ func (d *mountJournal) attach(b *binding, item containerInfo) error {
 	if !runningTarget(item.State) {
 		return errors.New("目标容器尚未运行或已暂停，等待启动事件")
 	}
-	source, err := socketIdentity(d.source())
+	source, err := socketIdentity(d.sourceSocket)
 	if err != nil {
 		return err
 	}
@@ -219,12 +212,8 @@ func (d *mountJournal) mount(b *binding, item containerInfo, before syscall.Stat
 	if err := d.verifySource(); err != nil {
 		return receipt, err
 	}
-	r, err := m.docker(u, b.Host, "info", "--format", "{{json .}}")
+	rootful, err := m.dockerInfo(u, b.Host)
 	if err != nil {
-		return receipt, err
-	}
-	var rootful daemonInfo
-	if err = json.Unmarshal([]byte(r.Out), &rootful); err != nil {
 		return receipt, err
 	}
 	if isRootless(rootful) {
@@ -238,7 +227,7 @@ func (d *mountJournal) mount(b *binding, item containerInfo, before syscall.Stat
 	if strings.Join(strings.Fields(string(mapping)), " ") != "0 0 4294967295" {
 		return receipt, errors.New("暂不支持启用 userns-remap 的目标容器。")
 	}
-	source := d.source()
+	source := d.sourceSocket
 	if err = m.workerResult(workerRequest{Action: "attach", User: u, PID: state.Pid, Source: source, Destination: b.SocketPath}, &receipt); err != nil {
 		return receipt, err
 	}
@@ -249,7 +238,7 @@ func (d *mountJournal) mount(b *binding, item containerInfo, before syscall.Stat
 	if before.Dev != after.Dev || before.Ino != after.Ino {
 		return receipt, errors.New("服务在挂载时重建了 socket，请重新执行 add。")
 	}
-	latest, err := m.inspect(u, b.Host, item.Id)
+	latest, err := m.inspectContainer(u, b.Host, item.Id)
 	if err != nil {
 		return receipt, err
 	}
@@ -259,8 +248,8 @@ func (d *mountJournal) mount(b *binding, item containerInfo, before syscall.Stat
 	return receipt, nil
 }
 
-func (d *mountJournal) add(o options) error {
-	item, err := d.manager.inspect(d.user, o.Host, "--", o.Container)
+func (d *mountJournal) add(o options, out io.Writer) error {
+	item, err := d.manager.inspectContainer(d.user, o.Host, o.Container)
 	if err != nil {
 		return err
 	}
@@ -285,7 +274,7 @@ func (d *mountJournal) add(o options) error {
 		if err := d.save(); err != nil {
 			return err
 		}
-		fmt.Fprintln(d.manager.out, "关联已保存，等待目标容器启动后挂载。")
+		fmt.Fprintln(out, "关联已保存，等待目标容器启动后挂载。")
 		return nil
 	}
 	err = d.attach(b, item)
@@ -300,11 +289,11 @@ func (d *mountJournal) add(o options) error {
 	if saveErr != nil {
 		return saveErr
 	}
-	fmt.Fprintf(d.manager.out, "已挂载并保存关联：%s:%s。\n", o.Container, o.SocketPath)
+	fmt.Fprintf(out, "已挂载并保存关联：%s:%s。\n", o.Container, o.SocketPath)
 	return nil
 }
 
-func (d *mountJournal) remove(o options) error {
+func (d *mountJournal) remove(o options, out io.Writer) error {
 	resolved := o.Container
 	for _, b := range d.store.Bindings {
 		if b.Host == o.Host && (b.Name == o.Container || b.Container == o.Container) {
@@ -315,7 +304,7 @@ func (d *mountJournal) remove(o options) error {
 	if resolved == o.Container {
 		// A saved name still works after deletion; other aliases are resolved
 		// by Docker, never by a prefix match on a potentially reused PID.
-		if item, err := d.manager.inspect(d.user, o.Host, "--", o.Container); err == nil {
+		if item, err := d.manager.inspectContainer(d.user, o.Host, o.Container); err == nil {
 			resolved = item.Id
 		}
 	}
@@ -338,7 +327,7 @@ func (d *mountJournal) remove(o options) error {
 			d.store.Bindings = previous
 			return err
 		}
-		fmt.Fprintln(d.manager.out, "已卸载 socket 并删除关联；原有文件保留。")
+		fmt.Fprintln(out, "已卸载 socket 并删除关联；原有文件保留。")
 		return nil
 	}
 	return errors.New("没有匹配的受管理挂载，未修改目标容器")
@@ -415,7 +404,7 @@ func (d *mountJournal) bindingStatuses() []map[string]any {
 			state = "pending"
 			detail = b.Error
 		default:
-			source, e := socketIdentity(d.source())
+			source, e := socketIdentity(d.sourceSocket)
 			if e != nil {
 				detail = e.Error()
 			} else if uint64(source.Dev) != b.Receipt.Device || source.Ino != b.Receipt.Inode {

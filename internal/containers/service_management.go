@@ -148,8 +148,8 @@ func (c ServiceConfig) save(db *platform.Database, name, actor string) error {
 
 // Resolve labels to exactly one immutable ID, then recheck it with inspect.
 // A missing service is a deployment error; the web API never creates a substitute.
-func (h dockerClient) resolveService(ctx context.Context, endpoint, name string) (inspection, error) {
-	raw, err := h.run(ctx, endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + name, "--format", "{{.ID}}"}, "")
+func (h *nodeServices) resolveService(ctx context.Context, endpoint, name string) (inspection, error) {
+	raw, err := h.docker.run(ctx, endpoint, []string{"container", "ls", "--all", "--no-trunc", "--filter", "label=project-alpha.service=" + name, "--format", "{{.ID}}"}, "")
 	if err != nil {
 		return inspection{}, err
 	}
@@ -160,7 +160,7 @@ func (h dockerClient) resolveService(ctx context.Context, endpoint, name string)
 	if len(ids) != 1 || !fullID.MatchString(ids[0]) {
 		return inspection{}, fmt.Errorf("%s 服务容器不唯一或 ID 无效，拒绝操作", name)
 	}
-	c, err := h.inspect(ctx, endpoint, ids[0])
+	c, err := h.docker.inspect(ctx, endpoint, ids[0])
 	if err != nil {
 		return c, err
 	}
@@ -177,7 +177,11 @@ func serviceStateError(c inspection, name string) error {
 	return nil
 }
 
-func callServiceControl(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+func readServiceControl(ctx context.Context, c ServiceConfig, cmd string) (string, error) {
+	return containerorigin.ReadControl(ctx, c.ControlSocket, c.mountService(), cmd)
+}
+
+func writeServiceControl(ctx context.Context, c ServiceConfig, args []string) (string, error) {
 	return containerorigin.RunControl(ctx, c.ControlSocket, c.mountService(), args)
 }
 
@@ -187,7 +191,7 @@ func (h *nodeServices) waitServiceSocket(ctx context.Context, c ServiceConfig) e
 	var last error
 	for {
 		attempt, stop := context.WithTimeout(ctx, 3*time.Second)
-		_, last = h.mountControl(attempt, c, []string{"status"})
+		_, last = h.readControl(attempt, c, "status")
 		stop()
 		if last == nil {
 			return nil
@@ -222,7 +226,7 @@ func (h *nodeServices) applyDRAMConfig(ctx context.Context, endpoint string, ser
 	return err
 }
 
-func (h dockerClient) verifyDRAMStarted(ctx context.Context, endpoint, id string) error {
+func (h *nodeServices) verifyDRAMStarted(ctx context.Context, endpoint, id string) error {
 	// Catch immediate startup failures before reporting success.
 	timer := time.NewTimer(300 * time.Millisecond)
 	defer timer.Stop()
@@ -250,7 +254,7 @@ func (h *nodeServices) serviceAction(ctx context.Context, endpoint, name, action
 		return err
 	}
 	if name == "dram-bw" && action != "stop" {
-		return h.node.verifyDRAMStarted(ctx, endpoint, id)
+		return h.verifyDRAMStarted(ctx, endpoint, id)
 	}
 	return nil
 }
@@ -274,7 +278,7 @@ func (h *nodeServices) applyServiceConfig(ctx context.Context, endpoint, name st
 }
 
 func (h *nodeServices) runService(ctx context.Context, endpoint, name, action string, cfg ServiceConfig) error {
-	c, err := h.node.resolveService(ctx, endpoint, name)
+	c, err := h.resolveService(ctx, endpoint, name)
 	if err != nil {
 		return err
 	}
@@ -327,7 +331,7 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
-	cfg, err := h.node.config()
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -350,7 +354,7 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 	if action == "apply" && !mountService(name) {
 		return 0, nil, httpapi.NewError(409, "此服务不提供使用者挂载")
 	}
-	current, err := serviceConfig(h.node.db, name)
+	current, err := serviceConfig(h.db, name)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -367,7 +371,7 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 				return containerConflict(err)
 			}
 		}
-		if err := next.save(h.node.db, name, user.Username); err != nil {
+		if err := next.save(h.db, name, user.Username); err != nil {
 			return containerConflict(err)
 		}
 		current = next
@@ -379,7 +383,7 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 		return containerConflict(err)
 	}
 	if !saving {
-		if err := h.node.db.Audit(user.Username, "service."+action, name); err != nil {
+		if err := h.db.Audit(user.Username, "service."+action, name); err != nil {
 			return containerConflict(fmt.Errorf("服务操作已完成，审计写入失败：%w", err))
 		}
 	}

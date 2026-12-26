@@ -12,7 +12,7 @@ import (
 
 // Adoption binds a full Docker identity and only adds the member key. It never
 // recreates, initializes, starts, or changes the password of an existing container.
-func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key, target, expectedOwner, actor string) (int, any, error) {
+func (h *memberManager) adoptMember(ctx context.Context, cfg Config, id, username, key, target, expectedOwner, actor string) (int, any, error) {
 	fail := func(err error) (int, any, error) { return 0, nil, httpapi.NewError(409, err.Error()) }
 	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
@@ -30,7 +30,7 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 		return fail(fmt.Errorf("容器未接管，请先通过 CLI 导入"))
 	}
 	// Unimported containers also count toward the per-node limit.
-	refs, err := h.run(ctx, cfg.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
+	refs, err := h.docker.run(ctx, cfg.Endpoint, []string{"ps", "-aq", "--no-trunc"}, "")
 	if err != nil {
 		return fail(err)
 	}
@@ -38,7 +38,7 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 		if ref == target {
 			continue
 		}
-		c, e := h.inspect(ctx, cfg.Endpoint, ref)
+		c, e := h.docker.inspect(ctx, cfg.Endpoint, ref)
 		if e != nil {
 			return fail(e)
 		}
@@ -56,7 +56,7 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 	if !record.Initialized {
 		return fail(fmt.Errorf("容器尚未完成初始化，不能领养"))
 	}
-	c, err := h.verify(ctx, record)
+	c, err := h.docker.verify(ctx, record)
 	if err != nil {
 		return fail(err)
 	}
@@ -81,8 +81,8 @@ func (h *Handler) adoptMember(ctx context.Context, cfg Config, id, username, key
 	if err != nil {
 		return fail(err)
 	}
-	if err := h.installMemberKey(ctx, record, id, key); err != nil {
+	if err := h.lifecycle.installMemberKey(ctx, record, id, key); err != nil {
 		return fail(err)
 	}
-	return 200, h.containerServiceResult(ctx, record.ID, map[string]any{"id": record.ID, "name": record.Name, "port": record.Spec.Port, "ssh_host": cfg.SSHHost}), nil
+	return 200, h.services.containerServiceResult(ctx, record.ID, map[string]any{"id": record.ID, "name": record.Name, "port": record.Spec.Port, "ssh_host": cfg.SSHHost}), nil
 }

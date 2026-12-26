@@ -84,3 +84,28 @@ func (h dockerClient) inspect(ctx context.Context, endpoint, ref string) (inspec
 	}
 	return containerorigin.ParseInspection(out, ref)
 }
+
+func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
+	daemon, err := h.daemon(ctx, r.Endpoint)
+	if err != nil {
+		return inspection{}, err
+	}
+	if daemon != r.Daemon {
+		return inspection{}, fmt.Errorf("Docker daemon 身份改变，拒绝操作容器 %s", r.Name)
+	}
+	c, err := h.inspect(ctx, r.Endpoint, r.ID)
+	if err != nil {
+		return c, fmt.Errorf("无法核实原容器 %s（%s），不会使用同名容器替代: %w", r.Name, r.ID, err)
+	}
+	if !c.MatchesFingerprint(r.Fingerprint) {
+		return c, fmt.Errorf("容器 %s 配置已在平台外修改；请解除接管后用命令行重新导入", r.Name)
+	}
+	for _, m := range c.Mounts {
+		if m.Type == "bind" {
+			if err = directory(m.Source); err != nil {
+				return c, err
+			}
+		}
+	}
+	return c, nil
+}

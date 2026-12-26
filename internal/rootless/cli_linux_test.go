@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"strings"
@@ -107,7 +108,7 @@ func TestProxyServiceLifecycle(t *testing.T) {
 			mustPrepare(t, m, u, options{})
 			var commands [][]string
 			var actions []string
-			m.worker = func(r workerRequest, asUser bool) error {
+			m.worker = func(r workerRequest, asUser bool, out, _ io.Writer) error {
 				if !asUser {
 					t.Fatal("root configuration write")
 				}
@@ -138,7 +139,8 @@ func TestProxyServiceLifecycle(t *testing.T) {
 				b := true
 				o.AllowLoopback = &b
 			}
-			err := m.configureProxy(u, o)
+			var output bytes.Buffer
+			err := m.configureProxy(u, o, &output)
 			bad := strings.HasPrefix(kind, "failed")
 			if (err != nil) != bad {
 				t.Fatal(err)
@@ -161,7 +163,7 @@ func TestProxyServiceLifecycle(t *testing.T) {
 			if len(commands) < 2 || !strings.HasSuffix(strings.Join(commands[0], " "), "systemctl --user --no-pager daemon-reload") || !strings.HasSuffix(strings.Join(commands[1], " "), "systemctl --user --no-pager restart "+serviceName) {
 				t.Fatal(commands)
 			}
-			if kind == "failed-restart" && !strings.Contains(m.errOut.(*bytes.Buffer).String(), "配置已保存") {
+			if kind == "failed-restart" && !strings.Contains(output.String(), "配置已保存") {
 				t.Fatal("missing failure guidance")
 			}
 		})
@@ -226,7 +228,7 @@ func TestTestContainerOwnershipAndCleanup(t *testing.T) {
 			if err := d.save(); err != nil {
 				t.Fatal(err)
 			}
-			err := d.testContainer([]string{"cleanup"})
+			err := d.testContainer([]string{"cleanup"}, io.Discard)
 			if (err != nil) != (kind == "foreign" || kind == "daemon-error" || kind == "rootless") {
 				t.Fatal(err)
 			}
@@ -289,9 +291,9 @@ func TestAddChecksDaemonContainerAndConcurrentRestarts(t *testing.T) {
 			}
 			attached := false
 			inspectCount := 0
-			m.worker = func(r workerRequest, asUser bool) error {
+			m.worker = func(r workerRequest, asUser bool, out, _ io.Writer) error {
 				attached = true
-				json.NewEncoder(m.out).Encode(mountReceipt{Namespace: 1, Device: 2, Inode: 3, MountID: "4"})
+				json.NewEncoder(out).Encode(mountReceipt{Namespace: 1, Device: 2, Inode: 3, MountID: "4"})
 				if asUser || r.Action != "attach" || r.PID != state.Pid || r.Source != source || r.Destination != "/run/custom.sock" {
 					t.Fatal(r, asUser)
 				}
@@ -334,8 +336,8 @@ func TestAddChecksDaemonContainerAndConcurrentRestarts(t *testing.T) {
 				b, _ := json.Marshal(obj)
 				return result{Out: string(b)}, nil
 			}
-			d := &mountJournal{manager: m, user: u, businessSocket: layout(u).Socket, bootID: "boot", stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
-			err := d.add(options{Container: "-container", Host: testHost, SocketPath: "/run/custom.sock"})
+			d := &mountJournal{manager: m, user: u, sourceSocket: layout(u).Socket, bootID: "boot", stateFile: t.TempDir() + "/bindings.json", store: bindingStore{Version: 1, Bindings: []binding{}}}
+			err := d.add(options{Container: "-container", Host: testHost, SocketPath: "/run/custom.sock"}, io.Discard)
 			waiting := kind == "paused" || kind == "stopped" || kind == "restarting"
 			if (err != nil) != (kind != "ok" && !waiting) {
 				t.Fatal(kind, err)

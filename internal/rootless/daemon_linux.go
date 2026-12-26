@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,7 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const controlPath = "/_rootless/control"
+const controlPath = containerorigin.ControlPath
 
 type controlRequest struct {
 	Args    []string `json:"args"`
@@ -37,7 +38,7 @@ type controlResponse struct {
 	Error  string `json:"error,omitempty"`
 }
 type daemon struct {
-	*mountJournal
+	journal  *mountJournal
 	ctx      context.Context
 	audit    *creationAudit
 	watchers map[string]*eventWatcher
@@ -54,7 +55,7 @@ type controlJob struct {
 }
 
 func newDaemon(ctx context.Context, journal *mountJournal) *daemon {
-	d := &daemon{ctx: ctx, mountJournal: journal, requests: make(chan controlJob), events: make(chan bindingEvent)}
+	d := &daemon{ctx: ctx, journal: journal, requests: make(chan controlJob), events: make(chan bindingEvent)}
 	d.publish()
 	return d
 }
@@ -62,10 +63,10 @@ func newDaemon(ctx context.Context, journal *mountJournal) *daemon {
 // Receipts are replaced as a whole, so a shallow copy freezes every binding.
 func (d *daemon) publish() {
 	old := d.current.Load()
-	if old != nil && slices.Equal(old.Bindings, d.store.Bindings) {
+	if old != nil && slices.Equal(old.Bindings, d.journal.store.Bindings) {
 		return
 	}
-	d.current.Store(&bindingStore{Version: d.store.Version, Bindings: slices.Clone(d.store.Bindings)})
+	d.current.Store(&bindingStore{Version: d.journal.store.Version, Bindings: slices.Clone(d.journal.store.Bindings)})
 }
 
 // Only this goroutine changes mounts and event subscriptions. A slow client
@@ -81,10 +82,11 @@ func (d *daemon) start() {
 				if job.ctx.Err() != nil || d.ctx.Err() != nil {
 					continue
 				}
-				result := d.execute(job.options)
+				var output bytes.Buffer
+				err := d.journal.executeWrite(job.options, &output)
 				d.syncWatchers()
 				d.publish()
-				job.reply <- result
+				job.reply <- responseFor(&output, err)
 			case event := <-d.events:
 				if d.ctx.Err() != nil {
 					return
@@ -141,7 +143,7 @@ func runDaemon(o options) (retErr error) {
 	if err = installSupervisor(); err != nil {
 		return err
 	}
-	m := newServiceManager(ctx, false)
+	m := newServiceManager(ctx, serviceRootless)
 	if err = m.initialize(o); err != nil {
 		return err
 	}
@@ -159,9 +161,9 @@ func runDaemon(o options) (retErr error) {
 		return err
 	}
 	audit := &creationAudit{store: origins, bootID: boot, procRoot: "/proc"}
-	d := newDaemon(ctx, &mountJournal{manager: m, user: u, store: store, bootID: boot, stateFile: stateDirectory + "/bindings.json", businessSocket: auditSocket})
+	d := newDaemon(ctx, &mountJournal{manager: m, user: u, store: store, bootID: boot, stateFile: stateDirectory + "/bindings.json", sourceSocket: auditSocket})
 	d.audit = audit
-	d.savedBindings, err = jsonBytes(store)
+	d.journal.savedBindings, err = jsonBytes(store)
 	if err != nil {
 		lease.Close()
 		return err
@@ -172,7 +174,7 @@ func runDaemon(o options) (retErr error) {
 		cancel()
 		d.wg.Wait()
 		m.ctx = context.Background()
-		if e := d.detachAll(); e != nil {
+		if e := d.journal.detachAll(); e != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("清理挂载：%w", e))
 		}
 		lease.Close()
@@ -216,12 +218,12 @@ func (d *daemon) serveRootless(o options, cancel context.CancelFunc) (retErr err
 		return err
 	}
 	defer listener.Close()
-	business, err := listenDaemonSocket(d.businessSocket, int(d.user.UID), int(d.user.GID))
+	business, err := listenDaemonSocket(d.journal.sourceSocket, int(d.journal.user.UID), int(d.journal.user.GID))
 	if err != nil {
 		return err
 	}
 	defer business.Close()
-	ctx, audit, u := d.ctx, d.audit, d.user
+	ctx, audit, u := d.ctx, d.audit, d.journal.user
 	server := &http.Server{Handler: d.handler(), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: audit.connectionContext}
 	businessServer := &http.Server{Handler: audit.proxy(layout(u).Socket), ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: audit.connectionContext}
 	defer businessServer.Close()
@@ -256,56 +258,89 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc(controlPath, d.control)
 	mux.HandleFunc("/_rootless/logs", d.logs)
 	mux.HandleFunc(containerorigin.Endpoint, d.audit.store.serveHTTP)
-	mux.Handle("/", d.audit.proxy(layout(d.user).Socket))
+	mux.Handle("/", d.audit.proxy(layout(d.journal.user).Socket))
 	return mux
 }
 
 func (d *daemon) control(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "需要 POST", http.StatusMethodNotAllowed)
+	var result controlResponse
+	var err error
+	switch r.Method {
+	case http.MethodGet:
+		command, e := d.readCommand(r)
+		if e != nil {
+			http.Error(w, e.Error(), http.StatusBadRequest)
+			return
+		}
+		result, err = d.read(r.Context(), command)
+	case http.MethodPost:
+		o, e := d.writeCommand(w, r)
+		if e != nil {
+			http.Error(w, e.Error(), http.StatusBadRequest)
+			return
+		}
+		result, err = d.submit(r.Context(), o)
+	default:
+		http.Error(w, "需要 GET 或 POST", http.StatusMethodNotAllowed)
 		return
 	}
-	var request controlRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF {
-		http.Error(w, "请求格式无效", http.StatusBadRequest)
-		return
-	}
-	o, err := d.command(request)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	response, err := d.submit(r.Context(), o)
 	if err != nil {
 		http.Error(w, "管理服务正在停止或请求已取消", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(response)
+	_ = json.NewEncoder(w).Encode(result)
 }
 
-func (d *daemon) command(request controlRequest) (options, error) {
-	service := "rootless-docker"
-	if d.sourceSocket != "" {
-		service = "dram-bw"
+func (d *daemon) checkService(service string) error {
+	if service != "" && service != string(d.journal.manager.service) {
+		return errors.New("管理 socket 对应的服务不匹配，请检查节点服务配置")
 	}
-	if request.Service != "" && request.Service != service {
-		return options{}, errors.New("管理 socket 对应的服务不匹配，请检查节点服务配置")
+	return nil
+}
+
+func (d *daemon) readCommand(r *http.Request) (string, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || r.ContentLength != 0 {
+		return "", errors.New("查询格式无效")
+	}
+	for k, values := range query {
+		if (k != "command" && k != "service") || len(values) != 1 || values[0] == "" {
+			return "", errors.New("查询参数无效")
+		}
+	}
+	if err := d.checkService(query.Get("service")); err != nil {
+		return "", err
+	}
+	command := query.Get("command")
+	if !containerorigin.IsControlRead(command) {
+		return "", fmt.Errorf("未知命令：%s", command)
+	}
+	return command, nil
+}
+
+func (d *daemon) writeCommand(w http.ResponseWriter, r *http.Request) (options, error) {
+	var request controlRequest
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	decoder.DisallowUnknownFields()
+	if r.URL.RawQuery != "" || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF {
+		return options{}, errors.New("请求格式无效")
+	}
+	if err := d.checkService(request.Service); err != nil {
+		return options{}, err
 	}
 	o, err := parseOptions(request.Args)
 	if err != nil {
 		return o, err
 	}
-	if d.sourceSocket != "" && !slices.Contains([]string{"add", "remove", "list", "bindings", "status"}, o.Command) {
+	if d.journal.manager.service == serviceDRAM && o.Command != "add" && o.Command != "remove" {
 		return o, errors.New("DRAM 管理接口只支持挂载、撤销、查询与状态")
 	}
 	if o.Help {
 		return o, errors.New("请在客户端查看 --help")
 	}
 	switch o.Command {
-	case "add", "remove", "list", "bindings", "status", "proxy", "restart":
+	case "add", "remove", "proxy", "restart":
 	case "test":
 		if len(o.Args) == 0 || o.Args[0] == "exec" {
 			return o, errors.New("交互命令必须在客户端执行")
@@ -322,15 +357,6 @@ func (d *daemon) submit(ctx context.Context, o options) (controlResponse, error)
 	}
 	if err := ctx.Err(); err != nil {
 		return controlResponse{}, err
-	}
-	switch o.Command {
-	case "list", "bindings", "status":
-		reader := mountJournal{
-			manager: newServiceManager(ctx, d.sourceSocket != ""),
-			user:    d.user, bootID: d.bootID, store: *d.current.Load(),
-			businessSocket: d.businessSocket, sourceSocket: d.sourceSocket,
-		}
-		return reader.execute(o), nil
 	}
 	job := controlJob{ctx: ctx, options: o, reply: make(chan controlResponse, 1)}
 	select {
@@ -350,49 +376,7 @@ func (d *daemon) submit(ctx context.Context, o options) (controlResponse, error)
 	}
 }
 
-func (d *mountJournal) execute(o options) controlResponse {
-	var err error
-	var output bytes.Buffer
-	originalOut, originalErr := d.manager.out, d.manager.errOut
-	d.manager.out, d.manager.errOut = &output, &output
-	defer func() { d.manager.out, d.manager.errOut = originalOut, originalErr }()
-	switch o.Command {
-	case "add":
-		err = d.add(o)
-	case "remove":
-		err = d.remove(o)
-	case "list":
-		err = json.NewEncoder(&output).Encode(d.store.Bindings)
-	case "bindings":
-		err = json.NewEncoder(&output).Encode(d.bindingStatuses())
-	case "status":
-		err = d.verifySource()
-		if err == nil {
-			if d.sourceSocket != "" {
-				fmt.Fprintf(&output, "DRAM 采集 socket 已验证：%s\n关联：%d\n", d.source(), len(d.store.Bindings))
-			} else {
-				fmt.Fprintf(&output, "管理服务运行中；rootless dockerd 已验证。\n数据：%s\n关联：%d\n", layout(d.user).Data, len(d.store.Bindings))
-			}
-		}
-	case "proxy":
-		err = d.manager.configureProxy(d.user, o)
-		if err == nil && (len(o.Proxies) > 0 || o.Clear || o.AllowLoopback != nil) {
-			err = d.reconcile("", "")
-		}
-	case "restart":
-		_, err = d.manager.systemctl(d.user, "restart", serviceName)
-		if err == nil {
-			err = d.verifySource()
-		}
-		if err == nil {
-			err = d.reconcile("", "")
-		}
-		if err == nil {
-			fmt.Fprintln(&output, "rootless dockerd 已重启并恢复挂载。")
-		}
-	case "test":
-		err = d.testContainer(o.Args)
-	}
+func responseFor(output *bytes.Buffer, err error) controlResponse {
 	response := controlResponse{Output: output.String()}
 	if err != nil {
 		response.Error = err.Error()
@@ -400,12 +384,84 @@ func (d *mountJournal) execute(o options) controlResponse {
 	return response
 }
 
+// Readers take a private manager and the last fully published journal.
+func (d *daemon) read(ctx context.Context, command string) (controlResponse, error) {
+	if err := d.ctx.Err(); err != nil {
+		return controlResponse{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return controlResponse{}, err
+	}
+	j := d.journal
+	reader := mountJournal{
+		manager: newServiceManager(ctx, j.manager.service), user: j.user, bootID: j.bootID,
+		store: *d.current.Load(), sourceSocket: j.sourceSocket,
+	}
+	var output bytes.Buffer
+	err := reader.executeRead(command, &output)
+	return responseFor(&output, err), nil
+}
+
+func (d *mountJournal) executeRead(command string, out io.Writer) error {
+	switch command {
+	case "list":
+		return json.NewEncoder(out).Encode(d.store.Bindings)
+	case "bindings":
+		return json.NewEncoder(out).Encode(d.bindingStatuses())
+	case "status":
+		if err := d.verifySource(); err != nil {
+			return err
+		}
+		if d.manager.service == serviceDRAM {
+			fmt.Fprintf(out, "DRAM 采集 socket 已验证：%s\n关联：%d\n", d.sourceSocket, len(d.store.Bindings))
+		} else {
+			fmt.Fprintf(out, "管理服务运行中；rootless dockerd 已验证。\n数据：%s\n关联：%d\n", layout(d.user).Data, len(d.store.Bindings))
+		}
+		return nil
+	default:
+		return errors.New("未知查询命令")
+	}
+}
+
+func (d *mountJournal) executeWrite(o options, out io.Writer) error {
+	switch o.Command {
+	case "add":
+		return d.add(o, out)
+	case "remove":
+		return d.remove(o, out)
+	case "proxy":
+		if err := d.manager.configureProxy(d.user, o, out); err != nil {
+			return err
+		}
+		if len(o.Proxies) > 0 || o.Clear || o.AllowLoopback != nil {
+			return d.reconcile("", "")
+		}
+		return nil
+	case "restart":
+		if _, err := d.manager.systemctl(d.user, "restart", serviceName); err != nil {
+			return err
+		}
+		if err := d.verifySource(); err != nil {
+			return err
+		}
+		if err := d.reconcile("", ""); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "rootless dockerd 已重启并恢复挂载。")
+		return nil
+	case "test":
+		return d.testContainer(o.Args, out)
+	default:
+		return errors.New("未知写入命令")
+	}
+}
+
 func (d *daemon) logs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "需要 GET", 405)
 		return
 	}
-	cmd := exec.CommandContext(r.Context(), "tail", "-n", "100", "-F", layout(d.user).Log+"/dockerd.log")
+	cmd := exec.CommandContext(r.Context(), "tail", "-n", "100", "-F", layout(d.journal.user).Log+"/dockerd.log")
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		http.Error(w, err.Error(), 500)
@@ -435,30 +491,12 @@ func (d *daemon) logs(w http.ResponseWriter, r *http.Request) {
 }
 
 func clientRequest(o options, args []string) (string, error) {
-	transport := unixTransport(o.ControlSocket)
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Minute}
-	data, err := json.Marshal(controlRequest{Args: args})
-	if err != nil {
-		return "", err
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if len(args) == 1 && containerorigin.IsControlRead(args[0]) {
+		return containerorigin.ReadControl(ctx, o.ControlSocket, "", args[0])
 	}
-	response, err := client.Post("http://rootless"+controlPath, "application/json", bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("连接管理 daemon（%s）：%w", o.ControlSocket, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != 200 {
-		b, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return "", fmt.Errorf("管理服务：%s", strings.TrimSpace(string(b)))
-	}
-	var result controlResponse
-	if err = json.NewDecoder(response.Body).Decode(&result); err != nil {
-		return "", err
-	}
-	if result.Error != "" {
-		return result.Output, errors.New(result.Error)
-	}
-	return result.Output, nil
+	return containerorigin.RunControl(ctx, o.ControlSocket, "", args)
 }
 
 func clientDockerEnv() []string {

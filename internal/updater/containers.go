@@ -559,10 +559,15 @@ func (p *containerPlan) confirmService(ctx context.Context, run dockerCommand, c
 	for _, command := range commands {
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
 		var err error
-		if name == "dram-bw" {
-			_, err = run(attempt, p.Endpoint, []string{"exec", "--env", "ROOTLESS_CONTROL_SOCKET=/run/dram-bw-manager/control.sock", c.ID, "/rootless-docker", command}, nil)
-		} else {
+		if name == "rootless-docker" && updated {
 			err = runRootlessCommand(attempt, c, command)
+		} else {
+			// A restored image carries the client for its own daemon protocol.
+			socket := containerorigin.DefaultSocket
+			if name == "dram-bw" {
+				socket = "/run/dram-bw-manager/control.sock"
+			}
+			_, err = run(attempt, p.Endpoint, []string{"exec", "--env", "ROOTLESS_CONTROL_SOCKET=" + socket, c.ID, "/rootless-docker", command}, nil)
 		}
 		cancel()
 		if err != nil {
@@ -576,7 +581,7 @@ func (p *containerPlan) confirmService(ctx context.Context, run dockerCommand, c
 func runRootlessCommand(ctx context.Context, c serviceInspection, command string) error {
 	for _, m := range c.Mounts {
 		if m.Type == "bind" && m.Destination == "/run/rootless-docker" && filepath.IsAbs(m.Source) {
-			_, err := containerorigin.RunControl(ctx, filepath.Join(m.Source, "control.sock"), "rootless-docker", []string{command})
+			_, err := containerorigin.ReadControl(ctx, filepath.Join(m.Source, "control.sock"), "rootless-docker", command)
 			return err
 		}
 	}

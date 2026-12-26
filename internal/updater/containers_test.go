@@ -341,19 +341,26 @@ func TestRootlessUpdateVerifiesBindings(t *testing.T) {
 			}
 			probes := make(chan string, 4)
 			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var request struct{ Args []string }
-				if r.Method != "POST" || r.URL.Path != "/_rootless/control" || json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Args) != 1 {
+				query := r.URL.Query()
+				if r.Method != "GET" || r.URL.Path != "/_rootless/control" || query.Get("service") != "rootless-docker" || !updated {
 					t.Error("invalid control request")
 					w.WriteHeader(400)
 					return
 				}
-				probes <- request.Args[0]
+				probes <- query.Get("command")
 				fmt.Fprint(w, `{"output":"[]"}`)
 			})}
 			go server.Serve(listener)
 			defer server.Close()
 			f.container["Mounts"] = []any{map[string]any{"Type": "bind", "Source": dir, "Destination": "/run/rootless-docker"}}
 			run := func(ctx context.Context, endpoint string, args []string, input []byte) ([]byte, error) {
+				if args[0] == "exec" {
+					if updated || len(args) != 6 || args[1] != "--env" || args[2] != "ROOTLESS_CONTROL_SOCKET=/run/rootless-docker/control.sock" || args[3] != f.container["Id"] || args[4] != "/rootless-docker" {
+						t.Fatalf("wrong rollback client: %v", args)
+					}
+					probes <- args[5]
+					return nil, nil
+				}
 				if args[0] == "compose" && !slices.Contains(args, "ps") {
 					return nil, nil
 				}
@@ -392,5 +399,22 @@ func TestServiceInspectionMountOrderDoesNotInvalidatePreparation(t *testing.T) {
 	f.container["Mounts"].([]any)[0].(map[string]any)["Source"] = "/changed"
 	if err = p.verify(context.Background(), db, f.run); err == nil {
 		t.Fatal("changed mount accepted")
+	}
+}
+
+func TestRootlessProbeFailure(t *testing.T) {
+	run := func(context.Context, string, []string, []byte) ([]byte, error) {
+		return nil, errors.New("rollback probe failed")
+	}
+	p := &containerPlan{}
+	for _, updated := range []bool{true, false} {
+		err := p.confirmService(t.Context(), run, serviceInspection{ID: "test"}, "rootless-docker", updated)
+		want := "rollback probe failed"
+		if updated {
+			want = "rootless management socket bind mount is missing"
+		}
+		if err == nil || err.Error() != want {
+			t.Fatalf("updated=%t: %v", updated, err)
+		}
 	}
 }

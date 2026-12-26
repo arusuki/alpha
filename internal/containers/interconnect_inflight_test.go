@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"project-alpha/internal/httpapi"
@@ -36,7 +37,7 @@ func TestInterconnectInFlightHTTPApplyAndIdempotence(t *testing.T) {
 	var unblock sync.Once
 	finish := func() { unblock.Do(func() { close(release) }) }
 	var guards, applies atomic.Int64
-	h.linkHelper = func(ctx context.Context, req link.Request) (link.Status, error) {
+	h.links.helper = func(ctx context.Context, req link.Request) (link.Status, error) {
 		if req.Operation == "guard" && guards.Add(1) == 1 {
 			close(started)
 			select {
@@ -175,7 +176,7 @@ func TestInterconnectCanceledQueuedApplyDoesNotStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	var helpers atomic.Int64
-	h.linkHelper = func(_ context.Context, req link.Request) (link.Status, error) {
+	h.links.helper = func(_ context.Context, req link.Request) (link.Status, error) {
 		helpers.Add(1)
 		return link.Status{Protocol: link.Protocol, Applied: req.Config.Revision}, nil
 	}
@@ -203,7 +204,7 @@ func TestInterconnectCanceledQueuedApplyDoesNotStart(t *testing.T) {
 		t.Fatal("canceled request waited for another operation")
 	}
 	h.ops.done(op)
-	if _, err := h.linkApply(context.Background(), c, "admin"); err != nil {
+	if _, err := h.links.apply(context.Background(), c, "admin"); err != nil {
 		t.Fatal("a later retry could not apply the intention", err)
 	}
 }
@@ -219,13 +220,13 @@ func TestInterconnectInterruptedApplyIsNotInFlightAfterRestart(t *testing.T) {
 	}
 	recovered := NewHandler(h.db)
 	var applies int
-	recovered.linkHelper = func(_ context.Context, req link.Request) (link.Status, error) {
+	recovered.links.helper = func(_ context.Context, req link.Request) (link.Status, error) {
 		if req.Operation == "apply" {
 			applies++
 		}
 		return link.Status{Protocol: link.Protocol, Applied: req.Config.Revision}, nil
 	}
-	recovered.restoreLinks(context.Background(), "", "", "startup")
+	recovered.links.restoreLinks(context.Background(), "", "", "startup")
 	var applied, interrupted int64
 	if err := h.db.SQL.QueryRow("SELECT applied FROM link_local").Scan(&applied); err != nil {
 		t.Fatal(err)
@@ -233,8 +234,8 @@ func TestInterconnectInterruptedApplyIsNotInFlightAfterRestart(t *testing.T) {
 	if err := h.db.SQL.QueryRow("SELECT count(*) FROM link_operations WHERE result='interrupted'").Scan(&interrupted); err != nil {
 		t.Fatal(err)
 	}
-	if applied != c.Revision || applies != 1 || interrupted != 1 || recovered.linkApplying.Load() != 0 {
-		t.Fatal("interrupted durable intent remained stuck as in-flight", applied, applies, interrupted, recovered.linkApplying.Load())
+	if applied != c.Revision || applies != 1 || interrupted != 1 || recovered.links.applying.Load() != 0 {
+		t.Fatal("interrupted durable intent remained stuck as in-flight", applied, applies, interrupted, recovered.links.applying.Load())
 	}
 }
 
@@ -251,7 +252,7 @@ func TestInterconnectWithdrawalProtectsOldClaimsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, body := whileBlocked(t, func(block func()) (int, string) {
-		h.linkHelper = func(_ context.Context, req link.Request) (link.Status, error) {
+		h.links.helper = func(_ context.Context, req link.Request) (link.Status, error) {
 			if req.Operation == "guard" {
 				block()
 			}
@@ -270,4 +271,30 @@ func TestInterconnectWithdrawalProtectsOldClaimsOnly(t *testing.T) {
 	if code, text := call(h, "POST", httpapi.ContainersPath+"/"+f.c.ID+"/release", `{"confirm":"alice"}`, admin); code != 200 {
 		t.Fatal(code, text)
 	}
+}
+
+func TestLinkSlotCancellationAndAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var links linkManager
+		if err := links.acquire(t.Context(), 7); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waiting := make(chan error, 1)
+		go func() { waiting <- links.acquire(ctx, 8) }()
+		synctest.Wait()
+		if err := links.acquire(t.Context(), 7); err == nil {
+			t.Fatal("duplicate admitted")
+		}
+		cancel()
+		links.release()
+		if err := <-waiting; err == nil {
+			t.Fatal("canceled request acquired slot")
+		}
+		if err := links.acquire(t.Context(), 0); err != nil {
+			t.Fatal(err)
+		}
+		links.release()
+	})
 }

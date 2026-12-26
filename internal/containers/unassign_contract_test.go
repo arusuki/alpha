@@ -2,6 +2,7 @@ package containers
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -12,11 +13,7 @@ import (
 
 func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	db, err := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
-		b, err := os.ReadFile("schema.sql")
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec(string(b)); err != nil {
+		if err := platform.InstallContainers(tx); err != nil {
 			return err
 		}
 		if err := platform.InstallOwners(tx); err != nil {
@@ -25,7 +22,11 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 		if err := platform.InstallInterconnect(tx, "worker"); err != nil {
 			return err
 		}
-		if err := platform.InstallNodeServices(tx); err != nil {
+		b, err := os.ReadFile("schema.sql")
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(string(b)); err != nil {
 			return err
 		}
 		return platform.InstallContainerOwnership(tx)
@@ -66,5 +67,22 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	}
 	if err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, b, "alice") }); err != nil {
 		t.Fatal("empty override ignored", err)
+	}
+	if err = db.SQL.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := platform.OpenDatabase(db.Directory, func(*sql.Tx) error {
+		return errors.New("unexpected reinitialization of an existing database")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.SQL.Close()
+	if id, err := reopened.OwnedContainer(t.Context(), "alice"); err != nil || id != b {
+		t.Fatal("ownership changed on reopen", id, err)
+	}
+	var deleted bool
+	if err := reopened.SQL.QueryRow("SELECT deleted FROM member_container_slots WHERE member_id = 'member'").Scan(&deleted); err != nil || !deleted {
+		t.Fatal("retired member slot lost on reopen", err)
 	}
 }

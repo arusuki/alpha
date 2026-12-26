@@ -36,7 +36,7 @@ type rootlessBinding struct {
 }
 
 func (h *nodeServices) serviceMounts() ([]ServiceMount, error) {
-	rows, err := h.node.db.SQL.Query("SELECT service,container_id,endpoint,daemon,owner,name,socket_path,error FROM node_service_mounts ORDER BY owner,name,socket_path")
+	rows, err := h.db.SQL.Query("SELECT service,container_id,endpoint,daemon,owner,name,socket_path,error FROM node_service_mounts ORDER BY owner,name,socket_path")
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (h *nodeServices) serviceMounts() ([]ServiceMount, error) {
 }
 
 func (h *nodeServices) serviceBindings(ctx context.Context, c ServiceConfig) ([]rootlessBinding, error) {
-	raw, err := h.mountControl(ctx, c, []string{"bindings"})
+	raw, err := h.readControl(ctx, c, "bindings")
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (h *nodeServices) rememberMountError(m ServiceMount, e error) error {
 	if e != nil {
 		detail = e.Error()
 	}
-	_, err := h.node.db.SQL.Exec("UPDATE node_service_mounts SET error=? WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", detail, m.Service, m.Endpoint, m.ContainerID, m.SocketPath)
+	_, err := h.db.SQL.Exec("UPDATE node_service_mounts SET error=? WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", detail, m.Service, m.Endpoint, m.ContainerID, m.SocketPath)
 	return errors.Join(e, err)
 }
 
@@ -114,19 +114,19 @@ func (h *nodeServices) revokeServiceMounts(ctx context.Context, current, next Se
 	for _, m := range revoked {
 		present := slices.ContainsFunc(bindings, func(b rootlessBinding) bool { return sameBinding(b, m) })
 		if present {
-			daemon, e := h.node.daemon(ctx, m.Endpoint)
+			daemon, e := h.docker.daemon(ctx, m.Endpoint)
 			if e == nil && daemon != m.Daemon {
 				e = errors.New("Docker daemon 身份改变，拒绝卸载")
 			}
 			if e == nil {
-				_, e = h.mountControl(ctx, current, []string{"remove", "--host", m.Endpoint, m.ContainerID, "--socket-path", m.SocketPath})
+				_, e = h.writeControl(ctx, current, []string{"remove", "--host", m.Endpoint, m.ContainerID, "--socket-path", m.SocketPath})
 			}
 			if e != nil {
 				errs = append(errs, h.rememberMountError(m, e))
 				continue
 			}
 		}
-		if _, e := h.node.db.SQL.Exec("DELETE FROM node_service_mounts WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", m.Service, m.Endpoint, m.ContainerID, m.SocketPath); e != nil {
+		if _, e := h.db.SQL.Exec("DELETE FROM node_service_mounts WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", m.Service, m.Endpoint, m.ContainerID, m.SocketPath); e != nil {
 			errs = append(errs, e)
 		}
 	}
@@ -137,7 +137,7 @@ func (h *nodeServices) reconcileServiceMounts(ctx context.Context, c ServiceConf
 	if err := h.revokeServiceMounts(ctx, c, c, false); err != nil {
 		return err
 	}
-	records, err := platform.ManagedContainers(h.node.db.SQL)
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return err
 	}
@@ -152,7 +152,7 @@ func (h *nodeServices) attachServiceMounts(ctx context.Context, c ServiceConfig,
 		}
 		m := ServiceMount{Service: c.mountService(), ContainerID: r.ID, Endpoint: r.Endpoint, Daemon: r.Daemon, Owner: r.Owner, Name: r.Name, SocketPath: c.SocketPath}
 		// Check ownership and journal the mount together. Triggers protect it thereafter.
-		err := h.node.db.Transaction(func(tx *sql.Tx) error {
+		err := h.db.Transaction(func(tx *sql.Tx) error {
 			owner, e := platform.ManagedOwner(tx, r)
 			if e != nil {
 				return e
@@ -177,9 +177,9 @@ func (h *nodeServices) attachServiceMounts(ctx context.Context, c ServiceConfig,
 			errs = append(errs, err)
 			continue
 		}
-		_, err = h.node.verify(ctx, r)
+		_, err = h.docker.verify(ctx, r)
 		if err == nil {
-			_, err = h.mountControl(ctx, c, []string{"add", "--host", r.Endpoint, r.ID, "--socket-path", c.SocketPath})
+			_, err = h.writeControl(ctx, c, []string{"add", "--host", r.Endpoint, r.ID, "--socket-path", c.SocketPath})
 		}
 		if err = h.rememberMountError(m, err); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
@@ -189,13 +189,13 @@ func (h *nodeServices) attachServiceMounts(ctx context.Context, c ServiceConfig,
 }
 
 // ReconcileServices restores saved selections on worker startup.
-func (h *nodeServices) ReconcileServices(ctx context.Context) error {
+func (h *Handler) ReconcileServices(ctx context.Context) error {
 	op := &operation{node: true}
-	if !h.node.ops.try(op) {
+	if !h.ops.try(op) {
 		return errors.New("容器或服务管理正在执行其他操作，请稍后重试应用挂载")
 	}
-	defer h.node.ops.done(op)
-	return h.reconcileRunningService(ctx, "")
+	defer h.ops.done(op)
+	return h.services.reconcileRunningService(ctx, "")
 }
 
 // A completed container operation must retain its result, especially generated
@@ -218,7 +218,7 @@ func (h *nodeServices) reconcileRunningService(ctx context.Context, id string) e
 }
 
 func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id string) error {
-	c, err := serviceConfig(h.node.db, name)
+	c, err := serviceConfig(h.db, name)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id strin
 	}
 	var selected []Record
 	if id != "" {
-		records, err := platform.ManagedContainers(h.node.db.SQL)
+		records, err := platform.ManagedContainers(h.db.SQL)
 		if err != nil {
 			return err
 		}
@@ -244,11 +244,11 @@ func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id strin
 			return nil
 		}
 	}
-	cfg, err := h.node.config()
+	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return err
 	}
-	service, err := h.node.resolveService(ctx, cfg.Endpoint, name)
+	service, err := h.resolveService(ctx, cfg.Endpoint, name)
 	if err != nil {
 		return err
 	}
@@ -270,8 +270,8 @@ func (h *nodeServices) servicesView(ctx context.Context) (any, error) {
 		Config ServiceConfig `json:"config"`
 	}
 	services := []view{}
-	for _, status := range h.ServiceStatuses(ctx) {
-		c, err := serviceConfig(h.node.db, status.Name)
+	for _, status := range h.statuses(ctx) {
+		c, err := serviceConfig(h.db, status.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -281,7 +281,7 @@ func (h *nodeServices) servicesView(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	records, err := platform.ManagedContainers(h.node.db.SQL)
+	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}
@@ -333,13 +333,23 @@ func (h *nodeServices) servicesView(ctx context.Context) (any, error) {
 	return map[string]any{"services": services, "mounts": mounts, "external_mounts": external, "mount_errors": errorsByService, "candidates": candidates}, nil
 }
 
+func (h *nodeServices) checkOwnerMounts(username string) error {
+	row := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM node_service_mounts WHERE owner=?)", username)
+	return requireUnmounted(row, "请先在节点服务中取消此使用者的服务挂载，再回收资源")
+}
+
 func (h *nodeServices) checkServiceMounts(id string) error {
+	row := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM node_service_mounts WHERE container_id=?)", id)
+	return requireUnmounted(row, "请先在节点服务中取消此容器的服务挂载，再删除或解除接管")
+}
+
+func requireUnmounted(row *sql.Row, message string) error {
 	var exists bool
-	if err := h.node.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM node_service_mounts WHERE container_id=?)", id).Scan(&exists); err != nil {
+	if err := row.Scan(&exists); err != nil {
 		return err
 	}
 	if exists {
-		return errors.New("请先在节点服务中取消此容器的服务挂载，再删除或解除接管")
+		return errors.New(message)
 	}
 	return nil
 }

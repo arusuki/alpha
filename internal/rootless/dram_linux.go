@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,15 +24,8 @@ const (
 	dramState   = "/var/lib/dram-bw-manager"
 )
 
-func (d *mountJournal) source() string {
-	if d.sourceSocket != "" {
-		return d.sourceSocket
-	}
-	return d.businessSocket
-}
-
 func (d *mountJournal) verifySource() error {
-	if d.sourceSocket == "" {
+	if d.manager.service == serviceRootless {
 		return d.manager.verifyDaemon(d.user)
 	}
 	st, err := socketIdentity(d.sourceSocket)
@@ -46,61 +38,35 @@ func (d *mountJournal) verifySource() error {
 	return nil
 }
 
-// The DRAM image needs no Docker CLI or rootless engine. Only these read-only
-// Docker API operations are used by the shared mount journal and event handler.
-func dockerReadAPI(ctx context.Context, host string, transport *http.Transport, args ...string) (result, error) {
+func (m *manager) dramDockerGet(host, path string, out any) error {
 	if err := validateHost(host); err != nil {
-		return result{}, err
+		return err
 	}
-	endpoint, kind := "", ""
-	switch {
-	case len(args) == 3 && args[0] == "info":
-		endpoint = "/info"
-	case len(args) >= 3 && args[0] == "container" && args[1] == "inspect":
-		id := args[len(args)-1]
-		if !validContainerName(id) {
-			return result{}, errors.New("容器 ID 无效")
-		}
-		endpoint, kind = "/containers/"+url.PathEscape(id)+"/json", "inspect"
-	case len(args) >= 2 && args[0] == "container" && args[1] == "ls":
-		endpoint, kind = "/containers/json?all=1", "list"
-	default:
-		return result{}, errors.New("不支持的 DRAM Docker 查询")
-	}
+	transport := m.dramTransport(strings.TrimPrefix(host, "unix://"))
 	defer transport.CloseIdleConnections()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://docker"+endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
 	if err != nil {
-		return result{}, err
+		return err
 	}
 	resp, err := (&http.Client{Transport: transport}).Do(req)
 	if err != nil {
-		return result{}, err
+		return err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	const limit = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return result{}, err
+		return err
 	}
-	if resp.StatusCode != 200 {
-		return result{}, fmt.Errorf("Docker 查询失败（%d）：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if len(raw) > limit {
+		return errors.New("Docker 查询响应超过 8 MiB")
 	}
-	if kind == "inspect" {
-		raw = append(append([]byte{'['}, raw...), ']')
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Docker 查询失败（%d）：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
-	if kind == "list" {
-		var items []struct{ ID string }
-		if err = json.Unmarshal(raw, &items); err != nil {
-			return result{}, err
-		}
-		var ids []string
-		for _, item := range items {
-			ids = append(ids, item.ID)
-		}
-		raw = []byte(strings.Join(ids, "\n"))
-	}
-	return result{Out: string(raw)}, nil
+	return json.Unmarshal(raw, out)
 }
 
 // Resolve absolute host symlinks (notably /var/run -> /run) inside the host
@@ -200,9 +166,9 @@ func runDRAMDaemon(args []string) (retErr error) {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	m := newServiceManager(ctx, true)
+	m := newServiceManager(ctx, serviceDRAM)
 	d := newDaemon(ctx, &mountJournal{manager: m, user: account{UID: 0}, sourceSocket: dramSource, store: store, bootID: boot, stateFile: dramState + "/bindings.json"})
-	d.savedBindings, err = jsonBytes(store)
+	d.journal.savedBindings, err = jsonBytes(store)
 	if err != nil {
 		return err
 	}
@@ -215,7 +181,7 @@ func runDRAMDaemon(args []string) (retErr error) {
 		watch.Close()
 		d.wg.Wait()
 		m.ctx = context.Background()
-		retErr = errors.Join(retErr, d.detachAll())
+		retErr = errors.Join(retErr, d.journal.detachAll())
 	}()
 	listener, err := listenDaemonSocket(dramRuntime+"/control.sock", 0, os.Getegid())
 	if err != nil {
