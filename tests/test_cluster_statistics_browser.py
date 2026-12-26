@@ -6,6 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 node_id = 'e' * 32
 containers = [dict(id=f'{i:064x}', name=f'container-{i:02d}', owner='alice' if i == 0 else '',
                    managed=True, state='running', observed_at='2026-10-07T08:00:00Z') for i in range(19)]
+containers[-1]['managed'] = False
 node = dict(id=node_id, name='GPU 01', kind='worker', url='http://10.0.0.11:8765',
             internal_ip='10.0.0.11', online=True, compatible=True,
             inventory=dict(host='gpu-01', containers=containers, observed_at='2026-10-07T08:00:00Z',
@@ -311,6 +312,8 @@ try:
         alice.locator('summary').press('Enter')
         page.set_viewport_size(dict(width=1440, height=1080))
         expect(alice.locator('[data-delete-member]')).to_be_visible()
+        node_url = f'/nodes/{node_id}/'
+        expect(alice.locator('[data-open-node]')).to_have_attribute('href', node_url + '?container=' + containers[0]['id'] + '#containers')
         page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
         alice.locator('[data-copy-id]').click()
         assert page.evaluate('window.lastCopy') == containers[0]['id']
@@ -331,6 +334,7 @@ try:
         expect(unassigned).not_to_contain_text('Invalid Date')
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').first).to_contain_text('2026')
         expect(unassigned.locator('tbody time')).to_have_count(1)
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('href', node_url + '#containers')
         unassigned.get_by_role('button', name='下一页').click()
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)')).to_have_count(8)
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').last).to_contain_text('container-18')
@@ -344,6 +348,9 @@ try:
         page.locator('#allocationSearch').fill('container-18')
         expect(page.locator('#allocationRows > details')).to_have_count(1)
         expect(unassigned.locator('td strong')).to_have_text('container-18')
+        expect(unassigned.locator('tbody')).to_contain_text('未接管')
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('href', node_url + '#containers')
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('title', '查看节点全部已接管容器')
         expect(unassigned.locator('.directory-pager')).to_be_hidden()
         expect(page.locator('#allocationResultCount')).to_have_text('1 个容器')
         page.locator('#allocationSearch').fill('')

@@ -29,7 +29,10 @@ const OnlineDisk = (() => {
         <p class="usage-notice" data-slot="issues"></p>
         <div class="usage-content">
         <header class="usage-heading"><button data-action="all" hidden></button>
-          <div class="usage-title"><h3 data-slot="heading"></h3><small data-slot="share"></small></div>
+          <div class="usage-title">
+            <h3 data-slot="heading"></h3><small data-slot="share"></small>
+            <small class="usage-scope">内环归属 · 外环来源</small>
+          </div>
           <label class="rank-search">
             <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="5"/><path d="m10 10 4.5 4.5"/></svg>
             <input type="search" aria-label="搜索用量排行" autocomplete="off">
@@ -342,8 +345,7 @@ const OnlineDisk = (() => {
       const rows=groups.map((g,i)=>({...g,pick:picks[i]?i:null,color:g.color||colors[index++%colors.length]}));
       const total=Math.max(disk.used,disk.used-disk.difference);
       let tip='点击自己的用户名查看明细。其他用户和容器仅显示占用总量。';
-      if(admin)tip=view.rank?'选择归属查看来源。':groups.some(g=>g.lines?.length)?
-        '内圈按归属，外圈按来源。聚焦名称后可按左右键查看来源。':'点按归属查看明细。';
+      if(admin)tip=view.rank?'选择归属查看来源。':'点按名称查看明细。';
       render('',disk.difference<0?'已识别合计':'分区已用',total,rows,tip+'同一份数据只计一次。统计归属不授予访问权。');
     }
     function detail(group){

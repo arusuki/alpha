@@ -78,6 +78,50 @@ class Handler(NodeHandler):
         self.send_error(404)
 
 
+def check_container_link(page, viewer=False):
+    base = f'http://127.0.0.1:{server.server_port}{NODE_PATH}'
+    rows = page.locator('#managedContainerRows details')
+    target = managed[10]
+    # A digest in the first image must never shadow the target on page two.
+    managed[0]['spec']['image'] = 'train@sha256:' + target['id']
+    link = base + '?container=' + target['id'] + '#containers'
+    page.goto(link)
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_attribute('data-id', target['id'])
+    expect(rows).to_have_attribute('open', '')
+    expect(rows.locator('.inspector-name')).to_contain_text(target['owner'])
+    expect(page.locator('#containerPager')).to_be_hidden()
+    if viewer:
+        expect(rows.locator('[data-container-action]')).to_have_count(0)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.get_by_role('button', name='查看全部容器').click()
+        expect(rows).to_have_count(10)
+        assert page.url == base + '#containers'
+        return
+    rows.locator('[data-container-action=delete]').click()
+    expect(page.locator('#containerActionTitle')).to_contain_text(target['name'])
+    expect(page.locator('#containerActionHint')).to_contain_text(target['owner'])
+    page.locator('#containerActionClose').click()
+    managed.remove(target)
+    page.locator('#containersRefresh').click()
+    expect(page.locator('#managedContainerRows')).to_contain_text('找不到指定的已接管容器')
+    expect(rows).to_have_count(0)
+    managed.insert(10, target)
+    for invalid in (target['id'][:12], '', target['id'] + '&container=' + managed[0]['id']):
+        page.goto(base + '?container=' + invalid + '#containers')
+        expect(page.locator('#managedContainerRows')).to_contain_text('ID 无效')
+        expect(rows).to_have_count(0)
+    page.goto(link)
+    expect(rows).to_have_count(1)
+    page.locator('.platform-nav [data-page="dashboard"]').click()
+    assert page.url == base + '#dashboard'
+    page.go_back()
+    expect(rows).to_have_attribute('data-id', target['id'])
+    page.locator('#containerSearch').fill('member-03')
+    expect(rows).to_have_attribute('data-id', managed[3]['id'])
+    assert page.url == base + '#containers'
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -212,6 +256,7 @@ try:
         expect(rows.first.locator('.managed-access')).to_have_count(0)
         page.set_viewport_size(dict(width=1440, height=1080))
         page.locator('.platform-nav [data-page="dashboard"]').click()
+        check_container_link(page)
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH + '#processes')
         page.wait_for_function('processView.data !== null')
         assert page.locator('#processTotalCount').inner_text() == '4'
@@ -323,6 +368,7 @@ try:
         expect(page.locator('#containerCreateToggle')).to_be_hidden()
         expect(page.locator('#containerSearch')).to_have_value('')
         expect(page.locator('#managedContainerRows [data-container-action]')).to_have_count(0)
+        check_container_link(page, viewer=True)
         page.locator('#controlMenu').click()
         page.locator('.platform-nav [data-page=dashboard]').click()
         unavailable = True

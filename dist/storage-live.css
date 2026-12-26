@@ -202,6 +202,7 @@
 .usage-heading h3 { font-size:18px; margin:0; }
 .usage-heading small { display:block; color:var(--quiet); font-size:12px; }
 .usage-heading small:empty { display:none; }
+.usage-content:not(:has(.usage-orbits)) .usage-scope { display:none; }
 .usage-note { color:var(--quiet); font-size:13px; line-height:1.7; margin:0; }
 .usage-note[data-slot=breakdown] { padding-top:12px; border-top:1px solid var(--line); }
 .usage-note[data-slot=limits] { margin-top:12px; font-size:12px; }
@@ -283,7 +284,7 @@
 .usage-ring.usage-orbits>div { width:43%; }
 .usage-orbits .usage-total strong { font-size:clamp(17px,2.5cqi,28px); }
 .usage-orbits .usage-focus strong { font-size:clamp(15px,2cqi,21px); }
-[data-slot=overview] .usage-ticks { display:block; stroke-width:1.35; stroke:#b3b3a7; stroke-dasharray:.06 .94; }
+[data-slot=overview] .usage-ticks { display:block; stroke-width:1.35; stroke:#b3b3a7; stroke-dasharray:.06 1.94; }
 [data-slot=overview] .usage-ticks.major { stroke-width:2.5; stroke:#838779; stroke-dasharray:.1 9.9; }
 [data-slot=overview] .usage-ring { width:min(100%,385px); }
 [data-slot=overview] .usage-figure { grid-template-columns:minmax(215px,42%) minmax(0,1fr); column-gap:clamp(44px,5cqi,75px); padding-block:14px; }

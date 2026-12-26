@@ -1,7 +1,29 @@
 'use strict';
 (()=>{
 const containerView={busy:false,data:null,action:null,sequence:0,permissions:null,permissionAction:null};
+const fullID=/^[a-f0-9]{64}$/;
+function linkedContainer(){
+  if(window.location?.hash!=='#containers')return null;
+  const values=new URLSearchParams(window.location.search).getAll('container');
+  if(!values.length)return null;
+  return values.length===1&&fullID.test(values[0])?values[0]:'';
+}
+function clearContainerLink(){
+  if(!window.location?.search)return;
+  const url=new URL(window.location.href);
+  if(!url.searchParams.has('container'))return;
+  url.searchParams.delete('container');
+  window.history.replaceState(window.history.state,'',url);
+}
+$('containerSearch').addEventListener('input',clearContainerLink);
+$('containerFilter').addEventListener('change',clearContainerLink);
 const pager=directoryPager('container',renderContainers,$('managedContainerRows'));
+$('managedResultCount').addEventListener('click',event=>{
+  if(!event.target.closest('[data-show-all]'))return;
+  clearContainerLink();
+  Motion.reflow($('managedContainerRows'),renderContainers);
+  $('containerSearch').focus();
+});
 function containerControls(){
   document.querySelectorAll('.container-heading button, #page-containers button:not([data-prev],[data-next]), #page-containers form input, #page-containers select, #containerActionDialog button, #containerActionDialog input, #containerPermissionDialog button, #containerPermissionDialog input')
     .forEach(el=>el.disabled=containerView.busy);
@@ -150,29 +172,39 @@ function managedRow(c,open){
     </div></div>
   </details>`;
 }
+function emptyMessage(target,total){
+  if(target==='')return '容器链接中的 ID 无效，请从使用者容器重新进入。';
+  if(target!==null)return '找不到指定的已接管容器。该容器可能已删除或已解除接管。';
+  return total?'没有匹配的容器，请调整筛选或搜索条件。':'尚无管理记录。';
+}
 function renderContainers(){
   const data=containerView.data;if(!data)return;
   const list=$('managedContainerRows');
   const active=list.querySelector('details[open]:not(:has(> [inert]))');
+  const target=linkedContainer();
   const query=$('containerSearch').value.trim().toLowerCase(),filter=pager.filter;
   const counts={running:0,exited:0,other:0};
   const rows=data.managed.filter(c=>{
     const status=['running','exited'].includes(c.state)?c.state:'other';
     counts[status]++;
+    if(target!==null)return target!==''&&c.id===target;
     if(filter!=='all'&&status!==filter)return false;
+    if(fullID.test(query))return c.id===query;
     return [c.owner||'未指定使用者 未归属',c.name,c.id,c.spec.image,c.spec.port].join(' ').toLowerCase().includes(query);
   });
-  $('managedResultCount').hidden=!query;
-  $('managedResultCount').textContent=`${rows.length} / ${filter==='all'?data.managed.length:counts[filter]} 个容器`;
+  const result=$('managedResultCount');
+  result.hidden=!query&&target===null;
+  result.textContent=`${rows.length} / ${filter==='all'?data.managed.length:counts[filter]} 个容器`;
+  if(target!==null)result.insertAdjacentHTML('beforeend',' <button type="button" data-show-all>查看全部容器</button>');
   $('managedCount').textContent=data.managed.length;
   $('managedRunning').textContent=counts.running;
   $('managedStopped').textContent=counts.exited;
   $('managedOther').textContent=counts.other;
-  const empty=data.managed.length?'没有匹配的容器，请调整筛选或搜索条件。':'尚无管理记录。';
+  const empty=emptyMessage(target,data.managed.length);
   const items=pager.slice(rows.sort((a,b)=>(sshPort(a)??Infinity)-(sshPort(b)??Infinity)));
   list.innerHTML=items.length?`<div class="managed-root">
     <svg aria-hidden="true"><use href="#container-box"/></svg>SSH 端口配置 ${esc(data.ssh_host||'')}
-  </div>${items.map(c=>managedRow(c,active?.dataset?.id===c.id)).join('')}`:`<p class="empty">${empty}</p>`;
+  </div>${items.map(c=>managedRow(c,(target??active?.dataset?.id)===c.id)).join('')}`:`<p class="empty">${empty}</p>`;
   const selected=list.querySelector('details[open]');
   if(active?.hasAttribute?.('data-preview'))selected?.setAttribute('data-preview','');
   if(active?.lastElementChild?.scrollTop&&selected)selected.lastElementChild.scrollTop=active.lastElementChild.scrollTop;
@@ -224,7 +256,14 @@ function resetContainers(){
   for(const id of ['managedCount','managedRunning','managedStopped','managedOther'])$(id).textContent='';
   $('containerSettingsForm').reset();showCreate(false);
 }
-window.ContainersUI={reset:resetContainers,open(){containerTask(async generation=>{
+window.ContainersUI={reset:resetContainers,leave(){
+  if(window.location?.hash!=='#containers')clearContainerLink();
+},open(){containerTask(async generation=>{
+  if(linkedContainer()!==null){
+    pager.reset();
+    $('managedContainerRows').innerHTML='';
+    $('managedResultCount').hidden=true;
+  }
   await refreshContainers();
   if(generation!==platform.generation)return;
   if(platform.user?.role==='admin'){

@@ -149,6 +149,7 @@ def check_source_branches(page,disk):
     center=page.locator('.usage-focus')
     host=keys.filter(has_text='Host')
     expect(page.locator('[data-branch]')).to_have_count(4)
+    expect(page.locator('.usage-scope')).to_be_visible()
     host.focus()
     check_guide(page)
     expect(center.locator('strong')).to_have_text('600 B')
@@ -166,6 +167,7 @@ def check_source_branches(page,disk):
     expect(host).to_be_focused()
     page.keyboard.press('Enter')
     expect(page.locator('[data-slot=heading]')).to_have_text('Host · 用量明细')
+    expect(page.locator('.usage-scope')).to_be_hidden()
     source=keys.filter(has_text='镜像与卷')
     expect(source).to_be_focused()
     expect(source.locator('strong')).to_have_text('50 B')
@@ -198,6 +200,7 @@ def check_touch_source(browser,url):
             return [p.x,p.y,document.elementFromPoint(p.x,p.y)===el];
         }""")
         assert point[2],point
+        expect(page.locator('.usage-scope')).to_be_in_viewport()
         page.touchscreen.tap(point[0],point[1])
         expect(page.locator('[data-slot=heading]')).to_have_text('Host · 用量明细')
         expect(page.locator('.usage-key').filter(has_text='旧系统交换文件')).to_be_focused()

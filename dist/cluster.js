@@ -520,13 +520,16 @@ function allocationNode(node,index,commonName,current){
   const id=esc(node.id),name=esc(node.name),stamp=items[0]?.observed_at;
   const multiple=node.containers.length>1;
   const shared=multiple&&stamp&&node.containers.every(c=>c.observed_at===stamp);
+  const direct=!multiple&&items[0]?.managed;
+  const query=direct?`?container=${encodeURIComponent(items[0].id)}`:'';
+  const hint=direct?'查看此容器':'查看节点全部已接管容器';
   const link=`<th scope="rowgroup" rowspan="${items.length}">
-    <a data-open-node="${id}" href="/nodes/${id}/#containers">${name} <span aria-hidden="true">↗</span></a>
+    <a data-open-node="${id}" href="/nodes/${id}/${query}#containers" title="${hint}">${name} <span aria-hidden="true">↗</span></a>
     <small>${node.containers.length} 个容器</small>${shared?observedTime(stamp):''}</th>`;
   return `<tbody class="allocation-node${multiple?' multiple':''}" data-node="${id}" data-page-index="${page}" ${current?'data-current':''}>
     ${items.map((c,i)=>`<tr>${i===0?link:''}
       <td>${commonName?'':`<strong>${esc(c.name)}</strong>`}${containerIdentifier(c.id)}</td>
-      <td>${c.managed?'已接管':'Docker'}</td>
+      <td>${c.managed?'已接管':'Docker · 未接管'}</td>
       <td>${containerStatus(c.state)}${shared?'':observedTime(c.observed_at)}</td>
     </tr>`).join('')}
     ${pages===1?'':`<tr class="allocation-pagination"><td colspan="4">
