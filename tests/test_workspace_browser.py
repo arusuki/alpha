@@ -131,9 +131,14 @@ try:
         rows.first.locator('summary').press('Enter')
         expect(rows.first.locator('[data-container-action=stop]')).to_be_visible()
         expect(rows.first.locator('[data-container-action=delete]')).to_have_count(0)
-        expect(rows.first.locator('dl')).to_contain_text('ssh -p 2200 root@host.example')
+        expect(rows.first.locator('.managed-access')).to_contain_text('ssh -p 2200 root@host.example')
         rows.first.locator('[data-copy-ssh]').click()
-        expect(rows.first.locator('[role=status]')).to_have_text('已复制')
+        expect(rows.first.locator('.managed-access [role=status]')).to_have_text('已复制')
+        assert rows.first.locator('[data-container-action=stop]').bounding_box()['y'] < rows.first.locator('.container-id').bounding_box()['y']
+        page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
+        rows.first.locator('[data-copy-id]').click()
+        expect(rows.first.locator('.container-id [role=status]')).to_have_text('已复制')
+        assert page.evaluate('window.lastCopy') == managed[0]['id']
         page.locator('#containersRefresh').click()
         expect(page.locator('#containersRefresh')).to_be_enabled()
         expect(rows.first).to_have_attribute('open', '')
@@ -241,14 +246,22 @@ try:
         page.set_viewport_size(dict(width=390, height=844))
         assert page.locator('#page-dashboard').evaluate('(e) => getComputedStyle(e).animationName') == 'none'
         for module in ['dashboard', 'overview', 'containers', 'processes']:
+            expect(page.locator('#platformNav')).to_be_hidden()
+            expect(page.locator('#nodeContext a')).to_be_visible()
+            page.locator('#controlMenu').click()
             page.locator('.platform-nav [data-page=' + module + ']').click()
+            expect(page.locator('#platformNav')).to_be_hidden()
+            if module == 'containers':
+                assert page.locator('#managedContainerRows').bounding_box()['y'] <= 305
             if module == 'overview':
                 page.wait_for_selector('#onlineStorage [data-slot=partitions] button')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), module
             page.screenshot(path='/tmp/project-alpha-' + module + '-mobile.png', full_page=True, animations='disabled')
+        page.locator('#controlMenu').click()
         page.locator('.platform-nav [data-page=overview]').click()
 
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#controlMenu').click()
         page.locator('#logoutButton').click()
         page.locator('#authUsername').fill('reader')
         page.locator('#authPassword').fill('test-password')
@@ -261,6 +274,7 @@ try:
         expect(page.locator('#containerCreateToggle')).to_be_hidden()
         expect(page.locator('#containerSearch')).to_have_value('')
         expect(page.locator('#managedContainerRows [data-container-action]')).to_have_count(0)
+        page.locator('#controlMenu').click()
         page.locator('.platform-nav [data-page=dashboard]').click()
         unavailable = True
         page.locator('.module-process').click()
@@ -272,6 +286,7 @@ try:
         page.wait_for_function('processView.data !== null')
         assert page.locator('#processWorkspace').is_visible()
 
+        page.locator('#controlMenu').click()
         page.locator('#logoutButton').click()
         page.locator('#authUsername').fill('admin')
         page.locator('#authPassword').fill('test-password')

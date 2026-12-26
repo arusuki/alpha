@@ -49,3 +49,18 @@ const containerStates={
 function containerStatus(state){
   return `<span class="container-state" data-state="${esc(state)}">${esc(containerStates[state]||state||'状态未知')}</span>`;
 }
+
+function containerIdentifier(id){
+  return `<span class="container-id">
+    <code title="${esc(id)}">${esc(id)}</code>
+    <button type="button" data-copy-id="${esc(id)}" aria-label="复制容器 ID">复制 ID</button>
+    <span role="status"></span>
+  </span>`;
+}
+async function copyContainerText(event){
+  const button=event.target.closest('[data-copy-ssh],[data-copy-id]');
+  if(!button)return;
+  const status=button.nextElementSibling;
+  try{await AlphaClipboard.writeText(button.previousElementSibling.textContent);status.textContent='已复制';}
+  catch{status.textContent='复制失败，请手动复制。';}
+}

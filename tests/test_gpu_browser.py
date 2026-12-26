@@ -161,6 +161,7 @@ with sync_playwright() as p:
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_selector('#gpuEmpty',state='visible')
     assert page.locator('.gpu-card').count()==0
+    page.locator('#controlMenu').click()
     page.get_by_role('button',name='总面板',exact=True).click()
     page.wait_for_timeout(100)
     n=len(calls)

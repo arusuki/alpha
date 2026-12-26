@@ -40,7 +40,7 @@ async function enter(session,restorePage=true) {
   platform.generation++;
   Object.assign(platform,{user:session.user,csrf:session.csrf,poll:null});
   $('authPanel').hidden=true;$('console').hidden=false;$('sessionControls').hidden=false;
-  $('sessionUser').textContent=`${session.user.username} · ${session.user.role==='admin'?'管理员':'只读'}`;
+  $('sessionUser').textContent=`${session.user.username}\n${session.user.role==='admin'?'管理员':'只读'}`;
   document.querySelectorAll('[data-admin]').forEach(e=>e.hidden=session.user.role!=='admin');
   window.AuthUI?.hide();
   message('');

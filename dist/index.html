@@ -62,10 +62,9 @@
 </section>
 <main id="console" class="app-shell" hidden>
   <aside class="sidebar">
-    <a class="brand" href="/" aria-label="project alpha 首页">project <b>alpha</b><span class="alpha-mark" aria-hidden="true">α</span></a>
-    <span class="nav-label">工作空间 <span class="nav-caption">WORKSPACE</span></span>
+    <a class="brand" href="/" aria-label="project alpha 首页">project <b>alpha</b></a>
     <div id="nodeContext" class="node-context" hidden><a href="/">← 返回集群</a><strong id="nodeContextName"></strong><small id="nodeContextStatus" role="status"></small></div>
-    <button type="button" id="controlMenu" aria-controls="platformNav" aria-expanded="false"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>菜单</button>
+    <button type="button" id="controlMenu" aria-controls="platformNav sessionControls" aria-expanded="false"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>菜单</button>
     <nav class="platform-nav" id="platformNav" aria-label="平台导航">
       <span class="control-group">集群管理</span>
       <button data-page="cluster" data-control-only hidden><svg class="ui-icon" aria-hidden="true"><use href="#icon-dashboard"/></svg>集群总控</button>
@@ -85,8 +84,7 @@
       <button data-page="update-settings" data-admin hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6M12 16V8m-3 3 3-3 3 3"/></svg>更新设置</button>
       <button class="account-nav" data-page="settings"><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>设置</button>
     </nav>
-    <div class="sidebar-note"><span class="status-dot"></span><span>集群管理<small>存储 · 进程 · 容器</small></span></div>
-    <div class="sidebar-bottom"><span class="nav-label">当前账号</span><div id="sessionControls" hidden><span id="sessionUser"></span><div class="session-actions"><button id="logoutButton">退出登录 ↗</button></div></div><p>project alpha <span>/ 主机工作台</span></p></div>
+    <div class="sidebar-bottom"><div id="sessionControls" hidden><span id="sessionUser"></span><div class="session-actions"><button id="logoutButton">退出登录 ↗</button></div></div></div>
   </aside>
   <div class="main-content">
     <div class="workspace-topbar"><span>工作空间 <span aria-hidden="true">/</span> <strong id="moduleCrumb">总面板</strong></span><span id="workspaceDate"></span></div>
@@ -103,7 +101,7 @@
         <div>
           <h1 id="clusterTitle" tabindex="-1">集群总控</h1>
           <div class="cluster-connection">
-            <span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span>
+            <span class="status-dot"></span><span id="clusterHealth" role="status">正在连接集群…</span><span id="clusterChecked"></span>
             <button id="clusterRefresh" type="button" aria-label="刷新状态" title="刷新状态">
               <svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-2 8M20 4v6h-6"/></svg><span>刷新状态</span>
             </button>
@@ -112,10 +110,10 @@
         <button id="clusterInvite" class="primary" type="button" hidden><svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-1 1M14 11a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l1-1"/></svg>创建邀请链接</button>
       </header>
       <div class="cluster-stats" aria-label="集群概览">
-        <article><span>在线节点</span><strong id="clusterOnline">—</strong></article>
-        <article><span>容器记录</span><strong id="clusterContainers">—</strong></article>
-        <article><span>有容器的使用者</span><strong id="clusterOwners">—</strong></article>
-        <article><span>未关联成员的容器</span><strong id="clusterUnassigned">—</strong></article>
+        <article><span>在线节点</span><div><strong id="clusterOnline">—</strong><small>台</small></div></article>
+        <article><span>容器总数</span><div><strong id="clusterContainers">—</strong><small>个</small></div></article>
+        <article><span>有容器的使用者</span><div><strong id="clusterOwners">—</strong><small>人</small></div></article>
+        <article><span>未关联成员的容器</span><div><strong id="clusterUnassigned">—</strong><small>个</small></div></article>
       </div>
       <p id="clusterError" class="error-text" role="alert"></p><p id="clusterPartial" class="cluster-notice" hidden></p>
       <div class="cluster-toolbar">
@@ -134,15 +132,14 @@
         </div>
       </div>
       <div id="clusterNodes" class="cluster-nodes" aria-busy="true"><p class="cluster-empty">正在读取节点…</p></div>
-      <div class="cluster-directory-foot"><span id="clusterChecked">正在获取节点状态…</span><span>选择节点，进入详细管理 <span aria-hidden="true">↗</span></span></div>
     </section>
     <section id="page-allocations" class="platform-page" hidden>
       <div class="allocation-metrics" aria-label="容器分配概览">
-        <div><span>容器总数</span><strong id="allocationContainerCount">—</strong></div>
-        <div><span>已关联成员</span><strong id="allocationAssigned">—</strong></div>
-        <div><span>未关联成员</span><strong id="allocationUnassignedCount">—</strong></div>
-        <div><span>有容器的使用者</span><strong id="allocationOwnerCount">—</strong></div>
-        <div><span>可用计算节点</span><strong id="allocationNodeCount">—</strong></div>
+        <div><span>容器总数</span><div><strong id="allocationContainerCount">—</strong><small>个</small></div></div>
+        <div><span>已关联成员</span><div><strong id="allocationAssigned">—</strong><small>个容器</small></div></div>
+        <div><span>未关联成员</span><div><strong id="allocationUnassignedCount">—</strong><small>个容器</small></div></div>
+        <div><span>有容器的使用者</span><div><strong id="allocationOwnerCount">—</strong><small>人</small></div></div>
+        <div><span>可用计算节点</span><div><strong id="allocationNodeCount">—</strong><small>台</small></div></div>
       </div>
       <div class="directory-tools">
         <fieldset id="allocationFilter" class="directory-filter" aria-label="按归属筛选">
@@ -152,7 +149,7 @@
         </fieldset>
         <span id="allocationResultCount" role="status" class="directory-count"></span>
         <label class="cluster-search"><svg class="ui-icon" aria-hidden="true"><use href="#icon-search"/></svg>
-          <span class="sr-only">查找使用者或容器</span><input id="allocationSearch" type="search" placeholder="使用者、节点、容器名或 ID">
+          <span class="sr-only">查找使用者或容器</span><input id="allocationSearch" type="search" placeholder="使用者或容器" title="按使用者、节点、容器名或 ID 搜索">
         </label>
       </div>
       <div class="container-directory">
@@ -477,7 +474,6 @@ proxy-groups:
   <div id="processEmpty" class="first-scan" hidden><div class="empty-symbol"><svg class="ui-icon" aria-hidden="true"><use href="#icon-process"/></svg></div><h2 id="processEmptyTitle">暂未观测到活动进程</h2><p id="processEmptyHint">连接进程监控后，容器与进程关系会显示在这里。</p><button id="processRetry">重新连接</button></div>
   <div id="processWorkspace" class="process-workspace" hidden><aside class="panel process-containers"><div class="panel-heading"><h2>容器列表</h2><span id="processGroupCount" class="count-label"></span></div><div id="processContainers"></div></aside><section class="panel process-tree-panel"><div class="panel-heading"><div><span class="eyebrow">PROCESS TREE</span><h2 id="processTreeTitle">活动进程</h2><small id="processTreeID" class="process-container-id"></small><p id="processTreeHint"></p></div><button id="processExpand">展开全部</button></div><div class="table-scroll"><table class="process-table"><thead><tr><th>进程 / 命令行</th><th>PID</th><th>UID</th><th>启动时间</th></tr></thead><tbody id="processTree"></tbody></table></div><p id="processTreeFoot" class="table-note"></p></section></div>
  </section>
-    <footer><span>project alpha <span class="footer-separator">/</span> 主机工作台</span><span>Linux 主机管理</span></footer>
   </div>
 </main>
 <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>

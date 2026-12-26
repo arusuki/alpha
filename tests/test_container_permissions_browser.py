@@ -88,6 +88,18 @@ try:
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         assert actions == ['docker_group', 'docker_group', 'directory']
+        permissions.update(group_error='账号不可解析', sudo_error='无法验证 sudo')
+        page.locator('#containerPermissionsRefresh').click()
+        page.wait_for_function('document.querySelector("#containerSudoStatus").textContent==="无法验证 sudo"')
+        assert page.locator('#containerGroupStatus').inner_text() == '账号不可解析'
+        assert 'socket permission denied' in page.locator('#containerDockerStatus').inner_text()
+        assert page.locator('#containerDirectoryRepair').is_disabled()
+        page.route('**/api/containers/permissions', lambda route: route.fulfill(status=500, json=dict(error='节点检查中断')))
+        page.locator('#containerPermissionsRefresh').click()
+        page.wait_for_function('document.querySelector("#containerPermissionError").textContent==="节点检查中断"')
+        assert page.locator('#containersError').inner_text() == ''
+        assert page.locator('#containerSudoStatus').inner_text() == ''
+        assert page.locator('#containerDockerStatus').inner_text() == ''
         assert not errors, errors
         browser.close()
         print('Container permissions browser checks passed: node scope, password cleanup, failure retry, group restart and ACL repair.')

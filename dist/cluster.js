@@ -1,6 +1,6 @@
 'use strict';
 (()=>{
-const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
+const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',expandedNodes:new Set(),shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
 const admin=()=>platform.user?.role==='admin';
 const nodeAvailable=n=>n.online&&(n.kind==='registry'||!!n.inventory);
 const allocations=directoryPager('allocation',renderAllocations);
@@ -40,10 +40,10 @@ function render(){
   const unavailable=data.nodes.filter(n=>!nodeAvailable(n)).length;
   $('clusterOwners').textContent=owners;
   $('clusterUnassigned').textContent=unassigned;
-  $('clusterNodeCount').textContent=String(data.nodes.length).padStart(2,'0');
+  $('clusterNodeCount').textContent=data.nodes.length;
   $('clusterHealth').textContent=!data.nodes.length?'等待第一个节点接入':unavailable?`${unavailable} 个节点暂时不可用`:'所有节点连接正常';
   $('clusterHealth').parentElement.dataset.state=!data.nodes.length?'empty':unavailable?'partial':'online';
-  $('clusterChecked').textContent=`检查于 ${dateTime(data.checked_at)}`;
+  $('clusterChecked').textContent=data.checked_at?new Date(data.checked_at*1000).toLocaleTimeString('zh-CN'):'';
   $('clusterPartial').hidden=!data.partial;
   $('clusterPartial').textContent='仅统计已读取的容器记录。请检查节点连接、业务协议和 Docker 状态。';
   renderNodes();
@@ -53,41 +53,171 @@ function render(){
   $('allocationNodeCount').textContent=data.nodes.filter(n=>n.kind==='worker'&&nodeAvailable(n)).length;
   $('allocationStatus').dataset.state=data.partial?'partial':'ready';
   const coverage=data.partial?'统计不完整，部分节点清单缺失':'计算节点统计完整';
-  $('allocationStatus').textContent=`${coverage} · ${dateTime(data.checked_at)}`;
+  $('allocationStatus').textContent=`${coverage} · ${$('clusterChecked').textContent||'—'}`;
+  $('allocationStatus').title=dateTime(data.checked_at);
   $('allocationAssigned').textContent=data.container_count-unassigned;
   renderAllocations();
 }
-function renderNodeDisks(inventory){
-  const disks=DiskCapacity.filesystems(inventory.filesystems||[]);
-  if(!disks.length)return '';
-  return `<section class="node-disks" aria-label="当前磁盘占用"><div class="node-resource-heading"><span>磁盘占用</span><small>在线容量</small></div>${disks.map(d=>{
-    const known=Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
-    const percent=known?100*d.used/d.total:0;
-    return `<div class="node-disk">
-      <div class="node-disk-label">
-      <span class="mono" title="${esc(d.mount)}">${esc(d.mount)}</span><strong>${known?percent.toFixed(1)+'%':'容量未知'}</strong></div>${known?`<div class="node-disk-track" role="meter" aria-label="${esc(d.mount)} 磁盘占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent.toFixed(1)}" aria-valuetext="${esc(fmt(d.used)+' / '+fmt(d.total))}"><i style="width:${percent}%"></i></div><small>已用 ${fmt(d.used)} / ${fmt(d.total)}</small>`:''}</div>`;
-  }).join('')}</section>`;
+function nodeLink(n,page,body,label){
+  const id=esc(n.id);
+  return `<a data-open-node="${id}" href="/nodes/${id}/#${page}" aria-label="${esc(label+' · '+n.name)}">${body}</a>`;
+}
+function knownDisk(d){
+  return Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
+}
+function renderNodeDisks(n,disks){
+  if(!disks.length)return '<span class="node-missing">分区未知</span>';
+  const highUsage=d=>knownDisk(d)&&d.used/d.total>=.9;
+  const priority=disks.length>3?[...disks].sort((a,b)=>highUsage(b)-highUsage(a)):disks;
+  const rows=priority.slice(0,3).map(d=>{
+    const known=knownDisk(d);
+    const percent=known?(100*d.used/d.total).toFixed(1):'';
+    const high=highUsage(d);
+    const mount=esc(d.mount),usage=known?`已用 ${fmt(d.used)} / ${fmt(d.total)}`:'容量未知';
+    return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${high?'high':'normal'}">
+      <code>${mount}</code>${known?`<span class="node-disk-track" role="meter" aria-label="${mount} 磁盘占用"
+        aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}${high?' · 占用超过或达到 90%':''}">
+        <i style="width:${percent}%"></i></span><b>${high?'! ':''}${percent}%</b>`:'<small>容量未知</small>'}
+    </span>`;
+  }).join('');
+  const more=disks.length>3?`<small>另有 ${disks.length-3} 个分区</small>`:'';
+  return `<section class="node-disks" aria-label="当前磁盘占用">
+    <span class="node-mobile-label">磁盘已用</span>${nodeLink(n,'overview',rows+more,'在线容量')}
+  </section>`;
+}
+function nodeGpuCard(node,d,unknown){
+  const state=unknown?'unknown':d.state;
+  const status={idle:'无进程使用',busy:'有进程使用',unknown:'状态未知'}[state];
+  const owners=state==='busy'?` · ${d.process_count} 个进程 · ${d.owners.map(GPUUI.ownerLabel).join('、')}`:'';
+  const title=esc(`GPU ${d.index} · ${d.name} · ${status}${owners}`);
+  const valid=n=>Number.isFinite(n)&&n>=0;
+  const used=d.memory_used_mib,total=d.memory_total_mib;
+  const memory=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
+  const id=esc(node.id),key=esc(node.id+':'+d.uuid);
+  const href=`data-open-node="${id}" href="/nodes/${id}/#gpus"`;
+  return `<span class="node-gpu-cell">
+    <a class="node-gpu-icon gpu-occupancy" data-node-gpu="${key}" data-state="${esc(state)}"
+      ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}">${esc(d.index)}</a>
+    <span class="node-gpu-info">
+      <strong>GPU ${esc(d.index)} · ${esc(d.name)}</strong>
+      <span>${esc(status+owners)}</span>
+      <span id="gpu-memory-${key}">显存 ${memory}</span>
+      <a ${href} data-node-gpu-more="${key}">查看 GPU ↗</a>
+    </span>
+  </span>`;
 }
 function renderNodeGPUs(n){
   const {devices,unavailable:unknown,note}=GPUUI.view(n.inventory.gpu,state.refreshFailed?'刷新失败，状态待确认':!n.online?'节点离线':'');
   const busy=devices.filter(d=>d.state==='busy').length;
-  return `<section class="node-gpus" aria-label="GPU 使用情况"><div class="node-resource-heading"><span>GPU</span><small>${unknown?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU'}</small></div><div class="node-gpu-icons">${devices.map(d=>{
-    const status=d.state;
-    const description=unknown?'状态未知':status==='busy'?`有进程使用 · ${d.process_count} 个进程 · ${d.owners.map(GPUUI.ownerLabel).join('、')}`:'无进程使用';
-    const title=`GPU ${d.index} · ${d.name} · ${description}`;
-    return `<a class="node-gpu-icon gpu-occupancy" data-node-gpu="${esc(n.id+':'+d.uuid)}" data-state="${status}" data-open-node="${n.id}" href="/nodes/${n.id}/#gpus" title="${esc(title)}" aria-label="${esc(title)}"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M8 2v3m8-3v3M8 19v3m8-3v3M2 8h3m-3 8h3M19 8h3m-3 8h3"/></svg><span>${esc(d.index)}</span></a>`;
-  }).join('')}</div>${devices.length&&!unknown?'<p class="node-gpu-legend"><span class="gpu-occupancy" data-state="idle">绿色 · 无进程</span><span class="gpu-occupancy" data-state="busy">橘色 · 有进程</span></p>':''}${note?`<p class="node-resource-note">${esc(note)}</p>`:''}</section>`;
+  const summary=unknown?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU';
+  const icons=devices.map(d=>nodeGpuCard(n,d,unknown)).join('');
+  return `<section class="node-gpus" aria-label="GPU 使用情况">
+    <span class="node-gpu-total"><span class="node-mobile-label">GPU </span>${summary}</span>
+    <span class="node-gpu-icons">${icons}</span>${note?`<small>${esc(note)}</small>`:''}
+  </section>`;
 }
-function renderNodeServices(n){
+function nodeServices(n){
   const unavailable=state.refreshFailed?'刷新失败，状态待确认':!n.online?'节点离线，状态未知':!n.inventory?'节点详情不可用':'';
   const services=n.inventory?.services||[];
+  const names={tetragon:'Tetragon','dram-bw':'DRAM 带宽','rootless-docker':'Rootless Docker'};
   const labels={...containerStates,missing:'未部署'};
-  return `<section class="node-services" aria-label="节点服务状态"><div class="node-resource-heading"><span>节点服务</span>${admin()?`<a data-open-node="${esc(n.id)}" href="/nodes/${esc(n.id)}/#services">管理服务 ↗</a>`:'<small>容器运行状态</small>'}</div>${['tetragon','dram-bw','rootless-docker'].map(name=>{
-    const service=services.find(s=>s.name===name);
+  let running=0;
+  const details=Object.entries(names).map(([key,name])=>{
+    const service=services.find(s=>s.name===key);
     const status=unavailable?'unknown':service?.state||'unknown';
+    if(status==='running')running++;
     const detail=unavailable||service?.detail||'';
-    return `<div class="node-service" data-service="${name}" data-state="${esc(status)}"><div><strong>${({tetragon:'Tetragon','dram-bw':'DRAM 带宽','rootless-docker':'Rootless Docker'})[name]}</strong><span>${esc(labels[status]||status)}</span></div>${detail?`<p>${esc(detail)}</p>`:''}${service?.checked_at?`<small>检查于 ${esc(dateTime(service.checked_at))}</small>`:''}</div>`;
-  }).join('')}</section>`;
+    return `<div class="node-service" data-service="${key}" data-state="${esc(status)}">
+      <strong>${name}</strong><span>${esc(labels[status]||status)}</span>
+      ${detail?`<p>${esc(detail)}</p>`:''}
+      ${service?.checked_at?`<small>检查于 ${esc(dateTime(service.checked_at))}</small>`:''}
+    </div>`;
+  }).join('');
+  const total=Object.keys(names).length;
+  const health=unavailable?'unknown':running===total?'ready':'partial';
+  const count=unavailable?'状态未知':`${running} / ${total} 运行`;
+  const label=`<span class="node-service-status" data-health="${health}">${count}</span>`;
+  return {
+    summary:`<div class="node-service-health"><span class="node-mobile-label">服务</span>${admin()?nodeLink(n,'services',label,'管理服务'):label}</div>`,
+    details:`<section class="node-services" aria-label="节点服务状态"><h4>节点服务</h4>${details}</section>`
+  };
+}
+function nodeTools(n){
+  const open=state.expandedNodes.has(n.id),id=esc(n.id);
+  return `<div class="node-tools">${reconnectButton(n)}
+    <button class="node-toggle" data-toggle-node="${id}" aria-expanded="${open}" aria-controls="node-extra-${id}" aria-label="${esc(n.name)} 详情">
+      详情 <span aria-hidden="true">›</span>
+    </button>
+  </div>`;
+}
+function nodeDetails(n,info,services=''){
+  const id=esc(n.id),name=esc(n.name);
+  return `<div class="node-extra" id="node-extra-${id}" ${state.expandedNodes.has(n.id)?'':'hidden'}>
+    <dl class="node-details"><div><dt>服务地址</dt><dd>${esc(n.url)}</dd></div>${info}</dl>
+    ${services}
+    ${admin()?`<div class="node-actions">
+      ${n.kind==='worker'?`${nodeLink(n,'overview','在线容量 ↗','在线容量')}${nodeLink(n,'services','管理服务 ↗','管理服务')}<button data-page="update-settings" data-node-update="${id}">更新设置</button>`:''}
+      <button data-edit-node="${id}" aria-label="编辑节点 ${name}">编辑</button>
+      <button class="danger" data-remove-node="${id}" aria-label="移除节点 ${name}">移除</button>
+    </div>`:''}
+  </div>`;
+}
+function workerNode(n){
+  const v=n.inventory,disks=DiskCapacity.filesystems(v?.filesystems||[]);
+  const services=nodeServices(n),owners=v?new Set(v.containers.map(c=>c.owner).filter(Boolean)).size:0;
+  const observed=v?.observed_at?new Date(v.observed_at).toLocaleString('zh-CN'):'尚未获取节点状态';
+  const status=state.refreshFailed?'状态未知':!n.online?'离线':!v?'详情不可用':'在线';
+  const failure=state.reconnectErrors.get(n.id)||n.error||v?.docker_error;
+  const details=`<div><dt>内网 IP</dt><dd>${esc(n.internal_ip||'—')}</dd></div>
+    <div><dt>主机</dt><dd>${esc(v?.host||'尚未获取')}</dd></div>
+    <div><dt>未关联成员的容器</dt><dd>${v?v.containers.filter(c=>!c.owner).length:'—'}</dd></div>
+    <div><dt>最近读取</dt><dd>${esc(observed)}</dd></div>
+    ${disks.map(d=>`<div><dt>${esc(d.mount)}</dt><dd>${knownDisk(d)?`已用 ${fmt(d.used)} / ${fmt(d.total)}`:'容量未知'}</dd></div>`).join('')}`;
+  return `<article class="node-card ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
+    <div class="node-summary worker-grid">
+      <div class="node-identity">
+        <a class="node-open" data-open-node="${esc(n.id)}" href="/nodes/${esc(n.id)}/" aria-label="进入节点 ${esc(n.name)}">
+          <h3>${esc(n.name)}</h3><span aria-hidden="true">↗</span>
+        </a>
+        <span class="node-status">${status}</span>
+      </div>
+      <div class="node-metrics"><span><strong>${v?v.containers.length:'—'}</strong> 个容器</span>
+        <span><strong>${v?owners:'—'}</strong> 人</span></div>
+      ${v?renderNodeGPUs(n)+renderNodeDisks(n,disks):'<span class="node-missing" data-empty>暂时无法读取资源</span>'}
+      ${services.summary}${nodeTools(n)}
+    </div>
+    ${failure?`<p class="node-unavailable">${esc(failure)}</p>`:''}
+    ${nodeDetails(n,details,services.details)}
+  </article>`;
+}
+function registryNode(n){
+  const connection=n.connection;
+  const error=state.reconnectErrors.get(n.id)||n.error;
+  const status=n.online?'已连接':({connecting:'连接中',reconnecting:'重连中',disconnected:'未连接'}[connection?.state]||'未连接');
+  const details=`<div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div>
+    <div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div>`;
+  return `<article class="node-card registry-node ${nodeAvailable(n)&&!state.refreshFailed?'':'node-offline'}">
+    <div class="node-summary registry-grid">
+      <div class="node-identity"><h3>${esc(n.name)}</h3><span class="node-status">${state.refreshFailed?'状态未知':status}</span></div>
+      <div class="registry-address"><span>注册入口 · REGISTRY</span><small>${esc(n.url)}</small></div>
+      <span class="registry-seen">${connection?.last_seen?'最近通信 · '+esc(dateTime(connection.last_seen)):'正在等待连接确认'}</span>
+      ${admin()?`<button class="registry-invite" data-share-registry="${esc(n.id)}" aria-label="为${esc(n.name)}创建邀请链接">邀请链接 ↗</button>`:''}
+      ${nodeTools(n)}
+    </div>
+    ${error?`<p class="node-unavailable">${esc(error)}</p>`:''}
+    ${nodeDetails(n,details)}
+  </article>`;
+}
+function nodeDirectory(nodes){
+  const workers=nodes.filter(n=>n.kind!=='registry');
+  const registries=nodes.filter(n=>n.kind==='registry');
+  const heading=`<div class="node-columns worker-grid" aria-hidden="true">
+    <span>计算节点</span><span>容器与使用者</span>
+    <span>GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
+    <span>磁盘已用</span><span>节点服务</span>
+  </div>`;
+  return (workers.length?`<section class="node-directory" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
+    (registries.length?`<section class="node-directory" aria-label="注册入口">${registries.map(registryNode).join('')}</section>`:'');
 }
 function renderNodes(){
   const data=state.data;if(!data)return;
@@ -95,65 +225,20 @@ function renderNodes(){
   const query=$('clusterSearch').value.trim().toLowerCase();
   const nodes=data.nodes.filter(n=>(state.filter==='all'||nodeAvailable(n)===(state.filter==='online'))&&(!query||[n.name,n.url,n.internal_ip,n.kind,n.inventory?.host].join(' ').toLowerCase().includes(query)));
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter===state.filter)));
-  const html=nodes.map(n=>{
-    if(n.kind==='registry')return renderRegistryNode(n,data.nodes.indexOf(n)+1);
-    const inventory=n.inventory;
-    const owners=inventory?new Set(inventory.containers.map(c=>c.owner).filter(Boolean)).size:0;
-    const observed=inventory?.observed_at?new Date(inventory.observed_at).toLocaleString('zh-CN'):'';
-    return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}">
-      <div class="node-card-heading">
-      <span class="node-index">${String(data.nodes.indexOf(n)+1).padStart(2,'0')} / WORKER</span>
-      <span class="node-status"><i></i>${!n.online?'离线':!inventory?'详情不可用':'在线'}</span></div>
-      <h3>${esc(n.name)}</h3>
-      <p class="mono node-address">${esc(n.url)}</p>
-      <p class="mono node-address">内网 IP · ${esc(n.internal_ip)}</p>
-      <div class="node-metrics">
-      <div><strong>
-      ${inventory?inventory.containers.length:'—'}</strong>
-      <span>容器记录</span></div>
-      <div><strong>
-      ${inventory?owners:'—'}</strong>
-      <span>有容器的使用者</span></div>
-      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-storage"/></svg></div>
-      ${renderNodeServices(n)}${inventory?`${renderNodeDisks(inventory)}${renderNodeGPUs(n)}<dl class="node-details">
-      <div><dt>未关联成员的容器</dt><dd>${inventory.containers.filter(c=>!c.owner).length}</dd></div>
-      <div><dt>主机</dt><dd>${esc(inventory.host||'尚未获取')}</dd></div>
-      </dl>
-      <p class="node-observed">${inventory.docker_error?esc(inventory.docker_error):observed?'最近读取 · '+esc(observed):'尚未获取节点状态'}</p>`:`<div class="node-unavailable"><strong>${n.online?'节点在线，详情暂不可用':'暂时无法连接此节点'}</strong><p>${esc(state.reconnectErrors.get(n.id)||n.error)}</p></div>`}<div class="node-actions">
-      <a class="node-open" data-open-node="${n.id}" href="/nodes/${n.id}/" aria-label="进入节点 ${esc(n.name)}">进入节点 <span aria-hidden="true">↗</span></a>${admin()?`<a data-open-node="${n.id}" href="/nodes/${n.id}/#overview">在线容量</a>
-      <button data-page="update-settings">更新设置</button>`:''}${reconnectButton(n)}${admin()?`<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
-      <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button>`:''}</div></article>`;
-  }).join('')||(!data.nodes.length?
-    `<div class="cluster-empty"><span class="empty-node-symbol" aria-hidden="true">＋</span><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:
+  const html=nodeDirectory(nodes)||(!data.nodes.length?
+    `<div class="cluster-empty"><h3>${admin()?'添加首个节点':'等待节点接入'}</h3><p>${admin()?'准备好节点地址和连接令牌。添加计算节点还需要内网 IP。':'管理员添加节点后即可查看。'}</p>${admin()?'<button class="primary" data-add-node>添加节点 ↗</button>':''}</div>`:
     '<div class="cluster-empty"><h3>没有匹配的节点</h3><p>试试其他名称、主机地址或连接状态。</p><button data-clear-nodes>清除筛选</button></div>');
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
   const active=document.activeElement;
-  const focus=container.contains(active)?['data-node-gpu','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'].map(attr=>[attr,active.getAttribute(attr)]).find(([,value])=>value!==null):null;
+  const keys=['data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
+  const focus=container.contains(active)&&keys.find(attr=>active.hasAttribute(attr));
   container.innerHTML=html;
   state.nodesHTML=html;
-  if(focus){const [attr,value]=focus;const target=[...container.querySelectorAll(`[${attr}]`)].find(el=>el.getAttribute(attr)===value);(target||$('clusterSearch')).focus({preventScroll:true});}
-}
-function renderRegistryNode(n,index){
-  const connection=n.connection;
-  const error=state.reconnectErrors.get(n.id)||n.error;
-  const status=n.online?'已连接':({connecting:'连接中',reconnecting:'重连中',disconnected:'未连接'}[connection?.state]||'未连接');
-  return `<article class="node-card ${nodeAvailable(n)?'':'node-offline'}">
-      <div class="node-card-heading">
-      <span class="node-index">${String(index).padStart(2,'0')} / REGISTRY</span>
-      <span class="node-status"><i></i>${status}</span></div>
-      <h3>${esc(n.name)}</h3>
-      <p class="mono node-address">${esc(n.url)}</p>
-      <div class="node-metrics">
-      <div><strong>注册入口</strong>
-      <span>由总控主动连接</span></div>
-      <svg class="node-symbol ui-icon" aria-hidden="true"><use href="#icon-user"/></svg></div>
-      ${admin()?`<button class="registry-invite" data-share-registry="${n.id}" aria-label="为${esc(n.name)}创建邀请链接">创建邀请链接 <span aria-hidden="true">↗</span></button>`:''}
-      <dl class="node-details">
-      <div><dt>连接令牌</dt><dd>•••••• · 已保存</dd></div>
-      <div><dt>最近连接</dt><dd>${connection?.connected_at?esc(dateTime(connection.connected_at)):'等待连接'}</dd></div></dl>${error?`<div class="node-unavailable"><p>${esc(error)}</p></div>`:''}<p class="node-observed">${connection?.last_seen?'最近通信 · '+esc(dateTime(connection.last_seen)):'正在等待连接确认'}</p>${admin()?`<div class="node-actions">
-      ${reconnectButton(n)}<button data-edit-node="${n.id}" aria-label="编辑节点 ${esc(n.name)}">编辑</button>
-      <button data-remove-node="${n.id}" aria-label="移除节点 ${esc(n.name)}">移除</button></div>`:''}</article>`;
+  if(focus){
+    const target=[...container.querySelectorAll(`[${focus}]`)].find(el=>el.getAttribute(focus)===active.getAttribute(focus));
+    (target||$('clusterSearch')).focus({preventScroll:true});
+  }
 }
 function reconnectButton(n){
   if(!admin()||(nodeAvailable(n)&&!state.reconnecting.has(n.id)))return '';
@@ -305,7 +390,7 @@ function allocationNode(node,index){
     <small>${node.containers.length} 个容器</small></th>`;
   return `<tbody class="allocation-node" data-node="${id}" data-page-index="${page}">
     ${items.map((c,i)=>`<tr>${i===0?link:''}
-      <td><strong>${esc(c.name)}</strong><code>${esc(c.id)}</code></td>
+      <td><strong>${esc(c.name)}</strong>${containerIdentifier(c.id)}</td>
       <td>${c.managed?'已接管':'Docker'}</td>
       <td>${containerStatus(c.state)}<small>${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td>
     </tr>`).join('')}
@@ -357,7 +442,7 @@ function allocationFocus(list){
   let target=`details[data-owner="${CSS.escape(row.dataset.owner)}"] `;
   const node=active.closest('[data-node]');
   if(node)target+=`[data-node="${CSS.escape(node.dataset.node)}"] `;
-  const key=['data-reset-member','data-delete-member','data-container-page'].find(attr=>active.hasAttribute(attr));
+  const key=['data-copy-id','data-reset-member','data-delete-member','data-container-page'].find(attr=>active.hasAttribute(attr));
   return target+(key?`[${key}="${CSS.escape(active.getAttribute(key))}"]`:active.localName);
 }
 function renderAllocations(){
@@ -378,6 +463,7 @@ function renderAllocations(){
   const count=data.members.filter(m=>m.username).length;
   const containerOnly=filter==='unassigned'||(!regular.length&&unassigned.length);
   const members=query?`${regular.length} / ${count}`:count;
+  $('allocationResultCount').hidden=!query&&filter==='all';
   $('allocationResultCount').textContent=containerOnly?`${unassigned[0]?.count||0} 个容器`:`${members} 名使用者`;
   const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
   container.innerHTML=allocations.slice(visible).map(m=>allocationRow(m,previous.get(m.username),!!query||filter==='unassigned')).join('')||
@@ -399,6 +485,7 @@ async function refresh(){
     $('clusterHealth').parentElement.dataset.state='partial';
     if(!state.data)$('clusterNodes').innerHTML='<div class="cluster-empty"><h3>暂时无法读取节点</h3><p>请使用「刷新状态」重新连接。</p></div>';
     $('allocationStatus').dataset.state='partial';
+    $('allocationStatus').title='';
     $('allocationStatus').textContent=(state.data?'刷新失败，以下为上次结果：':'无法读取统计：')+e.message;
   }}
   finally{if(epoch===state.epoch){state.pending=null;$('clusterNodes').setAttribute('aria-busy','false');$('clusterRefresh').disabled=false;$('allocationsRefresh').disabled=false;}}})();
@@ -439,6 +526,10 @@ async function connectNode(node,href){
 async function openNode(event){
   const link=event.target.closest('[data-open-node]');if(!link)return;
   event.preventDefault();
+  if(link.hasAttribute('data-node-gpu')&&event.detail&&matchMedia('(pointer:coarse), (max-width:850px)').matches){
+    link.focus({preventScroll:true});
+    return;
+  }
   const node=state.data?.nodes.find(n=>n.id===link.dataset.openNode);if(!node)return;
   link.setAttribute('aria-busy','true');
   try{await connectNode(node,link.href);}finally{link.removeAttribute('aria-busy');}
@@ -457,13 +548,13 @@ async function retryNode(){
 }
 window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   state.epoch++;state.opening=false;state.unavailableTarget=null;$('nodeUnavailableRetry').disabled=false;state.data=null;state.refreshFailed=false;state.pending=null;state.editing=null;state.removing=null;state.filter='all';state.nodesHTML='';busy(false);
-  state.reconnecting.clear();state.reconnectErrors.clear();
+  state.reconnecting.clear();state.reconnectErrors.clear();state.expandedNodes.clear();
   document.body.classList.remove('control-room');
   collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
   $('clusterSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
   for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationAssigned','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
-  $('allocationResultCount').textContent='';$('allocationStatus').textContent='';delete $('allocationStatus').dataset.state;
-  $('clusterHealth').textContent='正在连接集群…';$('clusterHealth').parentElement.dataset.state='empty';$('clusterChecked').textContent='正在获取节点状态…';
+  $('allocationResultCount').textContent='';$('allocationStatus').textContent='';$('allocationStatus').title='';delete $('allocationStatus').dataset.state;
+  $('clusterHealth').textContent='正在连接集群…';$('clusterHealth').parentElement.dataset.state='empty';$('clusterChecked').textContent='';
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter==='all')));
   resetShare();
   for(const id of ['nodeDialog','nodeRemoveDialog','nodeUnavailableDialog','registryShareDialog'])if($(id).open)$(id).close();
@@ -473,6 +564,7 @@ $('nodeUnavailableRetry').addEventListener('click',retryNode);
 $('nodeUnavailableClose').addEventListener('click',()=>$('nodeUnavailableDialog').close());
 $('clusterNodes').addEventListener('click',openNode);
 $('allocationRows').addEventListener('click',openNode);
+$('allocationRows').addEventListener('click',copyContainerText);
 $('allocationRows').addEventListener('click',event=>{
   const page=event.target.closest('[data-container-page]');
   if(page){
@@ -500,6 +592,14 @@ $('nodeCancel').addEventListener('click',()=>$('nodeDialog').close());
 $('nodeDialog').addEventListener('close',()=>{$('nodeToken').value='';});
 for(const id of ['nodeDialog','nodeRemoveDialog'])$(id).addEventListener('cancel',e=>{if(state.busy)e.preventDefault();});
 $('clusterNodes').addEventListener('click',e=>{
+  const toggle=e.target.closest('[data-toggle-node]');
+  if(toggle){
+    const id=toggle.dataset.toggleNode;
+    if(state.expandedNodes.has(id))state.expandedNodes.delete(id);
+    else state.expandedNodes.add(id);
+    renderNodes();
+    return;
+  }
   if(e.target.closest('[data-add-node]')){edit();return;}
   if(e.target.closest('[data-clear-nodes]')){state.filter='all';$('clusterSearch').value='';renderNodes();$('clusterSearch').focus();return;}
   const share=e.target.closest('[data-share-registry]');if(share){shareRegistry(share.dataset.shareRegistry);return;}

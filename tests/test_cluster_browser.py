@@ -327,6 +327,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'allocation mobile overflow'
             page.set_viewport_size(dict(width=1440, height=1000))
             page.locator('.platform-nav [data-page="cluster"]').click()
+            page.locator(f'[data-toggle-node="{second["id"]}"]').click()
             page.locator(f'[data-remove-node="{second["id"]}"]').click()
             page.locator('#nodeRemoveConfirm').click()
             expect(page.locator('#nodeRemoveDialog')).not_to_be_visible()

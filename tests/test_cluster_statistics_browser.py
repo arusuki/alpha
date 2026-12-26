@@ -44,7 +44,17 @@ try:
         expect(page.locator('#clusterOwners')).to_have_text('1')
         expect(page.locator('#clusterUnassigned')).to_have_text('18')
         expect(page.locator('.node-metrics strong').nth(1)).to_have_text('1')
+        toggle = page.locator('.node-toggle')
+        expect(page.locator('.node-extra')).to_be_hidden()
+        expect(page.locator('[data-remove-node]')).to_be_hidden()
+        toggle.press('Enter')
+        expect(page.locator('.node-details')).to_be_visible()
         expect(page.locator('.node-details')).to_contain_text('未关联成员的容器18')
+        page.evaluate('ClusterUI.refresh()')
+        expect(toggle).to_be_focused()
+        expect(toggle).to_have_attribute('aria-expanded','true')
+        toggle.click()
+        expect(page.locator('.node-extra')).to_be_hidden()
         expect(page.locator('.node-disks')).to_have_count(0)
         expect(page.locator('.node-gpus')).to_contain_text('未检测到 GPU')
         node['inventory']['filesystems'] = [dict(mount='/', fs='overlay', used=750, total=1000),
@@ -53,6 +63,7 @@ try:
         gpu = node['inventory']['gpu']
         gpu['devices'] = [dict(uuid=f'GPU-{i}', index=i, name='Test GPU', process_count=0 if i == 0 else 2,
                                owners=[] if i == 0 else ['alice', 'host:root'], state='idle' if i == 0 else 'busy') for i in range(8)]
+        gpu['devices'][1].update(memory_used_mib=1024, memory_total_mib=4096)
         gpu['devices'][2]['owners'] = ['<img src=x onerror=alert(1)>']
         page.locator('#clusterRefresh').click()
         expect(page.locator('.node-disk')).to_have_count(3)
@@ -62,22 +73,40 @@ try:
         expect(page.locator('.node-disks')).to_contain_text('容量未知')
         expect(page.locator('.node-gpu-icon[data-state="idle"]')).to_have_count(1)
         expect(page.locator('.node-gpu-icon[data-state="busy"]')).to_have_count(7)
-        expect(page.locator('.node-gpu-icon').nth(1)).to_have_attribute('title', 'GPU 1 · Test GPU · 有进程使用 · 2 个进程 · alice、宿主机 · root')
+        expect(page.locator('.node-gpu-icon').nth(1)).to_have_attribute('aria-label', 'GPU 1 · Test GPU · 有进程使用 · 2 个进程 · alice、宿主机 · root')
         expect(page.locator('.node-gpu-icon').first).to_have_attribute('href', f'/nodes/{node_id}/#gpus')
         expect(page.locator('.node-gpus img')).to_have_count(0)
+        assert page.locator('.node-card').bounding_box()['height'] < 160
         page.screenshot(path='/tmp/project-alpha-node-resources-desktop.png', full_page=True)
+        page.locator('.node-gpu-icon').nth(1).hover()
+        card = page.locator('.node-gpu-info').nth(1)
+        expect(card).to_be_visible()
+        expect(card).to_contain_text('alice、宿主机 · root')
+        expect(card).to_contain_text('1 GiB / 4 GiB')
+        page.mouse.move(0, 0)
+        page.locator('.node-gpu-icon').first.focus()
+        expect(page.locator('.node-gpu-info').first).to_contain_text('显存 未知')
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'node resources mobile overflow'
         page.screenshot(path='/tmp/project-alpha-node-resources-mobile.png', full_page=True)
+        page.locator('.node-gpu-icon').nth(1).click()
+        expect(card.locator('a')).to_be_visible()
+        expect(card.locator('a')).to_have_attribute('href', f'/nodes/{node_id}/#gpus')
         page.set_viewport_size(dict(width=1440, height=1080))
         page.locator('.node-gpu-icon').nth(1).focus()
+        node['inventory']['filesystems'].append(dict(mount='/almost-full', fs='ext4', used=950, total=1000))
         gpu['stale'] = True
         for device in gpu['devices']:
             device['state'] = 'unknown'
         page.evaluate('ClusterUI.refresh()')
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)
         expect(page.locator('.node-gpus')).to_contain_text('GPU 数据已过期')
+        expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('/almost-full')
+        expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('95.0%')
+        expect(page.locator('.node-disks')).to_contain_text('另有 1 个分区')
         expect(page.locator('.node-gpu-icon').nth(1)).to_be_focused()
+        expect(card).to_contain_text('显存 未知')
+        expect(card).not_to_contain_text('alice')
         gpu.update(stale=True, error='采集失败')
         page.locator('#clusterRefresh').click()
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)
@@ -104,6 +133,9 @@ try:
         expect(page.locator('#allocationRows > details')).to_have_count(2)
         expect(page.locator('#allocationRows')).not_to_contain_text('未登记使用者')
         expect(page.locator('#allocationAssigned')).to_have_text('1')
+        expect(page.locator('#allocationAssigned + small')).to_have_text('个容器')
+        expect(page.locator('#allocationUnassignedCount + small')).to_have_text('个容器')
+        expect(page.locator('#allocationOwnerCount + small')).to_have_text('人')
         expect(page.locator('#allocationStatus')).to_contain_text('计算节点统计完整')
         alice = page.locator('details[data-owner="alice"]')
         expect(alice.locator('summary')).to_contain_text('运行中')
@@ -111,6 +143,10 @@ try:
         expect(alice.locator('summary button')).to_have_count(0)
         alice.locator('summary').press('Enter')
         expect(alice.locator('[data-delete-member]')).to_be_visible()
+        page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
+        alice.locator('[data-copy-id]').click()
+        assert page.evaluate('window.lastCopy') == containers[0]['id']
+        alice.locator('summary').focus()
         page.evaluate('ClusterUI.refresh()')
         expect(alice.locator('summary')).to_be_focused()
         expect(alice).to_have_attribute('open', '')
@@ -143,6 +179,8 @@ try:
         page.locator('#allocationSearch').fill('')
         page.set_viewport_size(dict(width=390, height=844))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'allocation mobile overflow'
+        assert page.locator('#allocationRows').bounding_box()['y'] <= 305
+        expect(page.locator('#allocationResultCount')).to_be_hidden()
         page.screenshot(path='/tmp/project-alpha-statistics-mobile.png', full_page=True)
         page.set_viewport_size(dict(width=1440, height=1080))
         page.screenshot(path='/tmp/project-alpha-statistics.png', full_page=True)

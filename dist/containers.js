@@ -24,9 +24,17 @@ async function refreshPermissions(){
   const generation=platform.generation;
   containerView.permissions=null;containerControls();
   $('containerGroupStatus').textContent='正在检查…';$('containerDirectoryStatus').textContent='正在检查…';
+  $('containerDockerStatus').textContent='';$('containerSudoStatus').textContent='';
+  $('containerPermissionAccount').textContent='正在读取 worker 运行账号…';
   let p;
   try{p=await api('/api/containers/permissions');}
-  catch(error){if(generation===platform.generation){$('containerGroupStatus').textContent='检查未完成';$('containerDirectoryStatus').textContent='检查未完成';$('containerPermissionError').textContent=error.message;}throw error;}
+  catch(error){
+    if(generation!==platform.generation)return;
+    $('containerPermissionAccount').textContent='无法读取 worker 权限。';
+    $('containerGroupStatus').textContent='检查未完成';$('containerDirectoryStatus').textContent='检查未完成';
+    $('containerPermissionError').textContent=error.message;
+    return;
+  }
   if(generation!==platform.generation)return;
   containerView.permissions=p;renderPermissions();
 }
@@ -56,7 +64,7 @@ function managedRow(c,open){
         <strong>${esc(owner)}</strong>
         <code title="${esc(c.name)}">${esc(c.name)}</code>
       </span>
-      <span class="managed-state">${containerStatus(c.state)}${note?`<small>${note}</small>`:''}</span>
+      <span class="managed-state">${containerStatus(c.state)}${note?`<small data-tone="${c.error?'error':'pending'}">${note}</small>`:''}</span>
       <span class="managed-spec">
         <span title="${esc(image)}">${esc(image)}</span>
         <small>${hardware}</small>
@@ -66,16 +74,17 @@ function managedRow(c,open){
     </summary>
     <div class="managed-details">
       ${c.error?`<p class="error-text">${esc(c.error)}</p>`:''}
+      <div class="managed-access">
+        <span>SSH</span><code>${esc(sshCommand(port))}</code>
+        ${!containerView.data.ssh_host?'<small>请替换主机地址</small>':c.error?'':'<button data-copy-ssh>复制命令</button><span role="status"></span>'}
+      </div>
+      ${managedActions(c)}
       <dl>
         <dt>容器名</dt><dd><code>${esc(c.name)}</code><span class="resource-tag">${origin}</span></dd>
-        <dt>容器 ID</dt><dd><code>${esc(c.id)}</code></dd>
+        <dt>容器 ID</dt><dd>${containerIdentifier(c.id)}</dd>
         <dt>镜像</dt><dd><code>${esc(image)}</code></dd>
         <dt class="managed-hardware">配置</dt><dd class="managed-hardware">${hardware}</dd>
-        <dt>SSH 命令</dt><dd><code>${esc(sshCommand(port))}</code>
-          ${!containerView.data.ssh_host?'<small>请替换主机地址</small>':c.error?'':'<button data-copy-ssh>复制命令</button><span role="status"></span>'}
-        </dd>
       </dl>
-      ${managedActions(c)}
     </div>
   </details>`;
 }
@@ -111,7 +120,13 @@ async function refreshContainers(){
 async function containerTask(fn){
   if(containerView.busy||!platform.user)return;
   const generation=platform.generation;containerView.busy=true;containerControls();$('containersError').textContent='';$('containerActionError').textContent='';$('containerPermissionError').textContent='';$('containerPermissionDialogError').textContent='';
-  try{await fn(generation);}catch(error){if(generation===platform.generation){$('containersError').textContent=error.message;if($('containerActionDialog').open)$('containerActionError').textContent=error.message;if($('containerPermissionDialog').open)$('containerPermissionDialogError').textContent=error.message;}}
+  try{await fn(generation);}
+  catch(error){
+    if(generation!==platform.generation)return;
+    const target=$('containerActionDialog').open?'containerActionError':
+      $('containerPermissionDialog').open?'containerPermissionDialogError':'containersError';
+    $(target).textContent=error.message;
+  }
   finally{if(generation===platform.generation){containerView.busy=false;containerControls();}}
 }
 function showContainerCredentials(value){
@@ -176,13 +191,7 @@ const actionHints={
   initialize:'为尚未完成初始化的容器生成新的随机 root 密码，并启动 SSH。',
   start:'启动此容器。'
 };
-$('managedContainerRows').addEventListener('click',async event=>{
-  const button=event.target.closest('[data-copy-ssh]');
-  if(!button)return;
-  const status=button.nextElementSibling;
-  try{await AlphaClipboard.writeText(button.previousElementSibling.textContent);status.textContent='已复制';}
-  catch{status.textContent='复制失败，请手动复制。';}
-});
+$('managedContainerRows').addEventListener('click',copyContainerText);
 $('managedContainerRows').addEventListener('click',event=>{
   const button=event.target.closest('[data-container-action]');if(!button||containerView.busy||platform.user?.role!=='admin')return;
   const row=containerView.data?.managed.find(c=>c.id===button.dataset.id);if(!row)return;
