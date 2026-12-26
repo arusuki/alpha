@@ -23,13 +23,19 @@ const permissionTestPassword = "test-only-permission-secret"
 
 func TestPermissionSudoProcess(t *testing.T) {
 	mode := ""
+	var args []string
 	for i, arg := range os.Args {
 		if arg == "permission-test" && i+1 < len(os.Args) {
 			mode = os.Args[i+1]
+			args = os.Args[i+2:]
+			break
 		}
 	}
 	if mode == "" {
 		return
+	}
+	if len(args) != 7 || args[0] != "-S" || args[1] != "-k" || args[2] != "-p" || args[3] != permissionPrompt || args[4] != "--" || args[5] != os.Args[0] || args[6] != "container-permissions-helper" || strings.Contains(strings.Join(args, " "), permissionTestPassword) {
+		os.Exit(4)
 	}
 	r := bufio.NewReader(os.Stdin)
 	if mode != "nopass" && mode != "wait" {
@@ -63,17 +69,14 @@ func TestPermissionSudoProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func permissionTestCommand(t *testing.T, mode string) func(context.Context, string, ...string) *exec.Cmd {
+func permissionTestSudo(t *testing.T, mode string) string {
 	t.Helper()
-	return func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if name != "/usr/bin/sudo" || len(args) != 7 || args[0] != "-S" || args[1] != "-k" || args[2] != "-p" || args[3] != permissionPrompt || args[4] != "--" || args[6] != "container-permissions-helper" {
-			t.Fatalf("unexpected sudo invocation: %s %v", name, args)
-		}
-		if strings.Contains(strings.Join(args, " "), permissionTestPassword) {
-			t.Fatal("secret in argv")
-		}
-		return exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPermissionSudoProcess$", "--", "permission-test", mode)
+	path := filepath.Join(t.TempDir(), "sudo")
+	script := "#!/bin/sh\nexec \"$6\" '-test.run=^TestPermissionSudoProcess$' -- permission-test " + mode + " \"$@\"\n"
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
+	return path
 }
 
 func TestPermissionSudoSecretAndFailures(t *testing.T) {
@@ -85,7 +88,7 @@ func TestPermissionSudoSecretAndFailures(t *testing.T) {
 				time.AfterFunc(100*time.Millisecond, cancel)
 			}
 			password := []byte(permissionTestPassword)
-			err := runSudoPermissions(ctx, password, permissionRepair{Action: "directory", UID: os.Geteuid(), BaseDir: t.TempDir()}, permissionTestCommand(t, mode))
+			err := runSudoPermissions(ctx, password, permissionRepair{Action: "directory", UID: os.Geteuid(), BaseDir: t.TempDir()}, permissionTestSudo(t, mode))
 			if !bytes.Equal(password, make([]byte, len(password))) {
 				t.Fatal("secret not cleared")
 			}
@@ -162,20 +165,23 @@ func TestPermissionACLUsesPinnedDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if name != "/usr/bin/setfacl" || strings.Join(args, " ") != "--modify u::rwx -- /proc/self/fd/3" {
-			t.Fatalf("unexpected ACL command: %s %v", name, args)
-		}
-		if err := os.Rename(target, moved); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(other, target); err != nil {
-			t.Fatal(err)
-		}
-		return exec.CommandContext(ctx, name, args...)
+	dir, err := openPermissionDirectory(target, false)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code := applyPermissionRepair(context.Background(), permissionRepair{Action: "directory", UID: os.Geteuid(), BaseDir: target}, command); code != "" {
-		t.Fatal(code)
+	defer dir.Close()
+	cmd, err := directoryACL(t.Context(), dir, os.Geteuid())
+	if err != nil || cmd.Path != "/usr/bin/setfacl" || strings.Join(cmd.Args[1:], " ") != "--modify u::rwx -- /proc/self/fd/3" {
+		t.Fatal("unexpected ACL command", cmd, err)
+	}
+	if err := os.Rename(target, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
 	}
 	info, _ := os.Stat(moved)
 	if info.Mode().Perm() != 0o700 {
@@ -194,7 +200,7 @@ func TestPermissionCreateDirectoryAndPreserveData(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "new")
 	req := permissionRepair{Action: "directory", UID: os.Geteuid(), BaseDir: path}
 	for i := 0; i < 2; i++ {
-		if code := applyPermissionRepair(context.Background(), req, exec.CommandContext); code != "" {
+		if code := applyPermissionRepair(t.Context(), req); code != "" {
 			t.Fatal(code)
 		}
 		if err := probeDirectory(path); err != nil {
@@ -230,7 +236,7 @@ func TestPermissionNamedACL(t *testing.T) {
 		t.Skip("need a distinct ACL identity")
 	}
 	path := t.TempDir()
-	if code := applyPermissionRepair(context.Background(), permissionRepair{Action: "directory", UID: uid, BaseDir: path}, exec.CommandContext); code != "" {
+	if code := applyPermissionRepair(t.Context(), permissionRepair{Action: "directory", UID: uid, BaseDir: path}); code != "" {
 		t.Fatal(code)
 	}
 	raw, err := exec.Command("/usr/bin/getfacl", "--omit-header", "--numeric", "--", path).Output()
@@ -264,24 +270,19 @@ func TestPermissionGroupAppendAndActiveStatus(t *testing.T) {
 			t.Skip("non-root account unavailable")
 		}
 	}
-	uid, _ := strconv.Atoi(u.Uid)
-	var calls []string
-	command := func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		calls = append(calls, name+" "+strings.Join(args, " "))
-		return exec.CommandContext(ctx, "/bin/true")
-	}
-	if code := applyPermissionRepair(context.Background(), permissionRepair{Action: "docker_group", UID: uid, BaseDir: "/docker"}, command); code != "" {
-		t.Fatal(code)
-	}
-	if len(calls) != 2 || calls[0] != "/usr/sbin/groupadd --force docker" || calls[1] != "/usr/sbin/usermod --append --groups docker -- "+u.Username {
-		t.Fatal(calls)
+	create, appendUser := dockerGroupCommands(t.Context(), u.Username)
+	if strings.Join(create.Args, " ") != "/usr/sbin/groupadd --force docker" || strings.Join(appendUser.Args, " ") != "/usr/sbin/usermod --append --groups docker -- "+u.Username {
+		t.Fatal(create.Args, appendUser.Args)
 	}
 }
 
 func TestPermissionAPIAdminScopeAndSecret(t *testing.T) {
 	h, docker, cfg := fixture(t)
 	docker.failAction = "info" // Inspection and sudo repair must work without Docker access.
-	h.permissionCommand = permissionTestCommand(t, "password")
+	if h.permissions.sudo != "/usr/bin/sudo" {
+		t.Fatal("unexpected sudo executable", h.permissions.sudo)
+	}
+	h.permissions.sudo = permissionTestSudo(t, "password")
 	for _, method := range []string{"GET", "POST"} {
 		if status, _ := call(h, method, "/api/containers/permissions", `{}`, platform.User{Role: "viewer"}); status != 403 {
 			t.Fatal(status)

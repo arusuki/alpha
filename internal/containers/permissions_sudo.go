@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,18 +43,15 @@ var permissionErrors = map[string]string{
 
 // Only a prompt response carries the secret. It is never placed in argv, env,
 // helper requests, diagnostics, or audit records. NOPASSWD also works.
-func runSudoPermissions(ctx context.Context, password []byte, request permissionRepair, command func(context.Context, string, ...string) *exec.Cmd) error {
+func runSudoPermissions(ctx context.Context, password []byte, request permissionRepair, sudo string) error {
 	defer clear(password)
 	executable, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("无法定位权限辅助程序")
 	}
-	if command == nil {
-		command = exec.CommandContext
-	}
 	childCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	cmd := command(childCtx, "/usr/bin/sudo", "-S", "-k", "-p", permissionPrompt, "--", executable, "container-permissions-helper")
+	cmd := exec.CommandContext(childCtx, sudo, "-S", "-k", "-p", permissionPrompt, "--", executable, "container-permissions-helper")
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C"}
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -147,7 +143,7 @@ func ServePermissionsHelper(parent context.Context, input io.Reader, output io.W
 		_, _ = io.Copy(io.Discard, reader)
 		cancel()
 	}()
-	code := applyPermissionRepair(ctx, req, exec.CommandContext)
+	code := applyPermissionRepair(ctx, req)
 	return encoder.Encode(permissionEvent{Type: "result", Code: code})
 }
 
@@ -158,19 +154,25 @@ func validPermissionRepair(req permissionRepair, sudoUID string) bool {
 		cleanPath(req.BaseDir) && req.BaseDir != "/" && !strings.ContainsAny(req.BaseDir, ",:")
 }
 
-func applyPermissionRepair(ctx context.Context, req permissionRepair, command func(context.Context, string, ...string) *exec.Cmd) string {
-	u, err := user.LookupId(strconv.Itoa(req.UID))
-	if err != nil || u.Username == "" || strings.HasPrefix(u.Username, "-") || strings.ContainsAny(u.Username, "\x00\r\n") {
+func dockerGroupCommands(ctx context.Context, username string) (*exec.Cmd, *exec.Cmd) {
+	return exec.CommandContext(ctx, "/usr/sbin/groupadd", "--force", "docker"),
+		exec.CommandContext(ctx, "/usr/sbin/usermod", "--append", "--groups", "docker", "--", username)
+}
+
+func applyPermissionRepair(ctx context.Context, req permissionRepair) string {
+	u := permissionAccount(req.UID)
+	if u == nil {
 		return "account"
 	}
 	if req.Action == "docker_group" {
 		if req.UID == 0 {
 			return ""
 		}
-		if err := command(ctx, "/usr/sbin/groupadd", "--force", "docker").Run(); err != nil {
+		group, member := dockerGroupCommands(ctx, u.Username)
+		if err := group.Run(); err != nil {
 			return "group"
 		}
-		if err := command(ctx, "/usr/sbin/usermod", "--append", "--groups", "docker", "--", u.Username).Run(); err != nil {
+		if err := member.Run(); err != nil {
 			return "usermod"
 		}
 		return ""
@@ -183,20 +185,27 @@ func applyPermissionRepair(ctx context.Context, req permissionRepair, command fu
 		return "directory"
 	}
 	defer dir.Close()
-	// ExtraFiles pins the inode for setfacl, including if the original path is
-	// replaced. Grant only this account access to the configured directory.
-	entry := "u:" + strconv.Itoa(req.UID) + ":rwx"
-	var stat syscall.Stat_t
-	if err := syscall.Fstat(int(dir.Fd()), &stat); err != nil {
+	cmd, err := directoryACL(ctx, dir, req.UID)
+	if err != nil {
 		return "directory"
 	}
-	if stat.Uid == uint32(req.UID) {
-		entry = "u::rwx"
-	}
-	cmd := command(ctx, "/usr/bin/setfacl", "--modify", entry, "--", "/proc/self/fd/3")
-	cmd.ExtraFiles = []*os.File{dir}
 	if err := cmd.Run(); err != nil {
 		return "acl"
 	}
 	return ""
+}
+
+// ExtraFiles pins the inode for setfacl even if the original path is replaced.
+func directoryACL(ctx context.Context, dir *os.File, uid int) (*exec.Cmd, error) {
+	entry := "u:" + strconv.Itoa(uid) + ":rwx"
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(int(dir.Fd()), &stat); err != nil {
+		return nil, err
+	}
+	if stat.Uid == uint32(uid) {
+		entry = "u::rwx"
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/setfacl", "--modify", entry, "--", "/proc/self/fd/3")
+	cmd.ExtraFiles = []*os.File{dir}
+	return cmd, nil
 }

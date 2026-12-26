@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,25 +18,28 @@ import (
 )
 
 type Handler struct {
+	*containerNode
+	nodeServices
+	permissions    nodePermissions
 	linkHelper     func(context.Context, link.Request) (link.Status, error)
 	linkWake       chan struct{}
 	linkApplying   atomic.Int64
+	linkMu         sync.Mutex
 	stopLinkEvents context.CancelFunc // protected by linkMu
-	db             *platform.Database
-	dockerClient
-	serviceRun        command
-	mountControl      func(context.Context, ServiceConfig, []string) (string, error)
-	linkMu            sync.Mutex
-	ops               operations
-	permissionCommand func(context.Context, string, ...string) *exec.Cmd
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	h := &Handler{linkHelper: runLinkHelper, linkWake: make(chan struct{}, 1), db: db, dockerClient: dockerClient{run: runDocker}, serviceRun: runServiceDocker, mountControl: callServiceControl}
-	h.ops.active = make(map[*operation]bool)
-	h.ops.waiting = make(map[*operation]bool)
-	h.ops.changed = make(chan struct{})
-	return h
+	node := &containerNode{db: db, dockerClient: dockerClient{run: runDocker}}
+	node.ops.active = make(map[*operation]bool)
+	node.ops.waiting = make(map[*operation]bool)
+	node.ops.changed = make(chan struct{})
+	return &Handler{
+		containerNode: node,
+		nodeServices:  nodeServices{node: node, serviceRun: runServiceDocker, mountControl: callServiceControl},
+		permissions:   nodePermissions{node: node, sudo: "/usr/bin/sudo"},
+		linkHelper:    runLinkHelper,
+		linkWake:      make(chan struct{}, 1),
+	}
 }
 
 func IsRoute(path string) bool {
@@ -95,7 +97,7 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		return 200, value, err
 	}
 	if path == "/api/containers/permissions" {
-		return h.permissions(w, r.WithContext(ctx), user, cfg)
+		return h.permissions.dispatch(w, request.request, user, cfg)
 	}
 	if path == "/api/containers/settings" {
 		return request.settings(cfg)
@@ -322,17 +324,18 @@ func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) 
 	return c, nil
 }
 
-func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
+func (h *containerNode) list(ctx context.Context, cfg Config) (any, error) {
 	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return nil, err
 	}
 	daemon, err := h.daemon(ctx, cfg.Endpoint)
 	if err != nil {
+		message := dockerUnavailable(err)
 		for i := range records {
-			records[i].Error = err.Error()
+			records[i].Error = message
 		}
-		return map[string]any{"managed": records, "error": err.Error()}, nil
+		return map[string]any{"managed": records, "error": message}, nil
 	}
 	for i := range records {
 		record := &records[i]
@@ -342,7 +345,7 @@ func (h *Handler) list(ctx context.Context, cfg Config) (any, error) {
 		}
 		c, e := h.inspect(ctx, record.Endpoint, record.ID)
 		if e != nil {
-			record.Error = e.Error()
+			record.Error = "无法核实原容器，请检查其是否仍存在以及 Docker 是否允许读取详情"
 			continue
 		}
 		record.State = c.State.Status

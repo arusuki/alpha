@@ -19,7 +19,7 @@ type ImportOptions struct {
 
 // Import scans Docker and registers matching containers without changing them.
 // Each record, ownership overlay, settings and audit entry commit together.
-func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer) error {
+func (h *containerNode) Import(ctx context.Context, opts ImportOptions, out io.Writer) error {
 	op := &operation{node: true}
 	if err := h.ops.wait(ctx, op); err != nil {
 		return err

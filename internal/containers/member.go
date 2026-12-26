@@ -82,7 +82,7 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 		return containerConflict(fmt.Errorf("使用者标识无效"))
 	}
 	if r.Method != "PUT" {
-		if err := req.changeAccess(r.Context(), h, id, u.Username, r.Method == "DELETE"); err != nil {
+		if err := req.changeAccess(r.Context(), h.containerNode, id, u.Username, r.Method == "DELETE"); err != nil {
 			if err == errBusy {
 				return 0, nil, httpapi.NewError(http.StatusLocked, err.Error())
 			}
@@ -126,7 +126,7 @@ func (h *Handler) memberOperation(w http.ResponseWriter, r *http.Request, u plat
 	return req.create(r.Context(), h, cfg, plan, id, u.Username)
 }
 
-func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor string, remove bool) error {
+func (req memberRequest) changeAccess(ctx context.Context, h *containerNode, id, actor string, remove bool) error {
 	op := &operation{member: id}
 	target, err := h.reserveOwner(op, req.Username)
 	if err != nil {
@@ -176,7 +176,7 @@ func (req memberRequest) changeAccess(ctx context.Context, h *Handler, id, actor
 	return releaseMember(h.db, id, req.Username, actor)
 }
 
-func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor string) (Record, error) {
+func (plan memberPlan) recover(ctx context.Context, h *containerNode, id, owner, actor string) (Record, error) {
 	if plan.Endpoint != "" {
 		daemon, e := h.daemon(ctx, plan.Endpoint)
 		if e != nil {
@@ -226,7 +226,7 @@ func (plan memberPlan) recover(ctx context.Context, h *Handler, id, owner, actor
 }
 
 func (req memberRequest) create(ctx context.Context, h *Handler, cfg Config, plan memberPlan, id, actor string) (int, any, error) {
-	record, err := plan.recover(ctx, h, id, req.Username, actor)
+	record, err := plan.recover(ctx, h.containerNode, id, req.Username, actor)
 	if err != nil {
 		return containerConflict(err)
 	}

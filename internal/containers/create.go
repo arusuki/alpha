@@ -223,7 +223,7 @@ func (req CreateRequest) dockerArgs(cfg Config, gate string) []string {
 	return args
 }
 
-func (h *Handler) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
+func (h *containerNode) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
 	if err := h.db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
 		return 0, err
 	}
@@ -260,7 +260,7 @@ func (h *Handler) availablePort(ctx context.Context, cfg Config, daemon string, 
 	return used.choose(req.Port, cfg.StartPort)
 }
 
-func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, actor string) (map[string]any, error) {
+func (h *containerNode) create(ctx context.Context, cfg Config, req CreateRequest, actor string) (map[string]any, error) {
 	if err := req.validate(cfg); err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (h *Handler) create(ctx context.Context, cfg Config, req CreateRequest, act
 	return map[string]any{"id": id, "name": req.Name, "port": port, "password": pass}, nil
 }
 
-func (h *Handler) initialize(ctx context.Context, r Record, pass, actor string) error {
+func (h *containerNode) initialize(ctx context.Context, r Record, pass, actor string) error {
 	port := 22
 	if r.Spec.Network == "host" {
 		port = r.Spec.Port

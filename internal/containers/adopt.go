@@ -30,7 +30,7 @@ func (r *Report) add(name string, ok bool, reason string) {
 	}
 }
 
-func (h *Handler) check(ctx context.Context, cfg Config, ref string) (Report, Record) {
+func (h *containerNode) check(ctx context.Context, cfg Config, ref string) (Report, Record) {
 	report := Report{OK: true, Checks: []Check{}}
 	record := Record{Endpoint: cfg.Endpoint, Origin: "adopt", Initialized: true}
 	daemon, err := h.daemon(ctx, cfg.Endpoint)

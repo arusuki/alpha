@@ -181,7 +181,7 @@ func callServiceControl(ctx context.Context, c ServiceConfig, args []string) (st
 	return containerorigin.RunControl(ctx, c.ControlSocket, c.mountService(), args)
 }
 
-func (h *Handler) waitServiceSocket(ctx context.Context, c ServiceConfig) error {
+func (h *nodeServices) waitServiceSocket(ctx context.Context, c ServiceConfig) error {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	var last error
@@ -202,7 +202,7 @@ func (h *Handler) waitServiceSocket(ctx context.Context, c ServiceConfig) error 
 
 // The image entrypoint reads this file on every start. Copying works for both
 // running and stopped containers and preserves all other deployment settings.
-func (h *Handler) applyDRAMConfig(ctx context.Context, endpoint string, service inspection, c ServiceConfig) error {
+func (h *nodeServices) applyDRAMConfig(ctx context.Context, endpoint string, service inspection, c ServiceConfig) error {
 	if service.Config.Labels["project-alpha.dram-settings"] != "2" || !slices.Equal(service.Config.Entrypoint, []string{"/rootless-docker", "--dram-daemon"}) {
 		return errors.New("DRAM 镜像不支持授权挂载与网页配置，请重新构建并部署 dram-bw 服务")
 	}
@@ -241,7 +241,7 @@ func (h dockerClient) verifyDRAMStarted(ctx context.Context, endpoint, id string
 	return nil
 }
 
-func (h *Handler) serviceAction(ctx context.Context, endpoint, name, action, id string, timeout int) error {
+func (h *nodeServices) serviceAction(ctx context.Context, endpoint, name, action, id string, timeout int) error {
 	args := []string{action}
 	if action == "stop" || action == "restart" {
 		args = append(args, "--time", strconv.Itoa(timeout))
@@ -250,12 +250,12 @@ func (h *Handler) serviceAction(ctx context.Context, endpoint, name, action, id 
 		return err
 	}
 	if name == "dram-bw" && action != "stop" {
-		return h.verifyDRAMStarted(ctx, endpoint, id)
+		return h.node.verifyDRAMStarted(ctx, endpoint, id)
 	}
 	return nil
 }
 
-func (h *Handler) applyServiceConfig(ctx context.Context, endpoint, name string, service inspection, c ServiceConfig) error {
+func (h *nodeServices) applyServiceConfig(ctx context.Context, endpoint, name string, service inspection, c ServiceConfig) error {
 	if name == "dram-bw" && service.State.Restarting {
 		// Stop the restart loop before replacing the file read at startup.
 		if err := h.serviceAction(ctx, endpoint, name, "stop", service.ID, c.StopTimeout); err != nil {
@@ -273,8 +273,8 @@ func (h *Handler) applyServiceConfig(ctx context.Context, endpoint, name string,
 	return nil
 }
 
-func (h *Handler) runService(ctx context.Context, endpoint, name, action string, cfg ServiceConfig) error {
-	c, err := h.resolveService(ctx, endpoint, name)
+func (h *nodeServices) runService(ctx context.Context, endpoint, name, action string, cfg ServiceConfig) error {
+	c, err := h.node.resolveService(ctx, endpoint, name)
 	if err != nil {
 		return err
 	}
@@ -320,14 +320,14 @@ func (h *Handler) runService(ctx context.Context, endpoint, name, action string,
 	return nil
 }
 
-func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
+func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "节点服务管理需要管理员权限")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
-	cfg, err := h.config()
+	cfg, err := h.node.config()
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -350,7 +350,7 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 	if action == "apply" && !mountService(name) {
 		return 0, nil, httpapi.NewError(409, "此服务不提供使用者挂载")
 	}
-	current, err := serviceConfig(h.db, name)
+	current, err := serviceConfig(h.node.db, name)
 	if err != nil {
 		return containerConflict(err)
 	}
@@ -367,7 +367,7 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 				return containerConflict(err)
 			}
 		}
-		if err := next.save(h.db, name, user.Username); err != nil {
+		if err := next.save(h.node.db, name, user.Username); err != nil {
 			return containerConflict(err)
 		}
 		current = next
@@ -379,7 +379,7 @@ func (h *Handler) dispatchServices(w http.ResponseWriter, r *http.Request, user 
 		return containerConflict(err)
 	}
 	if !saving {
-		if err := platform.Audit(h.db.SQL, user.Username, "service."+action, name); err != nil {
+		if err := platform.Audit(h.node.db.SQL, user.Username, "service."+action, name); err != nil {
 			return containerConflict(fmt.Errorf("服务操作已完成，审计写入失败：%w", err))
 		}
 	}

@@ -3,13 +3,18 @@ package containers
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 	"time"
 
 	"project-alpha/internal/platform"
 )
+
+type nodeServices struct {
+	node         *containerNode
+	serviceRun   command
+	mountControl func(context.Context, ServiceConfig, []string) (string, error)
+}
 
 // ServiceStatus reports Docker's live container state, not application readiness.
 type ServiceStatus struct {
@@ -21,26 +26,26 @@ type ServiceStatus struct {
 
 // ServiceStatuses shares the configured local Docker endpoint and the overview's
 // request lifetime. No background poller or persisted observations are needed.
-func (h *Handler) ServiceStatuses(ctx context.Context) []ServiceStatus {
+func (h *nodeServices) ServiceStatuses(ctx context.Context) []ServiceStatus {
 	checked := platform.Now()
 	out := []ServiceStatus{{Name: "tetragon", State: "missing", CheckedAt: checked}, {Name: "dram-bw", State: "missing", CheckedAt: checked}, {Name: "rootless-docker", State: "missing", CheckedAt: checked}}
-	fail := func(err error) []ServiceStatus {
+	fail := func(message string) []ServiceStatus {
 		for i := range out {
-			out[i].State, out[i].Detail = "unknown", err.Error()
+			out[i].State, out[i].Detail = "unknown", message
 		}
 		return out
 	}
-	cfg, err := h.config()
+	cfg, err := h.node.config()
 	if err != nil {
-		return fail(fmt.Errorf("服务配置读取失败: %w", err))
+		return fail("无法读取容器配置，请检查节点的容器设置")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	// Labels survive Compose project/container name overrides; unrelated user
 	// containers are never included in this service inventory.
-	raw, err := h.run(ctx, cfg.Endpoint, []string{"container", "ls", "--all", "--filter", "label=project-alpha.service", "--format", `{"name":{{json (.Label "project-alpha.service")}},"state":{{json .State}},"detail":{{json .Status}}}`}, "")
+	raw, err := h.node.run(ctx, cfg.Endpoint, []string{"container", "ls", "--all", "--filter", "label=project-alpha.service", "--format", `{"name":{{json (.Label "project-alpha.service")}},"state":{{json .State}},"detail":{{json .Status}}}`}, "")
 	if err != nil {
-		return fail(err)
+		return fail(dockerUnavailable(err))
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	seen := map[string]bool{}
@@ -50,10 +55,10 @@ func (h *Handler) ServiceStatuses(ctx context.Context) []ServiceStatus {
 			if err == io.EOF {
 				break
 			}
-			return fail(fmt.Errorf("Docker 服务状态格式无效: %w", err))
+			return fail("Docker 服务状态格式无效，请检查节点 Docker 版本")
 		}
 		if row.Name == "" || row.State == "" {
-			return fail(fmt.Errorf("Docker 服务状态缺少 name 或 state"))
+			return fail("Docker 服务状态缺少 name 或 state")
 		}
 		for i := range out {
 			if out[i].Name != row.Name {

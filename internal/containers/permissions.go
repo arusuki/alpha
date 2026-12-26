@@ -3,9 +3,11 @@ package containers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/user"
 	"slices"
 	"strconv"
@@ -16,6 +18,11 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+type nodePermissions struct {
+	node *containerNode
+	sudo string
+}
 
 type permissionStatus struct {
 	Username        string `json:"username"`
@@ -45,11 +52,48 @@ func groupMembership(u *user.User, group *user.Group, active []int, primary int)
 	return u.Gid == group.Gid || slices.Contains(ids, group.Gid), primary == gid || slices.Contains(active, gid), nil
 }
 
-func (h *Handler) permissionStatus(ctx context.Context, cfg Config) (permissionStatus, error) {
-	s := permissionStatus{UID: os.Geteuid(), Endpoint: cfg.Endpoint, BaseDir: cfg.BaseDir}
-	u, err := user.LookupId(strconv.Itoa(s.UID))
-	if err != nil {
-		return s, fmt.Errorf("无法查询 worker 运行账号")
+// Docker stderr may contain details of the local runtime. Return only the
+// diagnosis that the operator can act on.
+func dockerUnavailable(err error) string {
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return "worker 找不到 docker 命令，请安装 Docker CLI 并检查服务的 PATH"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "连接 Docker 超时，请检查节点 Docker 服务是否响应"
+	case errors.Is(err, context.Canceled):
+		return "Docker 查询已取消，请刷新重试"
+	case errors.Is(err, os.ErrPermission) || strings.Contains(strings.ToLower(err.Error()), "permission denied"):
+		return "worker 无权访问 Docker，请检查 docker 组、当前进程权限和套接字权限"
+	default:
+		return "无法连接本机 Linux Docker，请检查 Docker 服务、套接字地址和 worker 访问权限"
+	}
+}
+
+func permissionAccount(uid int) *user.User {
+	u, err := user.LookupId(strconv.Itoa(uid))
+	if err != nil || u.Username == "" || strings.HasPrefix(u.Username, "-") || strings.ContainsAny(u.Username, "\x00\r\n") {
+		return nil
+	}
+	return u
+}
+
+func accountError(uid int) string {
+	return fmt.Sprintf("无法查询 worker 系统账号，请在 worker 运行环境执行 getent passwd %d，为该 UID 配置系统账号或修复 NSS 后重试", uid)
+}
+
+func (h *nodePermissions) status(ctx context.Context, cfg Config, uid int, u *user.User) permissionStatus {
+	s := permissionStatus{UID: uid, Endpoint: cfg.Endpoint, BaseDir: cfg.BaseDir}
+	if _, err := h.node.daemon(ctx, cfg.Endpoint); err != nil {
+		s.DockerError = dockerUnavailable(err)
+	} else {
+		s.DockerAvailable = true
+	}
+	if u == nil {
+		s.Username = "无法识别"
+		s.GroupError = "未能确认运行账号，无法核实 docker 组成员身份"
+		s.DirectoryError = "未能确认运行账号，已跳过写入检查"
+		s.SudoError = accountError(uid)
+		return s
 	}
 	s.Username = u.Username
 	group, err := user.LookupGroup("docker")
@@ -70,12 +114,7 @@ func (h *Handler) permissionStatus(ctx context.Context, cfg Config) (permissionS
 	} else {
 		s.DirectoryWrite = true
 	}
-	if _, err := h.daemon(ctx, cfg.Endpoint); err != nil {
-		s.DockerError = err.Error()
-	} else {
-		s.DockerAvailable = true
-	}
-	if _, err := os.Stat("/usr/bin/sudo"); err != nil {
+	if _, err := os.Stat(h.sudo); err != nil {
 		s.SudoError = "节点未安装 /usr/bin/sudo，请由节点管理员安装"
 	} else if raw, err := os.ReadFile("/proc/self/status"); err == nil && s.UID != 0 {
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -84,7 +123,7 @@ func (h *Handler) permissionStatus(ctx context.Context, cfg Config) (permissionS
 			}
 		}
 	}
-	return s, nil
+	return s
 }
 
 // Open every component without following symlinks. The returned descriptor pins
@@ -130,17 +169,21 @@ func probeDirectory(path string) error {
 	return nil
 }
 
-func (h *Handler) permissions(w http.ResponseWriter, r *http.Request, actor platform.User, cfg Config) (int, any, error) {
+func (h *nodePermissions) dispatch(w http.ResponseWriter, r *http.Request, actor platform.User, cfg Config) (int, any, error) {
 	if actor.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "此操作需要管理员权限")
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method == "GET" {
-		s, err := h.permissionStatus(r.Context(), cfg)
-		return 200, s, err
-	}
-	if r.Method != "POST" {
+	if r.Method != "GET" && r.Method != "POST" {
 		return 0, nil, httpapi.NewError(405, "仅支持 GET / POST")
+	}
+	uid := os.Geteuid()
+	account := permissionAccount(uid)
+	if r.Method == "GET" {
+		return 200, h.status(r.Context(), cfg, uid, account), nil
+	}
+	if account == nil {
+		return 0, nil, httpapi.NewError(409, accountError(uid))
 	}
 	// Decode secret-bearing fields without reflecting invalid values in errors.
 	value, err := httpapi.RequestBody(w, r)
@@ -176,21 +219,20 @@ func (h *Handler) permissions(w http.ResponseWriter, r *http.Request, actor plat
 	if action != "docker_group" && action != "directory" {
 		return 0, nil, httpapi.NewError(400, "请选择 Docker 组或数据目录权限")
 	}
-	detail := action + " / uid=" + strconv.Itoa(os.Geteuid()) + " / " + cfg.BaseDir
-	if err := platform.Audit(h.db.SQL, actor.Username, "container.permissions.start", detail); err != nil {
+	detail := action + " / uid=" + strconv.Itoa(uid) + " / " + cfg.BaseDir
+	if err := platform.Audit(h.node.db.SQL, actor.Username, "container.permissions.start", detail); err != nil {
 		return 0, nil, err
 	}
-	err = runSudoPermissions(r.Context(), password, permissionRepair{Action: action, UID: os.Geteuid(), BaseDir: cfg.BaseDir}, h.permissionCommand)
+	err = runSudoPermissions(r.Context(), password, permissionRepair{Action: action, UID: uid, BaseDir: cfg.BaseDir}, h.sudo)
 	result := "container.permissions.completed"
 	if err != nil {
 		result = "container.permissions.failed"
 	}
-	if auditErr := platform.Audit(h.db.SQL, actor.Username, result, detail); auditErr != nil {
+	if auditErr := platform.Audit(h.node.db.SQL, actor.Username, result, detail); auditErr != nil {
 		return 0, nil, httpapi.NewError(500, "权限操作已尝试，但审计写入失败；请重新检查节点权限")
 	}
 	if err != nil {
 		return 0, nil, err
 	}
-	s, err := h.permissionStatus(r.Context(), cfg)
-	return 200, s, err
+	return 200, h.status(r.Context(), cfg, uid, account), nil
 }

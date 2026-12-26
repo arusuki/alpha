@@ -13,6 +13,13 @@ import (
 	"project-alpha/internal/platform"
 )
 
+// Every entry point on this worker reserves operations on the same node.
+type containerNode struct {
+	db *platform.Database
+	dockerClient
+	ops operations
+}
+
 type Config struct {
 	Endpoint  string `json:"endpoint"`
 	Image     string `json:"image"`
@@ -89,7 +96,7 @@ type (
 	Record = platform.ManagedContainer
 )
 
-func (h *Handler) config() (Config, error) {
+func (h *containerNode) config() (Config, error) {
 	var c Config
 	if err := platform.ContainerSettings(h.db.SQL, &c); err != nil {
 		return c, err
@@ -97,6 +104,6 @@ func (h *Handler) config() (Config, error) {
 	return c, c.validate()
 }
 
-func (h *Handler) save(r Record, actor string) error {
+func (h *containerNode) save(r Record, actor string) error {
 	return h.db.Transaction(func(tx *sql.Tx) error { return platform.SaveManaged(tx, r, actor) })
 }

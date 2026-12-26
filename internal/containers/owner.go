@@ -47,7 +47,7 @@ func (q containerRequest) assignOwner() (int, any, error) {
 
 // The owner index is unique. Recheck after admission so a reassignment
 // between lookup and reservation cannot redirect a credential write.
-func (h *Handler) reserveOwner(op *operation, owner string) (Record, error) {
+func (h *containerNode) reserveOwner(op *operation, owner string) (Record, error) {
 	before, err := platform.ManagedByOwner(h.db.SQL, owner)
 	if err != nil {
 		return Record{}, err
