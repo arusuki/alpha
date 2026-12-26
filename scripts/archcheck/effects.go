@@ -9,7 +9,7 @@ import (
 )
 
 func (s *source) packageRef(x ast.Expr, path string) string {
-	sel, ok := x.(*ast.SelectorExpr)
+	sel, ok := ast.Unparen(x).(*ast.SelectorExpr)
 	if !ok {
 		return ""
 	}
@@ -81,10 +81,11 @@ func (s *source) indexTransactions(files []*ast.File) {
 // A request constructor alone is not I/O. Connect its result to the actual
 // synchronous send, preserving the argument positions of forwarding wrappers.
 type requestEffect struct {
+	site
+	Exec               string `json:",omitempty"`
 	Method, Path       string
 	SSH                bool `json:",omitempty"`
 	MethodArg, PathArg int
-	Line               int
 	Locks              []lexeme
 }
 
@@ -106,41 +107,18 @@ func (s *source) networkEffect(f *function, x *ast.CallExpr, c call) {
 	if !ok {
 		return
 	}
-	effect := requestEffect{Line: c.Line, Locks: c.Locks, MethodArg: -1, PathArg: -1}
-	var url, verb ast.Expr
-	switch {
-	case len(x.Args) == 0 && (sel.Sel.Name == "Run" || sel.Sel.Name == "Output" || sel.Sel.Name == "CombinedOutput" || sel.Sel.Name == "Start"):
-		if !s.sshCommands[s.object(sel.X)] && !s.sshCommand(sel.X) {
-			return
+	effect := requestEffect{site: c.site, Locks: c.Locks, MethodArg: -1, PathArg: -1}
+	if prog := s.executed(sel, x); prog != "" {
+		if prog == "ssh" {
+			effect.SSH = true
+		} else {
+			effect.Exec = prog
 		}
-		effect.SSH = true
-	case (sel.Sel.Name == "Do" || sel.Sel.Name == "RoundTrip") && len(x.Args) == 1:
-		req := s.requests[s.object(x.Args[0])]
-		if req == nil {
-			return
-		}
-		i := 0
-		if s.packageRef(req.Fun, "net/http") == "NewRequestWithContext" {
-			i = 1
-		}
-		if len(req.Args) < i+2 {
-			return
-		}
-		verb, url = req.Args[i], req.Args[i+1]
-		effect.Method = s.httpValue(verb)
-	case sel.Sel.Name == "ServeHTTP" && s.proxies[s.object(sel.X)]:
-		effect.Method, effect.Path = "PROXY", "*"
-	case len(x.Args) > 0:
-		switch s.packageRef(x.Fun, "net/http") {
-		case "Get", "Head", "Post":
-			effect.Method = strings.ToUpper(sel.Sel.Name)
-		case "PostForm":
-			effect.Method = "POST"
-		default:
-			return
-		}
-		url = x.Args[0]
-	default:
+		f.Network = append(f.Network, effect)
+		return
+	}
+	verb, url := s.httpRequest(sel, x, &effect)
+	if url == nil && effect.Path == "" {
 		return
 	}
 	if url != nil {
@@ -160,20 +138,79 @@ func (s *source) networkEffect(f *function, x *ast.CallExpr, c call) {
 	f.Network = append(f.Network, effect)
 }
 
-func (s *source) sshCommand(x ast.Expr) bool {
-	c, ok := ast.Unparen(x).(*ast.CallExpr)
-	if !ok {
-		return false
+func (s *source) httpRequest(sel *ast.SelectorExpr, x *ast.CallExpr, effect *requestEffect) (ast.Expr, ast.Expr) {
+	switch {
+	case (sel.Sel.Name == "Do" || sel.Sel.Name == "RoundTrip") && len(x.Args) == 1:
+		req := s.requests[s.object(x.Args[0])]
+		if req == nil {
+			return nil, nil
+		}
+		i := 0
+		if s.packageRef(req.Fun, "net/http") == "NewRequestWithContext" {
+			i = 1
+		}
+		if len(req.Args) < i+2 {
+			return nil, nil
+		}
+		effect.Method = s.httpValue(req.Args[i])
+		return req.Args[i], req.Args[i+1]
+	case sel.Sel.Name == "ServeHTTP" && s.proxies[s.object(sel.X)]:
+		effect.Method, effect.Path = "PROXY", "*"
+	case len(x.Args) > 0:
+		switch s.packageRef(x.Fun, "net/http") {
+		case "Get", "Head", "Post":
+			effect.Method = strings.ToUpper(sel.Sel.Name)
+		case "PostForm":
+			effect.Method = "POST"
+		default:
+			return nil, nil
+		}
+		return nil, x.Args[0]
 	}
-	var index int
+	return nil, nil
+}
+
+func (s *source) executed(sel *ast.SelectorExpr, x *ast.CallExpr) string {
+	if len(x.Args) != 0 {
+		return ""
+	}
+	switch sel.Sel.Name {
+	case "Run", "Output", "CombinedOutput", "Start", "Wait":
+		return s.command(sel.X)
+	}
+	return ""
+}
+
+func (s *source) command(x ast.Expr) string {
+	x = ast.Unparen(x)
+	if id, ok := x.(*ast.Ident); ok {
+		return s.commands[s.object(id)]
+	}
+	c, ok := x.(*ast.CallExpr)
+	if !ok {
+		return ""
+	}
+	index := 0
 	switch s.packageRef(c.Fun, "os/exec") {
 	case "CommandContext":
 		index = 1
 	case "Command":
 	default:
-		return false
+		return ""
 	}
-	return index < len(c.Args) && path.Base(s.sqlConstant(c.Args[index])) == "ssh"
+	if index >= len(c.Args) {
+		return ""
+	}
+	if name := s.sqlConstant(c.Args[index]); name != "" {
+		return path.Base(name)
+	}
+	return "*"
+}
+
+func (s *source) bindTransport(lhs ast.Expr, values []ast.Expr, i, count int) {
+	if len(values) == count || i == 0 && len(values) == 1 {
+		s.indexTransport(lhs, ast.Unparen(values[i]))
+	}
 }
 
 func (s *source) indexTransport(lhs, rhs ast.Expr) {
@@ -181,8 +218,10 @@ func (s *source) indexTransport(lhs, rhs ast.Expr) {
 	if obj == nil {
 		return
 	}
-	if _, ok := lhs.(*ast.Ident); ok && !s.mutable[obj] && s.sshCommand(rhs) {
-		s.sshCommands[obj] = true
+	if _, ok := lhs.(*ast.Ident); ok && !s.mutable[obj] {
+		if prog := s.command(rhs); prog != "" {
+			s.commands[obj] = prog
+		}
 	}
 	switch v := rhs.(type) {
 	case *ast.CallExpr:
@@ -267,14 +306,53 @@ func (s *source) localPaths(body *ast.BlockStmt) map[pathKey][]string {
 			key := s.pathKey(a.Lhs[i])
 			if path := s.sqlConstant(x); strings.HasPrefix(path, "/api/") {
 				values[key] = append(values[key], path)
-			} else if add, ok := x.(*ast.BinaryExpr); ok && add.Op == token.ADD {
-				if prefix := s.sqlConstant(add.X); strings.HasPrefix(prefix, "/api/") && strings.HasSuffix(prefix, "/") {
-					for _, name := range options[s.pathKey(add.Y)] {
-						values[key] = append(values[key], prefix+name)
-					}
-				}
+				continue
+			}
+			add, ok := x.(*ast.BinaryExpr)
+			if !ok || add.Op != token.ADD {
+				continue
+			}
+			prefix := s.sqlConstant(add.X)
+			if !strings.HasPrefix(prefix, "/api/") || !strings.HasSuffix(prefix, "/") {
+				continue
+			}
+			for _, name := range options[s.pathKey(add.Y)] {
+				values[key] = append(values[key], prefix+name)
 			}
 		}
 	}
 	return values
+}
+
+type fileWrite struct {
+	site
+	Text string
+}
+
+func (s *source) fileEffect(f *function, x *ast.CallExpr, c call) {
+	if c.Spawn {
+		return
+	}
+	op := s.packageRef(x.Fun, "os")
+	switch op {
+	case "WriteFile", "Create", "Rename", "Link", "Remove", "RemoveAll", "Truncate", "Symlink":
+	case "OpenFile":
+		if len(x.Args) < 2 || !s.writeFlag(x.Args[1]) {
+			return
+		}
+	default:
+		return
+	}
+	f.FSWrites = append(f.FSWrites, fileWrite{c.site, "os." + op})
+}
+
+func (s *source) writeFlag(x ast.Expr) bool {
+	if b, ok := ast.Unparen(x).(*ast.BinaryExpr); ok && b.Op == token.OR {
+		return s.writeFlag(b.X) || s.writeFlag(b.Y)
+	}
+	switch s.packageRef(x, "os") {
+	case "O_WRONLY", "O_APPEND", "O_TRUNC":
+		return true
+	}
+	return false
 }

@@ -14,15 +14,17 @@ type exchange struct {
 }
 
 type waitEdge struct {
-	Target, Handler string
-	Line            int
-	Locks           []lexeme
+	site
+	Queue, Consumer, Reply string
+	Target, Handler        string
+	Locks                  []lexeme
 }
 
 type waiter struct {
 	caller *function
 	key    exchange
-	line   int
+	site   site
+	queue  string
 	locks  []lexeme
 }
 
@@ -30,6 +32,7 @@ type handoffs struct {
 	received map[types.Object]types.Object
 	workers  map[exchange][]waitEdge
 	waiters  []waiter
+	sends    []pendingSend
 }
 
 // A queue field identifies a distinct queue. For methods promoted through
@@ -99,11 +102,11 @@ func (s *source) waiting(f *function, queue types.Object, job ast.Expr, send ast
 	}
 	key := exchange{queue, s.object(reply)}
 	if key.queue != nil && key.reply != nil {
-		s.jobs.waiters = append(s.jobs.waiters, waiter{f, key, s.line(send), locks.at(send.Pos())})
+		s.jobs.waiters = append(s.jobs.waiters, waiter{f, key, s.at(send), s.queueName(send, queue), locks.at(send.Pos())})
 	}
 }
 
-func (s *source) completed(channel, value ast.Expr) {
+func (s *source) completed(f *function, channel, value ast.Expr) {
 	reply, ok := channel.(*ast.SelectorExpr)
 	if !ok {
 		return
@@ -123,7 +126,7 @@ func (s *source) completed(channel, value ast.Expr) {
 	}
 	if target := s.target(sel); target != "" {
 		pos := s.files.PositionFor(call.Pos(), false)
-		s.jobs.workers[key] = append(s.jobs.workers[key], waitEdge{Target: target, Handler: pos.Filename + ":" + strconv.Itoa(pos.Line)})
+		s.jobs.workers[key] = append(s.jobs.workers[key], waitEdge{Target: target, Consumer: f.Name, Reply: s.fieldName(reply), Handler: pos.Filename + ":" + strconv.Itoa(pos.Line)})
 	}
 }
 
@@ -143,29 +146,15 @@ func (s *source) handoff(f *function, stmt, next ast.Stmt, locks lockScopes) {
 	case *ast.SendStmt:
 		s.waiting(f, s.object(x.Chan), x.Value, x, next, locks)
 	}
+	s.reply(f, stmt, next)
+}
+
+func (s *source) reply(f *function, stmt, next ast.Stmt) {
 	switch n := next.(type) {
 	case *ast.IfStmt:
-		// Request jobs have a reply channel. A background job of the same
-		// type may omit it and only log the result.
-		result, ok := stmt.(*ast.AssignStmt)
-		if !ok || len(result.Lhs) != 1 || len(result.Rhs) != 1 || n.Init != nil || len(n.Body.List) != 1 {
-			return
-		}
-		cond, ok := n.Cond.(*ast.BinaryExpr)
-		if !ok || cond.Op != token.NEQ || s.object(cond.Y) != types.Universe.Lookup("nil") {
-			return
-		}
-		send, ok := n.Body.List[0].(*ast.SendStmt)
-		if !ok || s.object(result.Lhs[0]) == nil || s.object(result.Lhs[0]) != s.object(send.Value) {
-			return
-		}
-		field, ok := cond.X.(*ast.SelectorExpr)
-		reply, match := send.Chan.(*ast.SelectorExpr)
-		if ok && match && s.object(field) == s.object(reply) && s.object(field.X) == s.object(reply.X) {
-			s.completed(reply, result.Rhs[0])
-		}
+		s.optionalReply(f, stmt, n)
 	case *ast.SendStmt:
-		s.completed(n.Chan, n.Value)
+		s.completed(f, n.Chan, n.Value)
 	case *ast.ExprStmt:
 		done, ok := n.X.(*ast.CallExpr)
 		if !ok || len(done.Args) != 1 || s.object(done.Fun) != types.Universe.Lookup("close") {
@@ -174,18 +163,41 @@ func (s *source) handoff(f *function, stmt, next ast.Stmt, locks lockScopes) {
 		switch w := stmt.(type) {
 		case *ast.AssignStmt:
 			if len(w.Rhs) == 1 {
-				s.completed(done.Args[0], w.Rhs[0])
+				s.completed(f, done.Args[0], w.Rhs[0])
 			}
 		case *ast.ExprStmt:
-			s.completed(done.Args[0], w.X)
+			s.completed(f, done.Args[0], w.X)
 		}
 	}
 }
 
+func (s *source) optionalReply(f *function, stmt ast.Stmt, n *ast.IfStmt) {
+	// Request jobs have a reply channel. A background job of the same
+	// type may omit it and only log the result.
+	result, ok := stmt.(*ast.AssignStmt)
+	if !ok || len(result.Lhs) != 1 || len(result.Rhs) != 1 || n.Init != nil || len(n.Body.List) != 1 {
+		return
+	}
+	cond, ok := n.Cond.(*ast.BinaryExpr)
+	if !ok || cond.Op != token.NEQ || s.object(cond.Y) != types.Universe.Lookup("nil") {
+		return
+	}
+	send, ok := n.Body.List[0].(*ast.SendStmt)
+	if !ok || s.object(result.Lhs[0]) == nil || s.object(result.Lhs[0]) != s.object(send.Value) {
+		return
+	}
+	field, ok := cond.X.(*ast.SelectorExpr)
+	reply, match := send.Chan.(*ast.SelectorExpr)
+	if ok && match && s.object(field) == s.object(reply) && s.object(field.X) == s.object(reply.X) {
+		s.completed(f, reply, result.Rhs[0])
+	}
+}
+
 func (s *source) resolveHandoffs() {
+	s.resolveSends()
 	for _, w := range s.jobs.waiters {
 		for _, handler := range s.jobs.workers[w.key] {
-			handler.Line, handler.Locks = w.line, w.locks
+			handler.site, handler.Locks, handler.Queue = w.site, w.locks, w.queue
 			w.caller.Waits = append(w.caller.Waits, handler)
 		}
 	}

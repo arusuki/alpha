@@ -23,20 +23,10 @@ type assignment struct {
 	block      *ast.BlockStmt
 }
 
-func (s *source) binding(x ast.Expr) types.Object {
-	switch v := x.(type) {
-	case *ast.Ident:
-		return s.info.ObjectOf(v)
-	case *ast.SelectorExpr:
-		return s.info.ObjectOf(v.Sel)
-	}
-	return nil
-}
-
 // Symbol positions connect keyed struct initializers and selector reads
 // without matching unrelated fields called Status on other types.
 func (s *source) fieldID(x ast.Expr) string {
-	if obj, ok := s.binding(x).(*types.Var); ok && obj.IsField() {
+	if obj, ok := s.object(x).(*types.Var); ok && obj.IsField() {
 		return s.files.PositionFor(obj.Pos(), false).String()
 	}
 	return ""
@@ -46,7 +36,7 @@ type stateDefs map[types.Object][]assignment
 
 func (s *source) candidates(x ast.Expr, defs stateDefs, blocks []*ast.BlockStmt) stateValue {
 	v := stateValue{Name: types.ExprString(x), Field: s.fieldID(x)}
-	assignments := reverseAssignments(defs[s.binding(x)], blocks)
+	assignments := reverseAssignments(defs[s.object(x)], blocks)
 	if s.info.Types[x].Value != nil {
 		assignments = []assignment{{expression: x}}
 	}
@@ -82,7 +72,7 @@ func (s *source) boundStates(x *ast.CallExpr, defs stateDefs, blocks []*ast.Bloc
 	}
 	query := x.Args[idx]
 	lines := []int{s.line(query)}
-	for _, d := range defs[s.binding(query)] {
+	for _, d := range defs[s.object(query)] {
 		if d.expression != nil && sqlStart.MatchString(s.sqlConstant(d.expression)) {
 			lines = append(lines, s.line(d.expression))
 		}
@@ -129,13 +119,13 @@ func (s *source) stateValues(body *ast.BlockStmt) []stateValue {
 				if len(x.Lhs) == len(x.Rhs) {
 					rhs = x.Rhs[i]
 				}
-				if obj := s.binding(lhs); obj != nil {
+				if obj := s.object(lhs); obj != nil {
 					defs[obj] = append(defs[obj], assignment{rhs, blocks[len(blocks)-1]})
 				}
 			}
 		case *ast.ValueSpec:
 			for i, lhs := range x.Names {
-				if obj := s.binding(lhs); obj != nil && len(x.Names) == len(x.Values) {
+				if obj := s.object(lhs); obj != nil && len(x.Names) == len(x.Values) {
 					defs[obj] = append(defs[obj], assignment{x.Values[i], blocks[len(blocks)-1]})
 				}
 			}

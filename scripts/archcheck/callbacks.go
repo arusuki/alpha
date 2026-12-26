@@ -35,12 +35,12 @@ type invocation struct {
 }
 
 type dynamic struct {
+	site
 	transaction bool
 	Field       bool  `json:",omitempty"`
 	Guarded     bool  `json:",omitempty"`
 	Arguments   *call `json:",omitempty"`
 	Slot        string
-	Line        int
 	Spawn       bool
 	Locks       []lexeme
 	Targets     []resolution
@@ -89,6 +89,9 @@ func (s *source) callbackKey(lit *ast.FuncLit, parent ast.Node) string {
 			}
 		}
 	case *ast.CallExpr:
+		if len(p.Args) == 2 && p.Args[1] == lit && s.registration(p).Path != "" {
+			return "handler"
+		}
 		// Keep transaction bodies at their call site. Merging all tx callbacks
 		// under a common wrapper would connect unrelated SQL operations.
 		target := s.target(p.Fun)
@@ -181,18 +184,7 @@ func (s *source) assignments(owner string, n ast.Node) {
 			}
 		}
 	case *ast.TypeSpec:
-		typ := s.info.TypeOf(x.Type)
-		if typ == nil {
-			break
-		}
-		if st, ok := typ.(*types.Struct); ok {
-			for field := range st.Fields() {
-				if field.Pkg() != nil && callbackType(field.Type()) {
-					pkg := strings.TrimPrefix(strings.TrimPrefix(field.Pkg().Path(), module), "internal/")
-					s.flow.names[field] = pkg + "." + x.Name.Name + "." + field.Name()
-				}
-			}
-		}
+		s.nameCallbackFields(x)
 	case *ast.CallExpr:
 		fn, ok := s.object(x.Fun).(*types.Func)
 		if !ok || s.target(x.Fun) == "" {
@@ -202,6 +194,18 @@ func (s *source) assignments(owner string, n ast.Node) {
 		for i, arg := range x.Args {
 			if i < params.Len() {
 				s.bind(owner, params.At(i), arg)
+			}
+		}
+	}
+}
+
+func (s *source) nameCallbackFields(x *ast.TypeSpec) {
+	typ := s.info.TypeOf(x.Type)
+	if st, ok := typ.(*types.Struct); ok {
+		for field := range st.Fields() {
+			if field.Pkg() != nil && callbackType(field.Type()) {
+				pkg := packageName(field.Pkg())
+				s.flow.names[field] = pkg + "." + x.Name.Name + "." + field.Name()
 			}
 		}
 	}
@@ -221,7 +225,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call, stack []ast.N
 			param := fn.Signature().Params().At(0)
 			slot := types.NewVar(arg.Pos(), fn.Pkg(), param.Name(), param.Type())
 			s.bind(f.Name, slot, arg)
-			d := &dynamic{transaction: true, Slot: f.Name + "." + fn.Name(), Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+			d := &dynamic{transaction: true, Slot: f.Name + "." + fn.Name(), site: c.site, Locks: c.Locks, Spawn: c.Spawn}
 			f.Dynamic = append(f.Dynamic, d)
 			s.flow.sites = append(s.flow.sites, invocation{caller: f, slot: slot, call: d})
 		}
@@ -242,7 +246,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call, stack []ast.N
 		switch ast.Unparen(x.Fun).(type) {
 		case *ast.IndexExpr, *ast.CallExpr, *ast.TypeAssertExpr:
 			if callbackType(s.info.TypeOf(x.Fun)) {
-				d := &dynamic{Slot: f.Name + "." + types.ExprString(x.Fun), Line: c.Line, Spawn: c.Spawn, Locks: c.Locks, Unknown: true, Gaps: []string{"indirect-expression"}}
+				d := &dynamic{Slot: f.Name + "." + types.ExprString(x.Fun), site: c.site, Spawn: c.Spawn, Locks: c.Locks, Unknown: true, Gaps: []string{"indirect-expression"}}
 				f.Dynamic = append(f.Dynamic, d)
 				f.Unresolved++
 				return true
@@ -261,7 +265,7 @@ func (s *source) dynamicCall(f *function, x *ast.CallExpr, c call, stack []ast.N
 	if method != nil {
 		slotName += "." + method.Name()
 	}
-	d := &dynamic{Guarded: s.guardedCallback(x, stack), Arguments: &c, Slot: slotName, Line: c.Line, Locks: c.Locks, Spawn: c.Spawn}
+	d := &dynamic{Guarded: s.guardedCallback(x, stack), Arguments: &c, Slot: slotName, site: c.site, Locks: c.Locks, Spawn: c.Spawn}
 	d.Field = slot.IsField() && method == nil
 	f.Dynamic = append(f.Dynamic, d)
 	s.flow.sites = append(s.flow.sites, invocation{f, slot, method, d, x.Args})

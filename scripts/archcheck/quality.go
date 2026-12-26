@@ -80,13 +80,15 @@ func quality(file *ast.File, fs *token.FileSet, info *types.Info) []metric {
 				measure(name, fn.Pos(), fn.Body)
 			}
 		}
-		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.VAR {
-			for _, spec := range g.Specs {
-				v := spec.(*ast.ValueSpec)
-				for i, value := range v.Values {
-					if lit, ok := value.(*ast.FuncLit); ok && i < len(v.Names) {
-						measure(file.Name.Name+"."+v.Names[i].Name, lit.Pos(), lit.Body)
-					}
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range g.Specs {
+			v := spec.(*ast.ValueSpec)
+			for i, value := range v.Values {
+				if lit, ok := value.(*ast.FuncLit); ok && i < len(v.Names) {
+					measure(file.Name.Name+"."+v.Names[i].Name, lit.Pos(), lit.Body)
 				}
 			}
 		}

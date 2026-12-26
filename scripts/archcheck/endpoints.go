@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -13,6 +14,7 @@ import (
 type routeKey struct{ Path, Method string }
 
 type endpoint struct {
+	handler ast.Expr
 	routeKey
 	Target              string
 	Reply, Registration bool
@@ -24,10 +26,13 @@ type requestFields struct {
 	*source
 	request types.Object
 	aliases map[types.Object]string
-	sites   []endpoint
+	found   []endpoint
 }
 
 func (r *requestFields) field(x ast.Expr) string {
+	if r.request == nil {
+		return ""
+	}
 	if id, ok := ast.Unparen(x).(*ast.Ident); ok {
 		return r.aliases[r.object(id)]
 	}
@@ -101,20 +106,23 @@ func (r *requestFields) alias(lhs, rhs []ast.Expr) {
 	}
 }
 
-func (s *source) endpoints(fn *ast.FuncDecl, request types.Object) []endpoint {
+func (s *source) endpoints(body *ast.BlockStmt, request types.Object) []endpoint {
 	r := requestFields{source: s, request: request, aliases: map[types.Object]string{}}
-	r.visit(fn.Body.List, routeKey{})
-	return r.sites
+	r.visit(body.List, routeKey{})
+	return r.found
 }
 
 func (r *requestFields) branch(current, next routeKey, at ast.Node, body []ast.Stmt) {
 	if next != current && next.Method != "" {
-		r.sites = append(r.sites, endpoint{routeKey: next, Line: r.line(at)})
+		r.found = append(r.found, endpoint{routeKey: next, Line: r.line(at)})
 	}
 	r.visit(body, next)
 }
 
 func (r *requestFields) visit(list []ast.Stmt, current routeKey) {
+	saved := r.aliases
+	r.aliases = maps.Clone(saved)
+	defer func() { r.aliases = saved }()
 	for _, stmt := range list {
 		switch v := stmt.(type) {
 		case *ast.AssignStmt:
@@ -172,7 +180,7 @@ func (r *requestFields) result(v *ast.ReturnStmt, current routeKey) {
 	default:
 		return
 	}
-	r.sites = append(r.sites, site)
+	r.found = append(r.found, site)
 }
 
 func (r *requestFields) rejection(body *ast.BlockStmt) bool {

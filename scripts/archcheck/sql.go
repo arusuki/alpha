@@ -10,11 +10,12 @@ import (
 )
 
 type sqlFact struct {
-	Text    string
-	Line    int
-	Args    []string
-	Dynamic bool
-	Partial bool
+	Executions []site `json:",omitempty"`
+	Text       string
+	Line       int
+	Args       []string
+	Dynamic    bool
+	Partial    bool
 }
 
 func (s *source) sqlConstant(x ast.Expr) string {
@@ -22,69 +23,6 @@ func (s *source) sqlConstant(x ast.Expr) string {
 		return constant.StringVal(value)
 	}
 	return ""
-}
-
-// Track the project's finite table-name sources by symbol identity: keyed
-// struct fields, literal ranges, and ordinary call arguments. Values describe
-// possible bindings, not a proof that a particular branch will execute.
-func (s *source) collectSQLValues() {
-	s.sqlValues = make(map[types.Object][]ast.Expr)
-	s.embeddedSQL = make(map[types.Object]bool)
-	bind := func(key types.Object, value ast.Expr) {
-		if key != nil {
-			s.sqlValues[key] = append(s.sqlValues[key], value)
-		}
-	}
-	for _, pkg := range sortedPackages(s.units) {
-		for _, file := range s.units[pkg] {
-			ast.Inspect(file, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.GenDecl:
-					if x.Tok == token.VAR && x.Doc != nil && len(x.Specs) == 1 {
-						for _, comment := range x.Doc.List {
-							if strings.HasPrefix(comment.Text, "//go:embed ") && strings.HasSuffix(comment.Text, ".sql") {
-								spec := x.Specs[0].(*ast.ValueSpec)
-								s.embeddedSQL[s.info.Defs[spec.Names[0]]] = true
-							}
-						}
-					}
-				case *ast.ValueSpec:
-					if len(x.Values) == len(x.Names) {
-						for i, id := range x.Names {
-							bind(s.info.Defs[id], x.Values[i])
-						}
-					}
-				case *ast.KeyValueExpr:
-					if id, ok := x.Key.(*ast.Ident); ok {
-						bind(s.info.Uses[id], x.Value)
-					}
-				case *ast.AssignStmt:
-					if len(x.Lhs) == len(x.Rhs) {
-						for i, lhs := range x.Lhs {
-							if id, ok := lhs.(*ast.Ident); ok {
-								bind(s.info.ObjectOf(id), x.Rhs[i])
-							}
-						}
-					}
-				case *ast.RangeStmt:
-					seq, ok := x.X.(*ast.CompositeLit)
-					if id, isID := x.Value.(*ast.Ident); ok && isID {
-						for _, item := range seq.Elts {
-							bind(s.info.ObjectOf(id), item)
-						}
-					}
-				case *ast.CallExpr:
-					sig, ok := s.info.TypeOf(x.Fun).(*types.Signature)
-					if ok && sig.Params().Len() == len(x.Args) {
-						for i, arg := range x.Args {
-							bind(sig.Params().At(i), arg)
-						}
-					}
-				}
-				return true
-			})
-		}
-	}
 }
 
 func (s *source) sqlOptions(x ast.Expr, depth int) []string {
@@ -103,9 +41,9 @@ func (s *source) sqlOptions(x ast.Expr, depth int) []string {
 	case *ast.CallExpr:
 		// The snapshot writer constructs variable-length placeholder lists.
 		// One row suffices to compile the same table and column accesses.
-		if types.ExprString(x.Fun) == "strings.TrimSuffix" && len(x.Args) == 2 && s.sqlConstant(x.Args[1]) == "," {
+		if s.packageRef(x.Fun, "strings") == "TrimSuffix" && len(x.Args) == 2 && s.sqlConstant(x.Args[1]) == "," {
 			r, ok := x.Args[0].(*ast.CallExpr)
-			if ok && types.ExprString(r.Fun) == "strings.Repeat" && len(r.Args) == 2 {
+			if ok && s.packageRef(r.Fun, "strings") == "Repeat" && len(r.Args) == 2 {
 				row := s.sqlConstant(r.Args[0])
 				if strings.Trim(row, "?,() ") == "" && strings.HasSuffix(row, ",") {
 					return []string{strings.TrimSuffix(row, ",")}
@@ -116,11 +54,8 @@ func (s *source) sqlOptions(x ast.Expr, depth int) []string {
 	default:
 		return nil
 	}
-	if s.sqlValues == nil {
-		s.collectSQLValues()
-	}
 	var values []string
-	for _, source := range s.sqlValues[s.info.ObjectOf(id)] {
+	for _, source := range s.values[s.info.ObjectOf(id)] {
 		next := s.sqlOptions(source, depth+1)
 		if len(next) == 0 {
 			next = []string{"__unknown_sql__"}
@@ -133,79 +68,120 @@ func (s *source) sqlOptions(x ast.Expr, depth int) []string {
 	return values
 }
 
-func (s *source) sqlFacts(body *ast.BlockStmt) []sqlFact {
+func (s *source) sqlFacts(body *ast.BlockStmt, f *function) []sqlFact {
 	var facts []sqlFact
-	var stack []ast.Node
+	var migration migrationEvidence
 	locals := map[types.Object][]int{}
-	ast.Inspect(body, func(n ast.Node) bool {
-		if n == nil {
-			stack = stack[:len(stack)-1]
+	ast.PreorderStack(body, nil, func(n ast.Node, stack []ast.Node) bool {
+		if len(stack) == 0 {
 			return true
 		}
-		var parent ast.Node
-		if len(stack) > 0 {
-			parent = stack[len(stack)-1]
-		}
-		if fn, ok := n.(*ast.FuncLit); ok && s.callbackKey(fn, parent) != "" {
-			return false
-		}
-		stack = append(stack, n)
-		if call, ok := n.(*ast.CallExpr); ok && s.unresolvedStatement(call) {
-			facts = append(facts, sqlFact{Line: s.line(call), Partial: true})
+		parent := stack[len(stack)-1]
+		switch v := n.(type) {
+		case *ast.FuncLit:
+			return s.callbackKey(v, parent) == ""
+		case *ast.CallExpr:
+			if s.unresolvedStatement(v) {
+				facts = append(facts, sqlFact{Line: s.line(v), Partial: true})
+			}
+			s.schemaExecution(&migration, f, v)
 		}
 		x, ok := n.(ast.Expr)
-		if !ok {
+		if !ok || !s.sqlCandidate(parent) {
 			return true
 		}
-		if _, nested := parent.(*ast.BinaryExpr); nested {
+		candidates := s.sqlExpressions(x)
+		var assigned []int
+		if id, ok := x.(*ast.Ident); ok {
+			assigned = locals[s.object(id)]
+		}
+		if len(candidates) == 0 && len(assigned) == 0 {
 			return true
-		}
-		if spec, ok := parent.(*ast.ValueSpec); ok {
-			if _, isConst := s.info.Defs[spec.Names[0]].(*types.Const); isConst {
-				return true
-			}
-		}
-		sql := s.sqlConstant(x)
-		bin, isConcat := x.(*ast.BinaryExpr)
-		candidate := sqlStart.MatchString(sql)
-		if !candidate && (!isConcat || bin.Op != token.ADD) {
-			if id, ok := x.(*ast.Ident); !ok || len(locals[s.info.ObjectOf(id)]) == 0 {
-				return true
-			}
 		}
 		var args []string
+		var execution *ast.CallExpr
 		if c, ok := parent.(*ast.CallExpr); ok {
-			for i, arg := range c.Args {
-				if arg == x {
-					for _, a := range c.Args[i+1:] {
-						args = append(args, types.ExprString(a))
-					}
-					break
-				}
-			}
-			if id, ok := x.(*ast.Ident); ok {
-				for _, i := range locals[s.info.ObjectOf(id)] {
-					facts[i].Args = args
-				}
+			args = sqlArguments(c, x)
+			if q, _ := sqlArgument(c); q == x {
+				execution = c
 			}
 		}
-		if candidate {
-			if assign, ok := parent.(*ast.AssignStmt); ok && len(assign.Lhs) == 1 {
-				if id, ok := assign.Lhs[0].(*ast.Ident); ok {
-					key := s.info.ObjectOf(id)
-					locals[key] = append(locals[key], len(facts))
-				}
+		if execution != nil {
+			for _, i := range assigned {
+				facts[i].Args = args
+				facts[i].Executions = append(facts[i].Executions, s.at(execution))
 			}
-			facts = append(facts, sqlFact{Text: sql, Line: s.line(x), Args: args})
-		} else if isConcat && sql == "" {
-			facts = append(facts, s.sqlConcat(bin, args)...)
+		}
+		for _, fact := range candidates {
+			fact.Args = args
+			if execution != nil {
+				fact.Executions = []site{s.at(execution)}
+			}
+			if lhs := s.sqlDestination(parent, x); lhs != nil {
+				locals[lhs] = append(locals[lhs], len(facts))
+			}
+			facts = append(facts, fact)
 		}
 		return true
 	})
+	f.Migration = migration.version && migration.check
 	return facts
 }
 
-func (s *source) sqlConcat(x ast.Expr, args []string) []sqlFact {
+func (s *source) sqlCandidate(parent ast.Node) bool {
+	switch v := parent.(type) {
+	case *ast.BinaryExpr:
+		return false
+	case *ast.ValueSpec:
+		_, isConst := s.info.Defs[v.Names[0]].(*types.Const)
+		return !isConst
+	}
+	return true
+}
+
+func (s *source) sqlDestination(parent ast.Node, x ast.Expr) types.Object {
+	switch v := parent.(type) {
+	case *ast.AssignStmt:
+		for i, rhs := range v.Rhs {
+			if rhs == x && i < len(v.Lhs) {
+				return s.object(v.Lhs[i])
+			}
+		}
+	case *ast.ValueSpec:
+		for i, rhs := range v.Values {
+			if rhs == x && i < len(v.Names) {
+				return s.object(v.Names[i])
+			}
+		}
+	}
+	return nil
+}
+
+func (s *source) sqlExpressions(x ast.Expr) []sqlFact {
+	sql := s.sqlConstant(x)
+	if sqlStart.MatchString(sql) {
+		return []sqlFact{{Text: sql, Line: s.line(x)}}
+	}
+	if b, ok := x.(*ast.BinaryExpr); ok && b.Op == token.ADD && sql == "" {
+		return s.sqlConcat(b)
+	}
+	return nil
+}
+
+func sqlArguments(c *ast.CallExpr, x ast.Expr) []string {
+	var args []string
+	for i, arg := range c.Args {
+		if arg == x {
+			for _, a := range c.Args[i+1:] {
+				args = append(args, types.ExprString(a))
+			}
+			break
+		}
+	}
+	return args
+}
+
+func (s *source) sqlConcat(x ast.Expr) []sqlFact {
 	var parts []ast.Expr
 	var flatten func(ast.Expr)
 	flatten = func(x ast.Expr) {
@@ -255,7 +231,7 @@ func (s *source) sqlConcat(x ast.Expr, args []string) []sqlFact {
 	var result []sqlFact
 	for i, v := range variants {
 		if i == 0 || variants[i-1] != v {
-			result = append(result, sqlFact{Text: v, Line: s.line(x), Args: args, Dynamic: true, Partial: strings.Contains(v, "__unknown_sql__")})
+			result = append(result, sqlFact{Text: v, Line: s.line(x), Dynamic: true, Partial: strings.Contains(v, "__unknown_sql__")})
 		}
 	}
 	return result
@@ -272,17 +248,14 @@ func (s *source) knownSQL(x ast.Expr, depth int) bool {
 		if s.sqlConstant(v) != "" {
 			return true
 		}
-		if s.sqlValues == nil {
-			s.collectSQLValues()
-		}
 		obj := s.info.ObjectOf(v)
 		if obj == nil {
 			return false
 		}
-		if s.embeddedSQL[obj] {
+		if s.embeddedSQL[obj] != "" {
 			return true
 		}
-		values := s.sqlValues[obj]
+		values := s.values[obj]
 		for _, value := range values {
 			if !s.knownSQL(value, depth+1) {
 				return false
@@ -290,20 +263,17 @@ func (s *source) knownSQL(x ast.Expr, depth int) bool {
 		}
 		return len(values) > 0
 	case *ast.BinaryExpr:
-		return s.sqlConstant(v) != "" || len(s.sqlConcat(v, nil)) > 0 ||
+		return s.sqlConstant(v) != "" || len(s.sqlConcat(v)) > 0 ||
 			(v.Op == token.ADD && s.knownSQL(v.X, depth+1) && s.knownSQL(v.Y, depth+1))
 	case *ast.CallExpr:
-		if types.ExprString(v.Fun) == "fmt.Sprintf" && len(v.Args) > 0 && s.sqlConstant(v.Args[0]) == "PRAGMA user_version=%d" {
+		if s.packageRef(v.Fun, "fmt") == "Sprintf" && len(v.Args) > 0 && s.sqlConstant(v.Args[0]) == "PRAGMA user_version=%d" {
 			return true
 		}
 		id, ok := v.Fun.(*ast.Ident)
 		if !ok {
 			return false
 		}
-		if s.sqlValues == nil {
-			s.collectSQLValues()
-		}
-		values := s.sqlValues[s.info.ObjectOf(id)]
+		values := s.values[s.info.ObjectOf(id)]
 		if len(values) == 1 {
 			if lit, ok := values[0].(*ast.FuncLit); ok && len(lit.Body.List) == 1 {
 				if r, ok := lit.Body.List[0].(*ast.ReturnStmt); ok && len(r.Results) == 1 {
