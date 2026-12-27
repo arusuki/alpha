@@ -1,8 +1,9 @@
 'use strict';
 (()=>{
-let epoch=0, timer=null, active=false, busy=false, settings=null, nodes=[], statusesPending=false;
+let epoch=0, timer=null, active=false, busy=false, settings=null, nodes=[], statusController=null;
 const admin=()=>platform.user?.role==='admin';
 const target=()=>$('mihomoTarget').value;
+const defaultTarget=$('mihomoTarget').options[0];
 const path=(id,action)=>`/api/mihomo/${encodeURIComponent(id)}/${action}`;
 const csv=value=>value.split(',').map(s=>s.trim()).filter(Boolean);
 function fields(){
@@ -109,15 +110,40 @@ function renderNodes(){
  }
  renderService();
 }
-async function refreshStatus(){
- if(!active||!admin()||statusesPending)return;
- const seq=epoch;statusesPending=true;
- try{const data=await api('/api/mihomo/status');if(seq!==epoch||!active)return;nodes=data.nodes;renderNodes();}
- catch(e){if(seq===epoch)$('mihomoSummary').textContent='状态读取失败：'+e.message;}
- finally{if(seq===epoch){statusesPending=false;clearTimeout(timer);if(active)timer=setTimeout(refreshStatus,5000);}}
+const pollingActive=()=>active&&admin()&&!document.hidden;
+function stopStatusPoll(){
+ clearTimeout(timer);
+ statusController?.abort();
+ statusController=null;
 }
+async function refreshStatus(){
+ if(!pollingActive()||statusController)return;
+ clearTimeout(timer);
+ const controller=statusController=new AbortController();
+ try{
+  const data=await api('/api/mihomo/status',{signal:controller.signal});
+  if(controller!==statusController||!pollingActive())return;
+  nodes=data.nodes;
+  renderNodes();
+ }catch(e){
+  if(controller===statusController&&pollingActive())$('mihomoSummary').textContent='状态读取失败：'+e.message;
+ }finally{
+  if(controller===statusController){
+   statusController=null;
+   if(pollingActive())timer=setTimeout(refreshStatus,5000);
+  }
+ }
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden)stopStatusPoll();
+ else if(pollingActive())refreshStatus();
+});
 async function loadSettings(){
- if(!admin()||busy)return;const seq=++epoch;statusesPending=false;clearTimeout(timer);settings=null;fields();
+ if(!admin()||busy)return;
+ const seq=++epoch;
+ stopStatusPoll();
+ settings=null;
+ fields();
  $('mihomoError').textContent='';$('mihomoMessage').textContent='正在读取配置…';$('mihomoPreviewPanel').hidden=true;$('mihomoPreviewYAML').value='';
  const id=target();renderService();
  try{const data=await api(path(id,'settings'));if(seq!==epoch)return;fillConfig(data);$('mihomoMessage').textContent='';}
@@ -157,6 +183,31 @@ $('mihomoInherit').addEventListener('change',()=>{
 });
 $('mihomoAddSubscription').addEventListener('click',()=>subscriptionRow());$('mihomoAddFilter').addEventListener('click',()=>filterRow());
 $('mihomoDefaultTemplate').addEventListener('click',()=>{if(settings)$('mihomoTemplate').value=settings.default_template;});
-function leave(){active=false;epoch++;clearTimeout(timer);busy=false;statusesPending=false;}
-window.MihomoUI={open(){if(!admin())return;active=true;loadSettings();},leave,reset(){leave();settings=null;nodes=[];$('mihomoSubscriptions').replaceChildren();$('mihomoFilters').replaceChildren();$('mihomoTemplate').value='';$('mihomoPreviewYAML').value='';$('mihomoPreviewPanel').hidden=true;$('mihomoGroups').replaceChildren();$('mihomoNodes').replaceChildren();$('mihomoError').textContent='';$('mihomoNodeError').textContent='';$('mihomoMessage').textContent='';fields();}};
+function leave(){
+ active=false;
+ epoch++;
+ stopStatusPoll();
+ busy=false;
+}
+window.MihomoUI={
+ open(){
+  if(!admin())return;
+  if(!target())$('mihomoTarget').append(defaultTarget);
+  active=true;
+  loadSettings();
+ },
+ leave,
+ reset(){
+  leave();
+  settings=null;
+  nodes=[];
+  $('mihomoForm').reset();
+  for(const id of ['mihomoSubscriptions','mihomoFilters','mihomoGroups','mihomoNodes','mihomoTarget'])$(id).replaceChildren();
+  $('mihomoTemplate').value='';
+  $('mihomoPreviewYAML').value='';
+  $('mihomoPreviewPanel').hidden=true;
+  for(const id of ['mihomoSummary','mihomoServiceStatus','mihomoError','mihomoNodeError','mihomoMessage','mihomoPreviewSummary'])$(id).textContent='';
+  fields();
+ }
+};
 })();

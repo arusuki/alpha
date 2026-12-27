@@ -8,7 +8,25 @@ const definitions={
 };
 const labels={running:'运行中',exited:'已停止',created:'尚未启动',missing:'未部署',unknown:'状态未知',restarting:'重启中',paused:'已暂停',dead:'异常',mounted:'已挂载',waiting:'等待容器启动',pending:'待应用'};
 let epoch=0,busy=false,data=null,members=[],active='tetragon',drafts=new Map(),membersError='';
-function reset(){epoch++;busy=false;data=null;members=[];active='tetragon';drafts.clear();membersError='';$('serviceCards').replaceChildren();$('serviceNav').replaceChildren();$('serviceMounts').replaceChildren();$('serviceMountPanel').hidden=true;$('servicesError').textContent='';$('servicesMessage').textContent='';$('servicesRefresh').disabled=false;}
+function clearServices(){
+ data=null;
+ $('serviceCards').replaceChildren();
+ $('serviceNav').replaceChildren();
+ $('serviceMounts').replaceChildren();
+ $('serviceMountPanel').hidden=true;
+}
+function reset(){
+ epoch++;
+ busy=false;
+ members=[];
+ active='tetragon';
+ drafts.clear();
+ membersError='';
+ clearServices();
+ $('servicesError').textContent='';
+ $('servicesMessage').textContent='';
+ $('servicesRefresh').disabled=false;
+}
 function capture(){for(const form of $('serviceCards').querySelectorAll('form'))drafts.set(form.dataset.serviceConfig,new FormData(form));}
 function select(name){
  active=name;
@@ -130,7 +148,11 @@ function render(){
 async function refresh(){
  const token=++epoch;$('servicesError').textContent='';$('servicesRefresh').disabled=true;
  try{const result=await api(path);if(token!==epoch)return;data=result;render();}
- catch(e){if(token!==epoch)return;$('servicesError').textContent=e.message;data=null;$('serviceCards').replaceChildren();$('serviceNav').replaceChildren();$('serviceMounts').replaceChildren();$('serviceMountPanel').hidden=true;}
+ catch(e){
+  if(token!==epoch)return;
+  $('servicesError').textContent=e.message;
+  clearServices();
+ }
  finally{if(token===epoch)$('servicesRefresh').disabled=busy;}
 }
 async function open(){

@@ -100,8 +100,41 @@ function render(){
  $('bastionAssignments').innerHTML=assignmentsHTML(d.assignments,true)||'<p class="empty">暂无使用者资源。完成注册后，可在这里查看授权和分配情况。</p>';
 }
 
-async function task(fn){if(state.busy||platform.user?.role!=='admin')return;const epoch=state.epoch;state.busy=true;controls();$('bastionError').textContent='';$('bastionMemberError').textContent='';$('bastionNodeError').textContent='';try{await fn(epoch);}catch(e){if(epoch===state.epoch)$($('bastionNodeDialog').open?'bastionNodeError':$('bastionMemberDialog').open?'bastionMemberError':'bastionError').textContent=e.message;}finally{if(epoch===state.epoch){state.busy=false;controls();}}}
-async function load(epoch,settings=false){const [data,cfg,ssh]=await Promise.all([api('/api/bastion/resources'),settings?api('/api/tailscale/settings'):null,settings?api('/api/bastion/ssh'):null]);if(epoch!==state.epoch)return;state.data=data;if(cfg){state.settings=cfg;$('bastionTailnet').value=cfg.tailnet;$('bastionTokenStatus').textContent=cfg.has_api_token?'已保存 API Key · 版本 '+cfg.revision:'尚未配置 API Key';}if(ssh)renderSSH(ssh);render();}
+async function task(fn){
+ if(state.busy||platform.user?.role!=='admin')return;
+ const epoch=state.epoch;
+ state.busy=true;
+ controls();
+ for(const id of ['bastionError','bastionMemberError','bastionNodeError'])$(id).textContent='';
+ try{
+  await fn(epoch);
+ }catch(e){
+  if(epoch!==state.epoch)return;
+  const id=$('bastionNodeDialog').open?'bastionNodeError':$('bastionMemberDialog').open?'bastionMemberError':'bastionError';
+  $(id).textContent=e.message;
+ }finally{
+  if(epoch===state.epoch){
+   state.busy=false;
+   controls();
+  }
+ }
+}
+async function load(epoch,settings=false){
+ const [data,cfg,ssh]=await Promise.all([
+  api('/api/bastion/resources'),
+  settings?api('/api/tailscale/settings'):null,
+  settings?api('/api/bastion/ssh'):null
+ ]);
+ if(epoch!==state.epoch)return;
+ state.data=data;
+ if(cfg){
+  state.settings=cfg;
+  $('bastionTailnet').value=cfg.tailnet;
+  $('bastionTokenStatus').textContent=cfg.has_api_token?'已保存 API Key · 版本 '+cfg.revision:'尚未配置 API Key';
+ }
+ if(ssh)renderSSH(ssh);
+ render();
+}
 async function member(epoch,id){
  const v=await api(`/api/members/${id}/resources`);
  if(epoch!==state.epoch)return;
@@ -186,7 +219,13 @@ $('bastionSSHGenerateForm').addEventListener('submit',event=>{event.preventDefau
 $('bastionSSHDownload').addEventListener('click',()=>{
  if(state.busy||platform.user?.role!=='admin'||!state.identity)return;
  const url=URL.createObjectURL(new Blob([state.identity.public_key+'\n'],{type:'text/plain;charset=utf-8'}));
- const link=document.createElement('a');link.href=url;link.download='control-service.pub';document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ const link=document.createElement('a');
+ link.href=url;
+ link.download='control-service.pub';
+ document.body.appendChild(link);
+ link.click();
+ link.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
 function openNode(id){
  if(state.busy||platform.user?.role!=='admin')return;
@@ -264,7 +303,17 @@ $('bastionMemberDialog').addEventListener('close',()=>{state.member=null;$('bast
 $('bastionShareRefresh').addEventListener('click',()=>task(async e=>{const id=state.member.member_id;await api(`/api/bastion/members/${id}/refresh`,{method:'POST',body:'{}'});await member(e,id);await load(e);}));
 $('bastionMemberRefresh').addEventListener('click',()=>task(e=>member(e,state.member.member_id)));
 $('bastionMemberRetry').addEventListener('click',()=>task(async e=>{const id=state.member.member_id;await api(`/api/members/${id}/retry`,{method:'POST',body:'{}'});await member(e,id);}));
-$('bastionDeleteForm').addEventListener('submit',event=>{event.preventDefault();task(async e=>{if($('bastionDeleteConfirm').value!==state.member.access.username)throw Error('请填写完整使用者标识确认删除。');await api(`/api/members/${state.member.member_id}`,{method:'DELETE',body:'{}'});if(e!==state.epoch)return;$('bastionMemberDialog').close();$('bastionStatus').textContent='使用者已删除，容器保留并标为未归属，等待管理员手动回收。';await load(e);});});
+$('bastionDeleteForm').addEventListener('submit',event=>{
+ event.preventDefault();
+ task(async epoch=>{
+  if($('bastionDeleteConfirm').value!==state.member.access.username)throw Error('请填写完整使用者标识确认删除。');
+  await api(`/api/members/${state.member.member_id}`,{method:'DELETE',body:'{}'});
+  if(epoch!==state.epoch)return;
+  $('bastionMemberDialog').close();
+  $('bastionStatus').textContent='使用者已删除，容器保留并标为未归属，等待管理员手动回收。';
+  await load(epoch);
+ });
+});
 $('bastionResolveForm').addEventListener('submit',event=>{event.preventDefault();task(async e=>{const id=state.member.member_id;await api(`/api/bastion/members/${id}/resolve-invite`,{method:'POST',body:JSON.stringify({invite_id:$('bastionResolveID').value})});await member(e,id);});});
 $('bastionConfirmAbsent').addEventListener('click',()=>task(async e=>{const id=state.member.member_id;await api(`/api/bastion/members/${id}/resolve-invite`,{method:'POST',body:JSON.stringify({confirm_absent:true})});await member(e,id);}));
 $('bastionListInvites').addEventListener('click',()=>task(async e=>{const r=await api(`/api/bastion/tailscale/${encodeURIComponent(state.member.access.tailscale_id)}/invites`);if(e!==state.epoch)return;$('bastionInviteCandidates').innerHTML=r.invites.map(v=>row(v.id,`${esc(v.created)} · ${v.accepted?'已接受':'等待接受'}${v.acceptedBy?.loginName?' · '+esc(v.acceptedBy.loginName):''}`)).join('')||'<p>暂无邀请。</p>';}));

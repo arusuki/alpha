@@ -1,12 +1,13 @@
 'use strict';
 function pageModules() {
   return {
-    overview:window.StorageWorkspace, settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
+    dashboard:window.DashboardUI, overview:window.StorageWorkspace, settings:window.SettingsUI, 'update-settings':window.UpdatesUI, mihomo:window.MihomoUI,
     interconnect:window.InterconnectUI, processes:window.ProcessUI, gpus:window.GPUUI,
     containers:window.ContainersUI, services:window.ServicesUI, members:window.MembersUI,
     bastion:window.BastionUI, cluster:window.ClusterUI
   };
 }
+const showPage=(()=>{
 const headings={
     interconnect:['CLUSTER / NETWORK','容器互联','管理容器的专用 IPv4 地址和访问规则。'],
     services:['NODE / SERVICES','节点服务','启停服务，设置采集参数和容器挂载。'],
@@ -39,7 +40,6 @@ function showPage(page,navigate=true) {
   document.querySelectorAll('.platform-page').forEach(el=>el.hidden=el.id!==`page-${page}`);
   document.querySelectorAll('.platform-nav [data-page]').forEach(el=>{const active=el.dataset.page===(storage?'overview':page);el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});
   Motion.select($('platformNav'));
-  $('dashboardRefresh').hidden=page!=='dashboard';
   if(navigate && changed){window.history?.pushState(null,'','#'+page);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
   if(changed && ['overview','dashboard'].includes(page) && platform.poll)syncState().catch(e=>message(e.message));
   activatePage(page);
@@ -48,9 +48,10 @@ function activatePage(page) {
   const modules=pageModules();
   for(const [name,module] of Object.entries(modules)) {
     if(name===page)module?.open?.();
-    else if(module?.leave)module.leave();
-    else if(name==='gpus'||name==='processes')module?.close?.();
+    else module?.leave?.();
   }
   if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
 }
 window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));
+return showPage;
+})();

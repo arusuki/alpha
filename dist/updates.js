@@ -44,7 +44,12 @@ async function refreshHealth(){
 }
 async function load(){
  if(!admin()||busy||!target())return;
- const seq=++epoch;revision=null;fields(true);clearHealth();$('updateError').textContent='';$('updateStatus').textContent='正在读取…';
+ const seq=++epoch;
+ revision=null;
+ fields(true);
+ clearHealth();
+ $('updateError').textContent='';
+ $('updateStatus').textContent='正在读取…';
  try{
   const data=await api(endpoint('settings'));
   if(seq!==epoch)return;
@@ -71,7 +76,16 @@ $('updateSettingsForm').addEventListener('submit',async e=>{
  e.preventDefault();if(!admin()||busy||revision===null)return;
  const seq=epoch;busy=true;fields(true);$('updateError').textContent='';
  const config={command:$('updateCommand').value.trim(),http_proxy:$('updateProxy').value.trim(),repo:$('updateRepo').value.trim(),prerelease:$('updatePrerelease').checked,automatic:$('updateAutomatic').checked,webhook_secret:$('updateSecret').value,clear_webhook_secret:$('updateClearSecret').checked};
- try{const data=await api(endpoint('settings'),{method:'PUT',body:JSON.stringify({revision,config})});if(seq!==epoch)return;revision=data.revision;if(target()==='control')tokenRevision=data.revision;$('updateSecret').value='';$('updateClearSecret').checked=false;$('updateSecretState').textContent=data.config.has_webhook_secret?'已保存 Secret；留空保留':'尚未启用 webhook';$('updateStatus').textContent='更新设置已保存';}
+ try{
+  const data=await api(endpoint('settings'),{method:'PUT',body:JSON.stringify({revision,config})});
+  if(seq!==epoch)return;
+  revision=data.revision;
+  if(target()==='control')tokenRevision=data.revision;
+  $('updateSecret').value='';
+  $('updateClearSecret').checked=false;
+  $('updateSecretState').textContent=data.config.has_webhook_secret?'已保存 Secret；留空保留':'尚未启用 webhook';
+  $('updateStatus').textContent='更新设置已保存';
+ }
  catch(e){if(seq===epoch)$('updateError').textContent=e.message;}
  finally{if(seq===epoch){busy=false;fields(false);}}
 });
@@ -93,5 +107,24 @@ $('updateNow').addEventListener('click',async()=>{
  finally{if(seq===epoch){busy=false;fields(false);await refreshHealth();}}
 });
 $('updateTarget').addEventListener('change',load);$('updateReload').addEventListener('click',async()=>{await load();await loadToken();});
-window.UpdatesUI={open,refreshHealth,reset(){epoch++;tokenEpoch++;revision=null;tokenRevision=null;busy=false;clearHealth();$('updateToken').value='';$('updateClearToken').checked=false;$('updateTokenState').textContent='';$('updateTokenStatus').textContent='';$('updateTokenError').textContent='';$('updateTokenFields').disabled=true;$('updateSecret').value='';$('updateProxy').value='';$('updateStatus').textContent='';$('updateError').textContent='';fields(true);}};
+function reset(){
+ epoch++;
+ tokenEpoch++;
+ revision=null;
+ tokenRevision=null;
+ busy=false;
+ clearHealth();
+ $('updateToken').value='';
+ $('updateClearToken').checked=false;
+ $('updateTokenState').textContent='';
+ $('updateTokenStatus').textContent='';
+ $('updateTokenError').textContent='';
+ $('updateTokenFields').disabled=true;
+ $('updateSecret').value='';
+ $('updateProxy').value='';
+ $('updateStatus').textContent='';
+ $('updateError').textContent='';
+ fields(true);
+}
+window.UpdatesUI={open,refreshHealth,reset};
 })();

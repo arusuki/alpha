@@ -367,7 +367,7 @@ try:
         page.locator('.platform-nav [data-page="dashboard"]').click()
         check_container_link(page)
         page.goto('http://127.0.0.1:' + str(server.server_port) + NODE_PATH + '#processes')
-        page.wait_for_function('processView.data !== null')
+        expect(page.locator('#processWorkspace')).to_be_visible()
         assert page.locator('#processTotalCount').inner_text() == '4'
         assert page.locator('#processTree tr').count() == 3
         assert page.locator('#processTree img').count() == 0
@@ -380,7 +380,7 @@ try:
                              ('name-asc', 'web-container'), ('name-desc', 'training-container')]:
             page.locator('#processSort').select_option(order)
             assert page.locator('[data-process-group]').first.get_attribute('data-process-group') == first
-            assert page.evaluate('processView.selected') == 'training-container', 'sorting must preserve selection'
+            expect(training, 'sorting must preserve selection').to_have_attribute('aria-pressed', 'true')
         page.locator('#processSearch').fill('Alpha-web')
         assert page.locator('[data-process-group]').count() == 1
         assert page.locator('#processTreeTitle').inner_text() == 'Alpha-web'
@@ -389,7 +389,10 @@ try:
         page.locator('#processSearch').fill('')
         page.locator('#processSort').select_option('count-desc')
         page.locator('[data-process-toggle=exec-101]').focus()
-        page.evaluate('loadProcesses()')
+        refresh = page.locator('#processRefresh')
+        with page.expect_response('**/api/process/forest*'):
+            refresh.evaluate('button => button.click()')
+        expect(refresh).to_be_enabled()
         assert page.locator('[data-process-toggle=exec-101]').evaluate('(e) => e === document.activeElement')
         page.locator('[data-process-toggle=exec-101]').click()
         assert page.locator('#processTree tr').count() == 1
@@ -400,7 +403,7 @@ try:
         page.locator('#processSearch').fill('')
         page.locator('#processExpand').click()
         page.locator('#processHost').check()
-        page.wait_for_function('processView.data?.forest.host !== undefined')
+        expect(page.locator('[data-process-group="@host"]')).to_be_visible()
         assert page.locator('#processTotalCount').inner_text() == '5'
         page.locator('[data-process-group="@host"]').click()
         assert page.locator('#processTreeTitle').inner_text() == '宿主机'
@@ -427,10 +430,10 @@ try:
         expect(page.locator('#processTotalCount')).to_have_text('5')
         unavailable = True
         page.locator('#processRefresh').click()
-        page.wait_for_function('processView.error !== ""')
+        expect(page.locator('#processConnection')).to_have_attribute('data-state', 'error')
         assert '上次采集' in page.locator('#processTreeHint').inner_text()
         page.locator('.platform-nav [data-page=dashboard]').click()
-        assert page.evaluate('processView.controller === null')
+        expect(refresh).to_be_enabled()
         count = len([c for c in calls if '/api/process/' in c])
         page.wait_for_timeout(3200)
         assert len([c for c in calls if '/api/process/' in c]) == count
@@ -438,7 +441,7 @@ try:
         assert page.locator('#page-processes').is_visible()
         unavailable = False
         page.locator('#processRefresh').click()
-        page.wait_for_function('processView.error === ""')
+        expect(page.locator('#processConnection')).to_have_attribute('data-state', 'connected')
         page.locator('.platform-nav [data-page=overview]').click()
         page.wait_for_selector('#onlineStorage [data-slot=partitions] button')
         assert not page.locator('#storageNav, #startScan, #page-history').count()
@@ -490,7 +493,7 @@ try:
         page.locator('.platform-nav [data-page=dashboard]').click()
         unavailable = True
         page.locator('.module-process').click()
-        page.wait_for_function('processView.error !== ""')
+        expect(page.locator('#processConnection')).to_have_attribute('data-state', 'error')
         assert page.locator('#processEmptyTitle').inner_text() == '暂时无法读取进程'
         assert page.locator('#processTotalCount').inner_text() == '—'
         expect(page.locator('#processStatusHint')).to_have_text('未启用容器进程监控')
@@ -503,8 +506,8 @@ try:
         page.unroute(route)
         unavailable = False
         page.locator('#processRetry').click()
-        page.wait_for_function('processView.data !== null')
-        assert page.locator('#processWorkspace').is_visible()
+        expect(page.locator('#processWorkspace')).to_be_visible()
+        expect(page.locator('#processConnection')).to_have_attribute('data-state', 'connected')
 
         page.locator('#controlMenu').click()
         page.locator('#logoutButton').click()

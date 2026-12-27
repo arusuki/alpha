@@ -1,5 +1,6 @@
 'use strict';
-const processView={epoch:0,timer:null,controller:null,data:null,error:'',selected:null,collapsed:new Set(),query:'',host:false,sort:'count-desc'};
+(()=>{
+const processView={epoch:0,timer:null,timeout:null,controller:null,data:null,error:'',selected:null,collapsed:new Set(),query:'',host:false,sort:'count-desc'};
 const processHTML=new Map();
 function processGroups() {
   const forest=processView.data?.forest;
@@ -111,15 +112,16 @@ function renderProcesses() {
   updateProcessHTML('processTree',rows.map(processRow).join(''));
   $('processTreeFoot').textContent=`显示 ${rows.length} 个进程${selected.rows.length>limit?`（共 ${selected.rows.length} 个，请搜索缩小范围）`:''} · 进程数据来自实时观测，不保证覆盖所有系统进程。`;
 }
+const active=()=>!!platform.user&&platform.page==='processes'&&!document.hidden;
 function scheduleProcessPoll() {
   clearTimeout(processView.timer);
-  if(platform.user&&platform.page==='processes')processView.timer=setTimeout(loadProcesses,3000);
+  if(active())processView.timer=setTimeout(loadProcesses,3000);
 }
 async function loadProcesses() {
-  if(!platform.user||platform.page!=='processes'||processView.controller)return;
+  if(!active()||processView.controller)return;
   clearTimeout(processView.timer);
   const epoch=processView.epoch,controller=new AbortController();processView.controller=controller;
-  const timeout=setTimeout(()=>controller.abort(),15000);
+  processView.timeout=setTimeout(()=>controller.abort(),15000);
   $('processRefresh').disabled=true;$('processRetry').disabled=true;
   try{
     const result=await api('/api/process/forest'+(processView.host?'?host=1':''),{signal:controller.signal});
@@ -127,15 +129,41 @@ async function loadProcesses() {
     if(!result.status||!result.forest||!Array.isArray(result.forest.containers))throw Error('进程监控返回了无效数据');
     processView.data=result;processView.error='';renderProcesses();
   }catch(error){if(epoch===processView.epoch){processView.error=error.name==='AbortError'?'读取进程超时，请重试':error.message;renderProcesses();}}
-  finally{clearTimeout(timeout);if(epoch===processView.epoch){processView.controller=null;$('processRefresh').disabled=false;$('processRetry').disabled=false;scheduleProcessPoll();}}
+  finally{
+    if(epoch===processView.epoch){
+      clearTimeout(processView.timeout);
+      processView.controller=null;
+      $('processRefresh').disabled=false;
+      $('processRetry').disabled=false;
+      scheduleProcessPoll();
+    }
+  }
 }
 function stopProcessPoll() {
-  clearTimeout(processView.timer);processView.epoch++;processView.controller?.abort();processView.controller=null;
-  $('processRefresh').disabled=false;$('processRetry').disabled=false;
+  clearTimeout(processView.timer);
+  clearTimeout(processView.timeout);
+  processView.epoch++;
+  processView.controller?.abort();
+  processView.controller=null;
+  $('processRefresh').disabled=false;
+  $('processRetry').disabled=false;
 }
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)stopProcessPoll();
+  else if(active())loadProcesses();
+});
 window.ProcessUI={
-  open(){renderProcesses();loadProcesses();},close:stopProcessPoll,
-  reset(){stopProcessPoll();Object.assign(processView,{data:null,error:'',selected:null,collapsed:new Set(),query:'',host:false,sort:'count-desc'});$('processSearch').value='';$('processHost').checked=false;$('processSort').value=processView.sort;renderProcesses();}
+  open(){renderProcesses();loadProcesses();},
+  leave:stopProcessPoll,
+  reset(){
+    stopProcessPoll();
+    Object.assign(processView,{data:null,error:'',selected:null,collapsed:new Set(),query:'',host:false,sort:'count-desc'});
+    $('processSearch').value='';
+    $('processHost').checked=false;
+    $('processSort').value=processView.sort;
+    for(const id of ['processTreeTitle','processTreeID','processTreeHint','processTreeFoot'])$(id).textContent='';
+    renderProcesses();
+  }
 };
 $('processRefresh').addEventListener('click',loadProcesses);
 $('processRetry').addEventListener('click',loadProcesses);
@@ -145,3 +173,4 @@ $('processHost').addEventListener('change',event=>{stopProcessPoll();processView
 $('processExpand').addEventListener('click',()=>{processView.collapsed.clear();renderProcesses();});
 $('processContainers').addEventListener('click',event=>{const button=event.target.closest('[data-process-group]');if(button){processView.selected=button.dataset.processGroup;renderProcesses();}});
 $('processTree').addEventListener('click',event=>{const button=event.target.closest('[data-process-toggle]');if(button&&!button.disabled){const key=button.dataset.processToggle;if(processView.collapsed.has(key))processView.collapsed.delete(key);else processView.collapsed.add(key);renderProcesses();Array.from($('processTree').querySelectorAll('[data-process-toggle]')).find(el=>el.dataset.processToggle===key)?.focus({preventScroll:true});}});
+})();

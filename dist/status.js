@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
   const $=id=>document.getElementById(id);
-  const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const {esc}=DiskCapacity;
   const username=decodeURIComponent(location.pathname.split('/')[2]);
   const endpoint='/api/status/'+encodeURIComponent(username);
   const storageKey='alpha.member-session.'+username;
@@ -23,8 +23,18 @@
     $('loginPanel').append($('statusError'));
     for(const link of links)link.hash=link.dataset.page;
     for(const details of document.querySelectorAll('#statusContent details[open]'))details.open=false;
-    clearTimeout(state.timer);state.token='';state.data=null;state.busy=false;state.applying=null;stored('');
-    state.keysDirty=false;state.keysSaving=false;$('keysForm').reset();$('keysError').textContent='';$('keysMessage').textContent='';$('keysSyncState').textContent='';
+    clearTimeout(state.timer);
+    state.token='';
+    state.data=null;
+    state.busy=false;
+    state.applying=null;
+    stored('');
+    state.keysDirty=false;
+    state.keysSaving=false;
+    $('keysForm').reset();
+    $('keysError').textContent='';
+    $('keysMessage').textContent='';
+    $('keysSyncState').textContent='';
     $('loginPassword').value='';$('passwordForm').reset();$('passwordError').textContent='';$('loginPanel').hidden=false;$('statusContent').hidden=true;
     $('statusNodes').replaceChildren();$('sshConfig').textContent='';$('sshCommands').replaceChildren();$('controlStatusAddress').textContent='';$('memberIdentity').textContent='使用者 · '+username;
     $('statusError').textContent=message;$('statusMessage').textContent='';$('sshCopyStatus').textContent='';controls();
@@ -275,7 +285,13 @@
   $('memberKeys').addEventListener('input',()=>{state.keysDirty=true;$('keysMessage').textContent='';});
   $('keysForm').addEventListener('submit',async event=>{
     event.preventDefault();if(state.busy)return;
-    const epoch=state.epoch;state.busy=true;state.keysSaving=true;clearTimeout(state.timer);controls();$('keysError').textContent='';$('keysMessage').textContent='';
+    const epoch=state.epoch;
+    state.busy=true;
+    state.keysSaving=true;
+    clearTimeout(state.timer);
+    controls();
+    $('keysError').textContent='';
+    $('keysMessage').textContent='';
     try{
       await request(endpoint+'/keys',{method:'POST',body:JSON.stringify({ssh_public_key:$('memberKeys').value})});
       if(epoch===state.epoch){state.keysDirty=false;$('keysMessage').textContent='公钥已保存，已提交自动下发。下方显示同步结果；失败后处理节点问题并再次保存即可重试。';}

@@ -4,33 +4,41 @@ const platform = {
   user:null,csrf:'',setup:false,page:'dashboard',poll:null,generation:0
 };
 const dateTime = value => value ? new Date(value*1000).toLocaleString('zh-CN') : '—';
-function apiURL(path) {
-  return platform.nodeID && /^\/api\/(state|owners|containers|process|gpu|storage)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
-}
-function apiFailure(status,detail) {
-  if(status===401 && platform.user)showAuth(false,'会话已过期，请重新登录。');
-  return Object.assign(Error(detail||'请求失败，请稍后重试'),{status});
-}
 async function api(path,options={}) {
+  function apiURL(path){
+    return platform.nodeID && /^\/api\/(state|owners|containers|process|gpu|storage)([/?]|$)/.test(path) ? `/api/cluster/nodes/${platform.nodeID}${path}` : path;
+  }
+  const generation=platform.generation;
   const response=await fetch(apiURL(path),{credentials:'same-origin',cache:'no-store',...options,headers:{'Content-Type':'application/json','X-CSRF-Token':platform.csrf,...options.headers}});
-  return readAPIResponse(response);
+  return readAPIResponse(response,undefined,generation);
 }
-async function readAPIResponse(response,fallback) {
+async function readAPIResponse(response,fallback,generation=platform.generation) {
+  function failure(detail) {
+    const status=response.status;
+    if(status===401 && platform.user && generation===platform.generation)showAuth(false,'会话已过期，请重新登录。');
+    return Object.assign(Error(detail||'请求失败，请稍后重试'),{status});
+  }
   let data;
   try{data=await response.json();}
   catch(error){
     if(error.name!=='SyntaxError')throw error;
-    throw apiFailure(response.status,`服务返回的数据格式不正确（HTTP ${response.status}）`);
+    throw failure(`服务返回的数据格式不正确（HTTP ${response.status}）`);
   }
-  if(!response.ok)throw apiFailure(response.status,data?.error||fallback);
+  if(!response.ok)throw failure(data?.error||fallback);
   return data;
 }
+async function act(fn,button) {
+  if(button)button.disabled=true;
+  try{await fn();}catch(error){message(error.message);}finally{if(button)button.disabled=false;}
+}
+const {showAuth,syncState}=(()=>{
 function resetWorkspace() {
   for(const module of Object.values(pageModules())) module?.reset?.();
 }
 function showAuth(setup,error='') {
   resetWorkspace();
   clearTimeout(platform.poll);platform.generation++;platform.user=null;platform.csrf='';platform.setup=setup;
+  $('sessionUser').textContent='';
   $('console').hidden=true;$('sessionControls').hidden=true;$('authPanel').hidden=false;
   for (const id of ['ownerDialog','passwordDialog']) if ($(id).open) $(id).close();
   $('authTitle').textContent=setup?'初始化管理员':'登录总控';
@@ -43,7 +51,6 @@ function showAuth(setup,error='') {
   window.AuthUI?.show({immediate:!!error});
 }
 async function enter(session,restorePage=true,back) {
-
   resetWorkspace();
   clearTimeout(platform.poll);
   platform.generation++;
@@ -95,10 +102,6 @@ async function syncState(){
   window.ClusterUI?.connected();
   window.DashboardUI.render(state.filesystems);
 }
-async function act(fn,button) {
-  if(button)button.disabled=true;
-  try{await fn();}catch(error){message(error.message);}finally{if(button)button.disabled=false;}
-}
 $('authForm').addEventListener('submit',async e=>{
   e.preventDefault();$('authSubmit').disabled=true;$('authError').textContent='';
   try{const session=await api(platform.setup?'/api/setup':'/api/login',{method:'POST',body:JSON.stringify({username:$('authUsername').value,password:$('authPassword').value})});$('authPassword').value='';await enter(session);}
@@ -127,3 +130,5 @@ window.addEventListener('pagehide',event=>{
 window.addEventListener('pageshow',event=>{
   if(event.persisted&&platform.page==='allocations')restoreSession();
 });
+return {showAuth,syncState};
+})();

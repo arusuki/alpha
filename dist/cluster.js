@@ -820,7 +820,18 @@ async function retryNode(){
   finally{if(epoch===state.epoch){state.opening=false;$('nodeUnavailableRetry').disabled=false;}}
 }
 window.ClusterUI={configure,refresh,unavailable,connected,reset(){
-  state.epoch++;state.opening=false;state.unavailableTarget=null;$('nodeUnavailableRetry').disabled=false;state.data=null;state.refreshFailed=false;state.pending=null;state.editing=null;state.removing=null;state.filter='all';state.nodesHTML='';busy(false);
+  state.epoch++;
+  state.opening=false;
+  state.unavailableTarget=null;
+  $('nodeUnavailableRetry').disabled=false;
+  state.data=null;
+  state.refreshFailed=false;
+  state.pending=null;
+  state.editing=null;
+  state.removing=null;
+  state.filter='all';
+  state.nodesHTML='';
+  busy(false);
   state.reconnecting.clear();state.reconnectErrors.clear();state.expandedNodes.clear();
   document.body.classList.remove('control-room');
   gpuMap.reset();collapseMenu();allocations.reset();$('clusterInvite').hidden=true;

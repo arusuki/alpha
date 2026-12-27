@@ -139,7 +139,19 @@ window.MembersUI={
   invitationOptions(form=null){return invitationPage(form,'/admin/member-invitations/select');},
   reset(){
     pager.reset();$('membersCount').textContent='';
-    state.permissions=null;state.nodes=[];state.members=[];$('memberPermissionsDialog').close();$('invitationNodeChoices').replaceChildren();state.epoch++;state.schema=null;state.busy=false;state.deleting=null;state.resetting=null;$('memberDeleteDialog').close();$('memberPasswordDialog').close();$('memberPasswordForm').reset();
+    state.permissions=null;
+    state.nodes=[];
+    state.members=[];
+    $('memberPermissionsDialog').close();
+    $('invitationNodeChoices').replaceChildren();
+    state.epoch++;
+    state.schema=null;
+    state.busy=false;
+    state.deleting=null;
+    state.resetting=null;
+    $('memberDeleteDialog').close();
+    $('memberPasswordDialog').close();
+    $('memberPasswordForm').reset();
     if($('memberInvitationDialog').open)$('memberInvitationDialog').close();clearCode();
     for(const id of ['membersBody','memberInvitationsPanel','memberSchemaFields','memberSchemaPreview'])$(id).innerHTML='';
     for(const id of ['membersError','membersStatus','memberSchemaStatus'])$(id).textContent='';
@@ -225,8 +237,9 @@ async function invitationPage(form=null,path='/admin/member-invitations'){
     const prefix=form.id==='memberInvitationForm'?'invitation':'share';
     form.elements.node_permissions.value=JSON.stringify(readPermissions(prefix));
   }
+  const generation=platform.generation;
   const response=await fetch(form?form.action:path,{credentials:'same-origin',cache:'no-store',method:form?'POST':'GET',headers:{'X-CSRF-Token':platform.csrf},...(form?{body:new URLSearchParams(new FormData(form))}:{})});
-  return response.ok?response.text():readAPIResponse(response,'邀请码操作失败');
+  return response.ok?response.text():readAPIResponse(response,'邀请码操作失败',generation);
 }
 function submitInvitation(event){
   const form=event.target;event.preventDefault();

@@ -224,7 +224,13 @@ async function refreshContainers(){
 }
 async function containerTask(fn){
   if(containerView.busy||!platform.user)return;
-  const generation=platform.generation;containerView.busy=true;containerControls();$('containersError').textContent='';$('containerActionError').textContent='';$('containerPermissionError').textContent='';$('containerPermissionDialogError').textContent='';
+  const generation=platform.generation;
+  containerView.busy=true;
+  containerControls();
+  $('containersError').textContent='';
+  $('containerActionError').textContent='';
+  $('containerPermissionError').textContent='';
+  $('containerPermissionDialogError').textContent='';
   try{await fn(generation);}
   catch(error){
     if(generation!==platform.generation)return;

@@ -167,14 +167,11 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#nodeContextName')).to_have_text('GPU 01')
             expect(page.locator('body')).not_to_have_class('control-room')
             expect(page.locator('.platform-nav [data-page="members"]')).not_to_be_visible()
-            # Let session restoration finish before the final deferred module arrives.
+            # Hold the final deferred module until the session handlers have registered.
             delayed = []
             page.route(url + '/cluster.js', lambda route: delayed.append(route), times=1)
             page.goto(url + '/nodes/' + first['id'] + '/', wait_until='commit')
-            for _ in range(100):
-                if page.evaluate('typeof enter === "function"'):
-                    break
-                page.wait_for_timeout(25)
+            page.wait_for_function('typeof showAuth === "function"')
             page.wait_for_timeout(500)
             assert delayed
             delayed[0].continue_()

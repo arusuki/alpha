@@ -85,8 +85,8 @@ root.innerHTML=`<div class="gpu-layout">
 </div>`;
 if(toolbar)toolbar.append(root.querySelector('.gpu-update'));
 const $=id=>root.querySelector('#'+id)||toolbar?.querySelector('#'+id);
-const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const state={data:null,error:'',selected:null,hours:6,step:0,end:null,timer:null,controller:null,epoch:0};
+const {esc}=DiskCapacity;
+const state={data:null,error:'',selected:null,hours:6,step:0,end:null,timer:null,timeout:null,controller:null,epoch:0};
 const palette=['#456d8e','#a04f6c','#706098','#98732b','#33797b','#855577','#5c699d','#745c57'];
 const colors=new Map();
 function color(owner){
@@ -407,11 +407,18 @@ board.addEventListener('keydown',e=>{
  const index=e.key==='Home'?0:e.key==='End'?last:Math.max(0,Math.min(last,move));
  showProbe(e.target.closest('.gpu-chart').dataset.device,Math.min(1,(index+.5)*h.step/(h.to-h.from)));
 });
-function stop(){clearTimeout(state.timer);state.epoch++;state.controller?.abort();state.controller=null;$('gpuRefresh').disabled=false;}
+function stop(){
+ clearTimeout(state.timer);
+ clearTimeout(state.timeout);
+ state.epoch++;
+ state.controller?.abort();
+ state.controller=null;
+ $('gpuRefresh').disabled=false;
+}
 async function load(){
  if(!active()||state.controller)return;
  clearTimeout(state.timer);const epoch=state.epoch,controller=new AbortController();state.controller=controller;$('gpuRefresh').disabled=true;
- const timeout=setTimeout(()=>controller.abort(),20000);
+ state.timeout=setTimeout(()=>controller.abort(),20000);
  const requestedStep=state.step;
  const query=new URLSearchParams({hours:state.hours,step:requestedStep||Math.max(15,Math.ceil(state.hours*3600/360/15)*15)});
  if(state.end!==null){
@@ -427,7 +434,14 @@ async function load(){
   state.data={...data,requestedStep};state.error='';render();
  }
  catch(e){if(epoch===state.epoch){state.error=e.name==='AbortError'?'GPU 数据读取超时，稍后自动重试':e.message;render();}}
- finally{clearTimeout(timeout);if(epoch===state.epoch){state.controller=null;$('gpuRefresh').disabled=false;if(active())state.timer=setTimeout(load,15000);}}
+ finally{
+  if(epoch===state.epoch){
+   clearTimeout(state.timeout);
+   state.controller=null;
+   $('gpuRefresh').disabled=false;
+   if(active())state.timer=setTimeout(load,15000);
+  }
+ }
 }
 function reload(){stop();clearProbe();controls();load();}
 function zoom(hours){state.hours=Math.max(.25,Math.min(72,hours));if(state.hours===72)state.end=null;reload();}
@@ -476,6 +490,7 @@ $('gpuPan').addEventListener('change',e=>{
 });
 return {
  open(){render();load();},
+ leave:stop,
  close:stop,
  reset(){
   stop();
@@ -490,9 +505,17 @@ return {
 }
 window.GPUUI={create,view,ownerLabel};
 const root=document.getElementById('page-gpus');
-if(root)Object.assign(window.GPUUI,create(root,{
- toolbar:document.getElementById('gpuTools'),motion:Motion,
- initialCard:new URLSearchParams(window.location.search).get('gpu'),
- request:(...args)=>api(...args),active:()=>!!platform.user&&platform.page==='gpus'
-}));
+if(root){
+ const active=()=>!!platform.user&&platform.page==='gpus'&&!document.hidden;
+ const adminGPU=create(root,{
+  toolbar:document.getElementById('gpuTools'),motion:Motion,
+  initialCard:new URLSearchParams(window.location.search).get('gpu'),
+  request:(...args)=>api(...args),active
+ });
+ Object.assign(window.GPUUI,adminGPU);
+ document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)adminGPU.leave();
+  else if(active())adminGPU.open();
+ });
+}
 })();
