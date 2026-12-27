@@ -192,6 +192,8 @@
   border-radius:50%; margin-left:5px; font-size:10px; vertical-align:1px; font-weight:600;
 }
 .usage-difference summary:hover span { color:var(--accent); }
+.usage-difference dl { display:grid; grid-template-columns:auto 1fr; gap:3px 12px; max-width:24em; margin:8px 0; color:var(--quiet); font-size:13px; }
+.usage-difference dd { margin:0; text-align:right; color:var(--ink); user-select:text; }
 .usage-difference>div { font-size:13px; color:var(--quiet); line-height:1.65; max-width:31em; margin-top:6px; }
 .usage-accounting[data-gap=over] .usage-difference strong { color:#a43d1a; }
 .usage-accounting[data-gap=positive] .usage-difference strong { color:#8d531f; }

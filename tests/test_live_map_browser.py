@@ -142,6 +142,28 @@ def check_pressure(page):
     expect(nav).to_have_attribute('data-pressure','normal')
 
 
+def check_reconciliation(page):
+    used=2**53-1
+    disk=dict(volume,total=used,used=used,available=0,difference=1,
+              groups=[dict(name='Host',kind='host',allocated=used-1,lines=[])])
+    overview.update(disks=[disk],poll=poll)
+    page.reload()
+    expect(page.locator('[data-slot=fraction]')).to_have_text('占已用 >99.9%')
+    details=page.locator('.usage-difference')
+    details.locator('summary').click()
+    expect(details.locator('dd')).to_have_text([f'{used} B',f'{used-1} B','1 B'])
+    for width in (320,390):
+        page.set_viewport_size(dict(width=width,height=760))
+        assert details.evaluate('e=>e.scrollWidth<=e.clientWidth && document.documentElement.scrollWidth<=innerWidth')
+        expect(page.get_by_role('button',name='立即同步')).to_be_visible()
+    disk.update(total=used+1,used=used+1)
+    disk['groups'][0]['allocated']=used
+    expect(details.locator('dd')).to_have_text(['—','—','1 B'])
+    page.evaluate('showAuth(false)')
+    expect(details.locator('dd')).to_have_text(['','',''])
+    expect(details.locator('dl')).to_be_hidden()
+
+
 def check_source_branches(page,disk):
     page.set_viewport_size(dict(width=1280,height=940))
     page.mouse.move(1,1)
@@ -414,6 +436,7 @@ try:
             page.set_viewport_size(dict(width=width,height=760))
             assert page.locator('.usage-ranking').evaluate('el=>el.scrollWidth<=el.clientWidth'),width
         page.locator('[data-part="1"]').click()
+        expect(page.locator('.usage-difference dd')).to_have_text(['45 B','45 B','0 B'])
         expect(page.locator('.usage-modes')).to_be_visible()
         expect(search).to_be_visible()
         expect(page.locator('.usage-key')).to_have_count(1)
@@ -503,6 +526,7 @@ try:
         expect(page.locator('[data-slot=gapLabel]')).to_have_text('已识别量超出当前已用')
         expect(page.locator('[data-slot=gapValue]')).to_have_text('50 B')
         expect(page.locator('[data-slot=measured]')).to_have_text('1.03 KiB')
+        expect(page.locator('.usage-difference dd')).to_have_text(['1000 B','1050 B','-50 B'])
         search.fill('abcd01234567')
         expect(ranks).to_have_count(1)
         expect(ranks.first.locator('.rank-match')).to_contain_text('归档')
@@ -513,6 +537,8 @@ try:
         expect(heading).to_have_text('没有可用分区')
         expect(keys).to_have_count(0)
         expect(page.locator('[data-part]')).to_have_count(0)
+        expect(page.locator('.usage-difference dd')).to_have_text(['','',''])
+        check_reconciliation(page)
         assert not errors, errors
         browser.close()
 finally:

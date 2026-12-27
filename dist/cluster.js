@@ -102,7 +102,7 @@ function nodeDisk(d){
       aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}">
       <i style="width:${DiskCapacity.percent(d.used,d.total)}%"></i>
     </span>
-    <b>${pressure==='high'?'! ':''}${percent}%</b>
+    <b>${pressure==='high'?'! ':''}${DiskCapacity.percentLabel(d.used,d.total,true)}</b>
     ${pressure!=='normal'&&available?`<small class="node-free">${available}</small>`:''}
   </span>`;
 }

@@ -13,7 +13,13 @@ const DiskCapacity = (() => {
   const filesystems = filesystems => filesystems.filter(d => d.mount==='/' || !virtualFilesystemTypes.has(d.fs));
   const percent = (value,total) => Number.isFinite(value) && total > 0 ? Math.max(0,Math.min(100,value/total*100)) : 0;
   const roundedPercent = (value,total) => Math.round(value*1000/total)/10;
-  const percentLabel = (value,total) => Number.isFinite(value) && total > 0 ? `${value > 0 && value/total < .001 ? '<0.1' : roundedPercent(value,total)}%` : '—';
+  function percentLabel(value,total,fixed=false){
+    if(!Number.isFinite(value)||!Number.isFinite(total)||total<=0)return '—';
+    if(value>0&&value/total<.001)return '<0.1%';
+    const rounded=roundedPercent(value,total);
+    if(rounded===100&&value!==total)return value<total?'>99.9%':'>100%';
+    return (fixed?rounded.toFixed(1):rounded)+'%';
+  }
   function reserve(d){
     return [d.total,d.used,d.available].every(Number.isFinite)?Math.max(0,d.total-d.used-d.available):0;
   }

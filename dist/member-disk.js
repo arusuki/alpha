@@ -21,6 +21,11 @@ const OnlineDisk = (() => {
             <div><span>已识别</span><strong data-slot="measured"></strong><small data-slot="fraction"></small></div>
             <details class="usage-difference">
               <summary><span data-slot="gapLabel"></span><strong data-slot="gapValue"></strong></summary>
+              <dl>
+                <dt>分区已用</dt><dd data-slot="usedBytes"></dd>
+                <dt>已识别</dt><dd data-slot="measuredBytes"></dd>
+                <dt>差额</dt><dd data-slot="gapBytes"></dd>
+              </dl>
               <div>差额 = 分区已用 − 已识别。可能来自待统计或未覆盖的文件、系统开销、已删仍打开的文件和采样时差。</div>
             </details>
           </div>
@@ -220,6 +225,11 @@ const OnlineDisk = (() => {
       missing?`已停止容器的 ${missing.toLocaleString()} 个挂载源已不存在，未计入`:''
     ].filter(Boolean).join(' · ');
   }
+  const bytes=value=>Number.isSafeInteger(value)?value+' B':'—';
+  function clearMeasures(root){
+    root.querySelector('.usage-difference').open=false;
+    for(const el of root.querySelectorAll('.usage-measures [data-slot]'))el.replaceChildren();
+  }
   function overview(root,admin,targets,showSource){
     const canOpen=g=>admin||g.kind==='owner'&&g.lines.some(line=>targets().some(t=>t.id===line.container));
     const chart=root.querySelector('[data-slot=distribution]'),tip=root.querySelector('[data-slot=breakdown]');
@@ -234,7 +244,7 @@ const OnlineDisk = (() => {
     let data,part,view,parent,picks=[],remainder=[];
     function reset(mount=null){
       part=mount;
-      root.querySelector('.usage-difference').open=false;
+      clearMeasures(root);
       parent=null;
       view={levels:[]};
       picks=[];
@@ -293,6 +303,9 @@ const OnlineDisk = (() => {
       Usage.text(metric('fraction'),used>0&&difference>=0?`占已用 ${percentLabel(measured,used)}`:'');
       Usage.text(metric('gapLabel'),difference<0?'已识别量超出当前已用':'未识别差额');
       Usage.text(metric('gapValue'),fmt(Math.abs(difference)));
+      Usage.text(metric('usedBytes'),bytes(used));
+      Usage.text(metric('measuredBytes'),Number.isSafeInteger(used)&&Number.isSafeInteger(difference)?bytes(measured):'—');
+      Usage.text(metric('gapBytes'),bytes(difference));
       accounting.dataset.gap=difference<0?'over':difference?'positive':'none';
       Usage.text(metric('issues'),coverageIssues(disk));
       const changes=gone?` · 本轮 ${gone.toLocaleString()} 个目录在扫描前已消失，已扣除旧记录`:'';
@@ -435,8 +448,8 @@ const OnlineDisk = (() => {
         action('mine').disabled=true;
       }
       summary.clear();
-      for(const key of ['distribution','breakdown','heading','limits','partitions','selected','measured','fraction','gapLabel','gapValue','issues'])view[key].replaceChildren();
-      root.querySelector('.usage-difference').open=false;
+      for(const key of ['distribution','breakdown','heading','limits','partitions','selected','issues'])view[key].replaceChildren();
+      clearMeasures(root);
       for(const key of ['volumes','fullName','chart','files','owner','mounts','notice','scope','crumbs','sources','time','progress','page','coverage'])view[key].replaceChildren();
     }
     function fail(error){
