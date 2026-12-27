@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net"
@@ -26,6 +27,7 @@ const workspaceRoute = "/api/storage/workspace"
 type workspaceDocker struct {
 	t                 *testing.T
 	owner, id, digest string
+	endpoint, daemon  string
 	memory            int
 	usagePaths        []string
 	listener          net.Conn
@@ -35,11 +37,13 @@ type workspaceDocker struct {
 }
 
 func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, error) {
-	if args[0] != "--host" || args[1] != platform.WorkspaceEndpoint {
+	if args[0] != "--host" || args[1] != d.endpoint {
 		d.t.Fatal(args)
 	}
 	args = args[2:]
 	switch args[0] {
+	case "info":
+		return d.daemon, nil
 	case "ps":
 		lines := []string{strings.Repeat("d", 64) + "\tproject-alpha-ops running internal"}
 		for _, id := range d.ids {
@@ -137,9 +141,17 @@ func workspacePlatform(t *testing.T) (*testPlatform, *workspaceDocker) {
 	p.Login(true, "administrator", "A-test-password-123")
 
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	d := &workspaceDocker{t: t, memory: 128, ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
+	d := &workspaceDocker{t: t, endpoint: "unix:///var/run/docker.sock", daemon: "dockerOne", memory: 128, ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
 	p.api.workspaceNode.run = d.run
 	return p, d
+}
+
+func (node *nodeWorkspace) docker(ctx context.Context, args ...string) (string, error) {
+	endpoint, err := platform.ContainerEndpoint(node.db)
+	if err != nil {
+		return "", err
+	}
+	return (workspaceEngine{node: node, endpoint: endpoint}).docker(ctx, args...)
 }
 
 func TestWorkspaceNodeSharedAcrossAdmins(t *testing.T) {
@@ -506,7 +518,7 @@ func TestWorkspaceReadinessRejectsReplacedContainer(t *testing.T) {
 
 func TestMissingWorkspaceDocker(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
-	_, err := Containers(t.Context())
+	_, err := Containers(t.Context(), "unix:///test.sock")
 	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "Docker CLI") || strings.Contains(err.Error(), "exec:") {
 		t.Error("inventory", err)
 	}
@@ -517,7 +529,94 @@ func TestMissingWorkspaceDocker(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Containers(ctx); !errors.Is(err, context.Canceled) {
+	if _, err := Containers(ctx, "unix:///test.sock"); !errors.Is(err, context.Canceled) {
 		t.Error("canceled query", err)
+	}
+}
+
+func TestWorkspaceSocketSwitchRetiresSessionAndPages(t *testing.T) {
+	p, old := workspacePlatform(t)
+	node := &p.api.workspaceNode
+	next := *old
+	next.endpoint, next.daemon, next.starts = "unix:///custom.sock", "dockerTwo", 1
+	node.run = func(ctx context.Context, args []string, seconds int) (string, error) {
+		if args[1] == old.endpoint {
+			return old.run(ctx, args, seconds)
+		}
+		return next.run(ctx, args, seconds)
+	}
+	ready := make(chan *workspaceSession, 4)
+	p.api.Start(t.Context(), func(connected bool, err error) {
+		if err != nil {
+			t.Error(err)
+		}
+		if connected {
+			ready <- node.current.Load()
+		}
+	})
+	wait := func() *workspaceSession {
+		t.Helper()
+		select {
+		case s := <-ready:
+			return s
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not reconcile Docker configuration")
+		}
+		return nil
+	}
+	first := wait()
+	target := first.Targets[0]
+	key := target.key(target.Sources[0])
+	idx := node.indexes.get(first.Session, key, true)
+	refreshTestPage(idx, "", diskStat{Name: "old-file", Kind: "file", Bytes: 42})
+	if err := p.api.db.Transaction(func(tx *sql.Tx) error {
+		return platform.SetContainerSettings(tx, httpapi.JSONText(object{"endpoint": next.endpoint}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	q := object{"action": "list", "session": first.Session, "container": target.ID}
+	p.Expect(409, "POST", workspaceRoute, q, nil)
+	p.api.ContainerSettingsChanged()
+	second := wait()
+	if second.engine.endpoint != next.endpoint || second.engine.daemon != next.daemon || first.Session == second.Session || old.stops != 1 || next.stops != 0 {
+		t.Fatal("wrong daemon binding or cleanup", old.stops, next.stops)
+	}
+	if node.indexes.get(second.Session, key, false) != nil {
+		t.Fatal("restored a page from the previous daemon")
+	}
+	p.Expect(409, "POST", workspaceRoute, q, nil)
+	q["session"] = second.Session
+	out := p.Expect(200, "POST", workspaceRoute, q, nil)
+	if strings.Contains(httpapi.JSONText(out), "old-file") {
+		t.Fatal("cross-daemon cached entries")
+	}
+}
+
+func TestWorkspaceDaemonReplacedAtSameEndpoint(t *testing.T) {
+	p, old := workspacePlatform(t)
+	first := p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
+	next := *old
+	next.id, next.daemon, next.listener = "", "replacement", nil
+	defer old.listener.Close()
+	p.api.workspaceNode.run = next.run
+	p.Expect(409, "POST", workspaceRoute, object{"action": "usage", "session": first["session"]}, nil)
+	p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
+	if old.stops != 0 || next.stops != 0 || p.api.workspaceNode.current.Load().engine.daemon != next.daemon {
+		t.Fatal("old container ID used on replacement daemon")
+	}
+}
+
+func TestDockerEndpointIgnoresEnvironment(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "tcp://unwanted:2375")
+	t.Setenv("DOCKER_CONTEXT", "unwanted")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+[ -z "$DOCKER_HOST$DOCKER_CONTEXT" ] && [ "$1 $2 $3" = "--host unix:///custom.sock ps" ] || exit 2
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Containers(t.Context(), "unix:///custom.sock"); err != nil {
+		t.Fatal(err)
 	}
 }

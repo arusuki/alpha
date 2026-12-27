@@ -119,7 +119,7 @@ func (node *nodeWorkspace) memberTarget(ctx context.Context, session, id string)
 	current := node.current.Load()
 	if current != nil && current.Session == session {
 		for _, target := range current.Targets {
-			if target.ID == id && target.matches(ctx, node) {
+			if target.ID == id && target.matches(ctx, current.engine) {
 				return target, nil
 			}
 		}

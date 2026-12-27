@@ -63,24 +63,22 @@ func (h *Handler) Start(parent context.Context, report func(bool, error)) {
 		defer close(stopped)
 		backoff := time.Second
 		for ctx.Err() == nil {
-			done := node.indexes.done()
-			if done == nil {
-				_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					report(false, err)
-					log.Printf("节点只读运维容器暂不可用：%v", err)
-				}
-				done = node.indexes.done()
+			_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
+			if ctx.Err() != nil {
+				return
 			}
-			if done != nil {
+			if err != nil {
+				report(false, err)
+				log.Printf("节点只读运维容器暂不可用：%v", err)
+			} else if done := node.indexes.done(); done != nil {
 				since := time.Now()
 				report(true, nil)
 				select {
 				case <-ctx.Done():
 					return
+				case <-node.reconcile:
+					backoff = time.Second
+					continue
 				case <-done:
 					report(false, nil)
 				}
@@ -91,6 +89,9 @@ func (h *Handler) Start(parent context.Context, report func(bool, error)) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-node.reconcile:
+				backoff = time.Second
+				continue
 			case <-time.After(backoff):
 			}
 			backoff = min(2*backoff, time.Minute)

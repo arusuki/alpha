@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -29,7 +30,15 @@ type testPlatform struct {
 }
 
 func newTestPlatform(t *testing.T) *testPlatform {
-	db, err := platform.OpenDatabase(t.TempDir(), platform.InstallOwners)
+	db, err := platform.OpenDatabase(t.TempDir(), func(tx *sql.Tx) error {
+		if err := platform.InstallOwners(tx); err != nil {
+			return err
+		}
+		if err := platform.InstallContainers(tx); err != nil {
+			return err
+		}
+		return platform.InitializeContainerSettings(tx, `{"endpoint":"unix:///var/run/docker.sock"}`)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

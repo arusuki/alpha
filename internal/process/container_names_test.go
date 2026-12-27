@@ -3,19 +3,24 @@ package process
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
 )
 
+func testEndpoint() (string, error) { return "unix:///test/docker.sock", nil }
+
 func TestContainerNamesAndRefresh(t *testing.T) {
 	full := strings.Repeat("a", 64)
 	calls := 0
 	values := map[string]string{full: "training-worker"}
 	var readErr error
-	names := &containerNames{read: func(context.Context) (map[string]string, error) {
+	names := &containerNames{host: "unix:///test/docker.sock", endpoint: testEndpoint, read: func(context.Context, string) (map[string]string, error) {
 		calls++
 		return values, readErr
 	}}
@@ -65,7 +70,7 @@ func TestContainerNamesConcurrentRefresh(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	n := &containerNames{values: map[string]string{"id": "old"}, read: func(ctx context.Context) (map[string]string, error) {
+	n := &containerNames{host: "unix:///test/docker.sock", endpoint: testEndpoint, values: map[string]string{"id": "old"}, read: func(ctx context.Context, _ string) (map[string]string, error) {
 		close(started)
 		select {
 		case <-release:
@@ -97,7 +102,7 @@ func TestContainerNamesRetriesAfterFailureAndCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	calls := 0
-	n := &containerNames{values: map[string]string{"id": "previous"}, read: func(context.Context) (map[string]string, error) {
+	n := &containerNames{host: "unix:///test/docker.sock", endpoint: testEndpoint, values: map[string]string{"id": "previous"}, read: func(context.Context, string) (map[string]string, error) {
 		calls++
 		switch calls {
 		case 1:
@@ -114,5 +119,61 @@ func TestContainerNamesRetriesAfterFailureAndCancellation(t *testing.T) {
 	}
 	if calls != 2 || n.snapshot(context.Background())["id"] != "latest" || calls != 3 {
 		t.Fatal("refresh was skipped or ran with canceled context", calls)
+	}
+}
+
+func TestDockerEndpointSwitchInvalidatesSnapshotAndInflightRefresh(t *testing.T) {
+	var endpoint atomic.Value
+	endpoint.Store("unix:///first")
+	release, started := make(chan struct{}), make(chan struct{})
+	names := &containerNames{
+		endpoint: func() (string, error) { return endpoint.Load().(string), nil },
+		read: func(ctx context.Context, host string) (map[string]string, error) {
+			if host == "unix:///second" {
+				close(started)
+				<-release
+			}
+			return map[string]string{"id": host}, nil
+		},
+	}
+	if names.snapshot(t.Context())["id"] != "unix:///first" {
+		t.Fatal("initial cache missing")
+	}
+	endpoint.Store("unix:///second")
+	done := make(chan map[string]string, 1)
+	go func() { done <- names.snapshot(t.Context()) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("second endpoint reused 30s cache")
+	}
+	if names.snapshot(t.Context()) != nil {
+		t.Error("stale cache during refresh")
+	}
+	endpoint.Store("unix:///third")
+	if names.snapshot(t.Context())["id"] != "unix:///third" {
+		t.Error("old refresh blocked the new endpoint")
+	}
+	close(release)
+	if <-done != nil || names.snapshot(t.Context())["id"] != "unix:///third" {
+		t.Fatal("previous daemon republished its snapshot")
+	}
+}
+
+func TestDockerNamesUseExplicitSocket(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("DOCKER_HOST", "tcp://unwanted:2375")
+	t.Setenv("DOCKER_CONTEXT", "unwanted")
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+[ -z "$DOCKER_HOST$DOCKER_CONTEXT" ] && [ "$1 $2 $3" = "--host unix:///custom.sock ps" ] || exit 2
+echo 'id training'
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	names, err := readDockerNames(t.Context(), "unix:///custom.sock")
+	if err != nil || names["id"] != "training" {
+		t.Fatal(err, names)
 	}
 }

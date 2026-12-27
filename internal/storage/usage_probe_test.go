@@ -87,7 +87,7 @@ func isolatedProbe(t *testing.T, plan workspacePlan) func(tallyPath) tallySample
 		t.Fatal("missing helper name")
 	}
 	args[i+1] = "alpha-probe-" + platform.RandomHex(10)
-	node := nodeWorkspace{run: runDocker}
+	node := workspaceEngine{node: &nodeWorkspace{run: runDocker}, endpoint: "unix:///var/run/docker.sock"}
 	raw, err := node.docker(t.Context(), args...)
 	if err != nil {
 		t.Fatal(err)

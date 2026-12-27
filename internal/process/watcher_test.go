@@ -539,7 +539,7 @@ func dispatch(handler *Handler, method, target string) (int, any, error) {
 // Without a Tetragon agent the route reports the feature as unavailable rather
 // than serving an empty forest, and unknown paths or methods stay 404.
 func TestProcessHandlerUnavailableWithoutWatcher(t *testing.T) {
-	handler := NewHandler(nil)
+	handler := NewHandler(nil, testEndpoint)
 	for _, target := range []string{"/api/process/forest", "/api/process/unknown"} {
 		_, _, err := dispatch(handler, "GET", target)
 		var apiError *httpapi.Error
@@ -565,8 +565,8 @@ func TestProcessHandlerServesForest(t *testing.T) {
 		return status.Bootstrapped
 	})
 
-	handler := NewHandler(watcher)
-	handler.names.read = func(context.Context) (map[string]string, error) {
+	handler := NewHandler(watcher, testEndpoint)
+	handler.names.read = func(context.Context, string) (map[string]string, error) {
 		return map[string]string{"abc123": "test-container"}, nil
 	}
 	status, value, err := dispatch(handler, "GET", "/api/process/forest")

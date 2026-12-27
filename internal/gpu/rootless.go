@@ -49,17 +49,15 @@ func rootlessProcessOwner(dir, cgroup string) string {
 	return ""
 }
 
-func readContainerNames(ctx context.Context, devices []Device, names map[string]string, socket string, run func(context.Context, string, ...string) ([]byte, error)) string {
+func readContainerNames(ctx context.Context, devices []Device, names map[string]string, endpoint, socket string, run func(context.Context, string, ...string) ([]byte, error)) string {
 	warnings := []string{}
 	rootlessIDs := map[string]bool{}
-	read := func(rootless bool) {
-		args := []string{}
+	read := func(host string, rootless bool) {
 		label := "Docker"
 		if rootless {
-			args = append(args, "--host", "unix://"+socket)
 			label = rootlessOwner
 		}
-		args = append(args, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}")
+		args := []string{"--host", host, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"}
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		raw, err := run(ctx, "docker", args...)
@@ -80,10 +78,10 @@ func readContainerNames(ctx context.Context, devices []Device, names map[string]
 			}
 		}
 	}
-	read(false)
+	read(endpoint, false)
 	// Nodes without the optional rootless service must not report an error.
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
-		read(true)
+		read("unix://"+socket, true)
 		for _, device := range devices {
 			for j := range device.Processes {
 				p := &device.Processes[j]

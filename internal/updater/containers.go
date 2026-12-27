@@ -21,7 +21,10 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const serviceManifest = "node-services.json"
+const (
+	serviceManifest   = "node-services.json"
+	migrationEndpoint = "PROJECT_ALPHA_PREPARED_DOCKER_ENDPOINT"
+)
 
 type serviceImage struct {
 	Name, Image, Dockerfile string
@@ -49,10 +52,11 @@ type dockerCommand func(context.Context, string, []string, []byte) ([]byte, erro
 func runDocker(ctx context.Context, endpoint string, args []string, input []byte) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", endpoint}, args...)...)
 	cmd.Stdin = bytes.NewReader(input)
+	cmd.Env = []string{}
 	// Explicit endpoint and private resolved Compose files are authoritative.
-	for _, env := range os.Environ() {
+	for _, env := range platform.DockerEnv() {
 		key, _, _ := strings.Cut(env, "=")
-		if !strings.HasPrefix(key, "COMPOSE_") && !slices.Contains([]string{"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}, key) {
+		if !strings.HasPrefix(key, "COMPOSE_") && !slices.Contains([]string{"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"}, key) {
 			cmd.Env = append(cmd.Env, env)
 		}
 	}
@@ -148,12 +152,15 @@ func planContainers(ctx context.Context, db *platform.Database, stage string, ru
 	if err != nil {
 		return nil, err
 	}
+	if prepared := os.Getenv(migrationEndpoint); inspectOnly && prepared != "" && prepared != endpoint {
+		return nil, errors.New("Docker endpoint changed before migration")
+	}
 	p := &containerPlan{Endpoint: endpoint, Updates: []containerUpdate{}}
 	images, err := serviceImages(stage)
 	if err != nil {
 		return nil, err
 	}
-	p.Workspace, err = prepareWorkspaceImage(ctx, run, inspectOnly, out)
+	p.Workspace, err = prepareWorkspaceImage(ctx, run, endpoint, inspectOnly, out)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +417,7 @@ func (p *containerPlan) verify(ctx context.Context, db *platform.Database, run d
 	if p.Workspace.Ref != platform.WorkspaceImage() {
 		return errors.New("节点运维镜像配置已改变，请重新准备更新")
 	}
-	if id, err := imageID(ctx, run, platform.WorkspaceEndpoint, p.Workspace.Ref); err != nil {
+	if id, err := imageID(ctx, run, p.Endpoint, p.Workspace.Ref); err != nil {
 		return fmt.Errorf("无法复核节点运维镜像 %s：%w", p.Workspace.Ref, err)
 	} else if id != p.Workspace.ID {
 		return fmt.Errorf("节点运维镜像 %s 已改变，请重新准备更新", p.Workspace.Ref)

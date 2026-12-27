@@ -43,6 +43,7 @@ type workspaceTarget struct {
 }
 
 type workspacePlan struct {
+	engine    workspaceEngine
 	targets   []workspaceTarget
 	resources []diskResource
 	mounts    []string
@@ -62,17 +63,9 @@ type inspectedTarget struct {
 // Request only mount and identity metadata. Never pass a container's environment to the browser.
 const targetFormat = `{"id":{{json .Id}},"name":{{json .Name}},"status":{{json .State.Status}},"started":{{json .State.StartedAt}},"logPath":{{json .LogPath}},"driver":{{json .GraphDriver.Data}},"mounts":{{json .Mounts}},"internal":{{if index .Config.Labels "project-alpha.storage-workspace"}}true{{else}}false{{end}}}`
 
-func (node *nodeWorkspace) docker(ctx context.Context, args ...string) (string, error) {
-	return node.run(ctx, append([]string{"--host", platform.WorkspaceEndpoint}, args...), 15)
-}
-
-func (node *nodeWorkspace) inspect(ctx context.Context, ids []string) ([]workspaceTarget, error) {
-	return node.inspectTargets(ctx, ids, false)
-}
-
-func (node *nodeWorkspace) inspectTargets(ctx context.Context, ids []string, inventory bool) ([]workspaceTarget, error) {
+func (engine workspaceEngine) inspectTargets(ctx context.Context, ids []string, inventory bool) ([]workspaceTarget, error) {
 	args := []string{"container", "inspect", "--format", targetFormat}
-	raw, err := node.docker(ctx, append(args, ids...)...)
+	raw, err := engine.docker(ctx, append(args, ids...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -166,8 +159,8 @@ func workspaceMemory(dir string, configured bool) (int, error) {
 	return int(n), nil
 }
 
-func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan, error) {
-	plan := workspacePlan{targets: []workspaceTarget{}}
+func (engine workspaceEngine) plan(ctx context.Context, dir string) (workspacePlan, error) {
+	plan := workspacePlan{engine: engine, targets: []workspaceTarget{}}
 	rules, err := readAttribution(dir)
 	if err != nil {
 		return plan, err
@@ -177,7 +170,7 @@ func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan,
 	if err != nil {
 		return plan, err
 	}
-	list, err := dockerInventory(ctx, node.run, 15)
+	list, err := dockerInventory(ctx, engine.endpoint, engine.node.run, 15)
 	if err != nil {
 		return plan, err
 	}
@@ -188,7 +181,7 @@ func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan,
 	slices.Sort(ids)
 	for len(ids) > 0 {
 		count := min(64, len(ids))
-		targets, err := node.inspectTargets(ctx, ids[:count], true)
+		targets, err := engine.inspectTargets(ctx, ids[:count], true)
 		if err != nil {
 			return plan, err
 		}
@@ -198,7 +191,7 @@ func (node *nodeWorkspace) plan(ctx context.Context, dir string) (workspacePlan,
 	slices.SortFunc(plan.targets, func(a, b workspaceTarget) int { return strings.Compare(a.Name, b.Name) })
 	plan.image = platform.WorkspaceImage()
 	hash := sha256.New()
-	fmt.Fprintln(hash, plan.image, plan.memoryMiB)
+	fmt.Fprintln(hash, engine.endpoint, engine.daemon, plan.image, plan.memoryMiB)
 	plan.prepareMounts(Filesystems(), rules)
 	for _, target := range plan.targets {
 		fmt.Fprintln(hash, target.ID, target.Name, target.started)

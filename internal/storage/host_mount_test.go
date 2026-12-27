@@ -215,7 +215,7 @@ func TestStoppedHostMountDigestAndIdentity(t *testing.T) {
 	plan := func(label string) workspacePlan {
 		t.Helper()
 		writeAttribution(t, dir, fmt.Sprintf(`[{"path":%q,"host":%q},{"container":%q,"group":"旧容器"}]`, root, label, id))
-		p, err := node.plan(t.Context(), dir)
+		p, err := (workspaceEngine{node: &node, endpoint: "unix:///test.sock", daemon: "test"}).plan(t.Context(), dir)
 		if err != nil {
 			t.Fatal(err)
 		}

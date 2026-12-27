@@ -6,22 +6,28 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"project-alpha/internal/platform"
 )
 
 // Docker names are independent of disk scans. Cache the inexpensive list across
 // readers so each browser's process polling does not spawn a Docker command.
 type containerNames struct {
 	mu         sync.Mutex
+	host       string
+	epoch      uint64
+	endpoint   func() (string, error)
 	refreshing bool
 	next       time.Time
 	values     map[string]string
-	read       func(context.Context) (map[string]string, error)
+	read       func(context.Context, string) (map[string]string, error)
 }
 
-func readDockerNames(ctx context.Context) (map[string]string, error) {
+func readDockerNames(ctx context.Context, endpoint string) (map[string]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}")
+	cmd := exec.CommandContext(ctx, "docker", "--host", endpoint, "ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}")
+	cmd.Env = platform.DockerEnv()
 	cmd.WaitDelay = 100 * time.Millisecond
 	raw, err := cmd.Output()
 	if err != nil {
@@ -38,29 +44,38 @@ func readDockerNames(ctx context.Context) (map[string]string, error) {
 
 // Published maps are immutable. Readers never wait for a Docker refresh.
 func (n *containerNames) snapshot(ctx context.Context) map[string]string {
+	host, err := n.endpoint()
 	n.mu.Lock()
+	if err != nil || n.host != host {
+		n.host, n.values, n.next, n.refreshing = host, nil, time.Time{}, false
+		n.epoch++
+	}
 	current := n.values
-	if n.refreshing || ctx.Err() != nil || time.Now().Before(n.next) {
+	if err != nil || n.refreshing || ctx.Err() != nil || time.Now().Before(n.next) {
 		n.mu.Unlock()
 		return current
 	}
+	epoch := n.epoch
 	n.refreshing = true
 	n.mu.Unlock()
-	defer func() {
-		n.mu.Lock()
-		n.refreshing = false
-		n.mu.Unlock()
-	}()
 
-	names, err := n.read(ctx)
+	names, err := n.read(ctx, host)
+	active, checkErr := n.endpoint()
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if err != nil || ctx.Err() != nil {
-		return current
+	if n.epoch != epoch {
+		return nil
 	}
-	n.values = names
-	n.next = time.Now().Add(30 * time.Second)
-	return names
+	n.refreshing = false
+	if checkErr != nil || active != host {
+		n.values, n.next = nil, time.Time{}
+		return nil
+	}
+	if err == nil && ctx.Err() == nil {
+		n.values = names
+		n.next = time.Now().Add(30 * time.Second)
+	}
+	return n.values
 }
 
 func (n *containerNames) apply(ctx context.Context, containers []*Container) {

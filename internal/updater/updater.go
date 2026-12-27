@@ -538,6 +538,9 @@ func (u *updateRun) runMigration(ctx context.Context, out io.Writer) error {
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(o.binDir, "alpha-updater"), "_migrate", o.role, o.directory)
 	cmd.ExtraFiles = []*os.File{u.lock}
+	if u.containers != nil {
+		cmd.Env = append(os.Environ(), migrationEndpoint+"="+u.containers.Endpoint)
+	}
 	// Do not kill the migration process on Ctrl-C: wait for its atomic transaction
 	// to finish so the parent can reliably decide whether to restore binaries.
 	cmd.Cancel = func() error { return os.ErrProcessDone }

@@ -16,8 +16,8 @@ type Handler struct {
 	names   *containerNames
 }
 
-func NewHandler(watcher *Watcher) *Handler {
-	return &Handler{Watcher: watcher, names: &containerNames{read: readDockerNames}}
+func NewHandler(watcher *Watcher, endpoint func() (string, error)) *Handler {
+	return &Handler{Watcher: watcher, names: &containerNames{endpoint: endpoint, read: readDockerNames}}
 }
 
 // IsRoute reports whether path belongs to this module.

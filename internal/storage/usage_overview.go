@@ -338,6 +338,9 @@ func (h *Handler) diskUsage(ctx context.Context, s *workspaceSession, after, mem
 		case <-time.After(18 * time.Second):
 		}
 	}
+	if err := s.check(ctx); err != nil {
+		return nil, nil, err
+	}
 	owners, err := platform.ContainerOwners(ctx, h.db.SQL)
 	if err != nil {
 		return nil, nil, err

@@ -39,7 +39,7 @@ func (f *dockerFixture) recordedCalls() [][]string {
 }
 
 func noDeployedServices(_ context.Context, endpoint string, args []string, _ []byte) ([]byte, error) {
-	if endpoint == platform.WorkspaceEndpoint && slices.Equal(args, []string{"image", "inspect", "--format", "{{.Id}}", platform.WorkspaceImage()}) {
+	if endpoint == "unix:///test/docker.sock" && slices.Equal(args, []string{"image", "inspect", "--format", "{{.Id}}", platform.WorkspaceImage()}) {
 		return []byte("sha256:" + strings.Repeat("d", 64)), nil
 	}
 	if len(args) > 1 && slices.Equal(args[:2], []string{"container", "ls"}) {
@@ -76,7 +76,7 @@ func (f *dockerFixture) run(ctx context.Context, endpoint string, args []string,
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, slices.Clone(args))
-	if endpoint == platform.WorkspaceEndpoint {
+	if len(args) == 5 && args[0] == "image" && args[2] == "--format" && args[4] == platform.WorkspaceImage() {
 		return noDeployedServices(ctx, endpoint, args, input)
 	}
 	if endpoint != f.endpoint {

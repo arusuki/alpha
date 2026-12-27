@@ -2,6 +2,7 @@ package updater
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -31,7 +32,7 @@ func TestWorkspaceImagePreparation(t *testing.T) {
 			id := "sha256:" + strings.Repeat("a", 64)
 			pulled := false
 			docker := func(_ context.Context, endpoint string, args []string, _ []byte) ([]byte, error) {
-				if endpoint != platform.WorkspaceEndpoint {
+				if endpoint != "unix:///test/docker.sock" {
 					t.Fatal("wrong Docker daemon", endpoint)
 				}
 				switch {
@@ -54,7 +55,7 @@ func TestWorkspaceImagePreparation(t *testing.T) {
 					return nil, nil
 				}
 			}
-			image, err := prepareWorkspaceImage(t.Context(), docker, tc.offline, io.Discard)
+			image, err := prepareWorkspaceImage(t.Context(), docker, "unix:///test/docker.sock", tc.offline, io.Discard)
 			if (err != nil) != tc.wantError || pulled != tc.wantPull || err == nil && image != (workspaceImage{Ref: custom, ID: id}) {
 				t.Fatal(image, err, pulled)
 			}
@@ -71,7 +72,7 @@ func TestWorkspaceImageCheckedWithoutComposeServices(t *testing.T) {
 	}
 	for _, image := range []string{"", "sha256:" + strings.Repeat("b", 64)} {
 		inspect := func(_ context.Context, endpoint string, args []string, _ []byte) ([]byte, error) {
-			if endpoint != platform.WorkspaceEndpoint || args[0] != "image" || args[1] != "inspect" {
+			if endpoint != "unix:///test/docker.sock" || args[0] != "image" || args[1] != "inspect" {
 				t.Fatal(endpoint, args)
 			}
 			if image == "" {
@@ -95,7 +96,10 @@ func TestDockerMissingWorkspaceImage(t *testing.T) {
 	t.Setenv("PROJECT_ALPHA_WORKSPACE_IMAGE", "")
 	log := filepath.Join(dir, "calls")
 	t.Setenv("ALPHA_DOCKER_CALLS", log)
+	t.Setenv("DOCKER_HOST", "tcp://unwanted:2375")
+	t.Setenv("DOCKER_CONTEXT", "unwanted")
 	writeFile(t, filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+[ -z "$DOCKER_HOST$DOCKER_CONTEXT" ] && [ "$1 $2" = "--host unix:///test/docker.sock" ] || exit 5
 echo "$@" >> "$ALPHA_DOCKER_CALLS"
 case "$3" in
 image)
@@ -108,7 +112,7 @@ pull) : > "$ALPHA_DOCKER_CALLS.ready";;
 *) exit 2;;
 esac
 `))
-	if _, err := prepareWorkspaceImage(t.Context(), runDocker, false, io.Discard); err != nil {
+	if _, err := prepareWorkspaceImage(t.Context(), runDocker, "unix:///test/docker.sock", false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(log)
@@ -129,5 +133,32 @@ func TestWorkerCLIWaitsForWorkspace(t *testing.T) {
 		if r := readResult(t, dir); r.Tag != "v0.9.0-rc4" || r.State != "verifying" || !r.Finished.IsZero() {
 			t.Fatal("reported success before worker start", r)
 		}
+	}
+}
+
+func TestWorkspaceSocketPinnedThroughMigration(t *testing.T) {
+	fixture, db, stage := newDockerFixture(t)
+	p, err := prepareContainers(t.Context(), db, stage, noDeployedServices, io.Discard)
+	if err != nil || p.Endpoint != fixture.endpoint {
+		t.Fatal(p, err)
+	}
+	t.Setenv(migrationEndpoint, p.Endpoint)
+	if _, err = planContainers(t.Context(), db, stage, noDeployedServices, io.Discard, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Transaction(func(tx *sql.Tx) error {
+		return platform.SetContainerSettings(tx, `{"endpoint":"unix:///changed.sock"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	never := func(context.Context, string, []string, []byte) ([]byte, error) {
+		t.Fatal("Docker command reached a different endpoint")
+		return nil, nil
+	}
+	if err = p.verify(t.Context(), db, never); err == nil {
+		t.Fatal("prepared endpoint drift accepted")
+	}
+	if _, err = planContainers(t.Context(), db, stage, never, io.Discard, true); err == nil {
+		t.Fatal("migration used a different endpoint")
 	}
 }

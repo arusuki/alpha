@@ -245,7 +245,10 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	if err != nil {
 		return nil, err
 	}
-	out, err := node.docker(ctx, args...)
+	if err := plan.engine.verify(ctx); err != nil {
+		return nil, err
+	}
+	out, err := plan.engine.docker(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -259,9 +262,9 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	conn, err := listener.AcceptUnix()
 	if err == nil {
 		var running *workspaceSession
-		running, err = node.existing(ctx, owner)
+		running, err = plan.engine.existing(ctx, owner)
 		if err == nil {
-			err = ctx.Err()
+			err = plan.engine.verify(ctx)
 		}
 		if err == nil && (running == nil || running.Session != id || running.digest != plan.digest) {
 			err = fmt.Errorf("节点运维容器身份或挂载与启动计划不符")
@@ -273,10 +276,10 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 		err = fmt.Errorf("运维容器未连接到 worker：%w", err)
 	}
 	if err != nil {
-		_, _ = node.docker(context.Background(), "rm", "-f", id)
+		_ = plan.engine.remove(context.Background(), id)
 		return nil, err
 	}
-	s := &workspaceSession{Session: id, Targets: plan.targets, digest: plan.digest, resources: plan.resources}
+	s := &workspaceSession{engine: plan.engine, Session: id, Targets: plan.targets, digest: plan.digest, resources: plan.resources}
 	node.indexes.attach(s, conn)
 	node.current.Store(s)
 	return s, nil

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,9 +19,11 @@ import (
 )
 
 type nodeWorkspace struct {
-	run     dockerCommand
-	current atomic.Pointer[workspaceSession]
-	indexes workerIndexes
+	db        *sql.DB
+	reconcile chan struct{}
+	run       dockerCommand
+	current   atomic.Pointer[workspaceSession]
+	indexes   workerIndexes
 
 	lifecycle sync.Mutex
 	busy      chan struct{}
@@ -31,6 +34,7 @@ type nodeWorkspace struct {
 }
 
 type workspaceSession struct {
+	engine    workspaceEngine
 	Session   string
 	Targets   []workspaceTarget
 	Changed   bool
@@ -54,8 +58,8 @@ type workspaceRequest struct {
 const sessionFormat = `{{.Id}} {{.State.Status}} {{index .Config.Labels "project-alpha.storage-workspace"}} {{index .Config.Labels "project-alpha.storage-workspace.mounts"}}`
 
 // Never adopt or remove another worker's container.
-func (node *nodeWorkspace) existing(ctx context.Context, owner string) (*workspaceSession, error) {
-	out, err := node.docker(ctx, "container", "inspect", "--format", sessionFormat, platform.WorkspaceName)
+func (engine workspaceEngine) existing(ctx context.Context, owner string) (*workspaceSession, error) {
+	out, err := engine.docker(ctx, "container", "inspect", "--format", sessionFormat, platform.WorkspaceName)
 	if err != nil {
 		if strings.Contains(err.Error(), "No such container") || strings.Contains(err.Error(), "No such object") {
 			return nil, nil
@@ -69,7 +73,7 @@ func (node *nodeWorkspace) existing(ctx context.Context, owner string) (*workspa
 	if fields[1] != "running" {
 		return nil, fmt.Errorf("节点采集容器未就绪，请稍后重试")
 	}
-	return &workspaceSession{Session: fields[0], digest: fields[3]}, nil
+	return &workspaceSession{engine: engine, Session: fields[0], digest: fields[3]}, nil
 }
 
 func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
@@ -130,17 +134,21 @@ func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspace
 	if err != nil {
 		return 0, nil, err
 	}
+	engine, err := h.bindWorkspace(ctx, actor)
+	if err != nil {
+		return 0, nil, httpapi.NewError(409, err.Error())
+	}
 	if current := node.current.Load(); q.Action == "start" && current != nil && node.indexes.connected(current.Session) {
 		return 200, current, nil
 	}
-	existing, err := node.existing(ctx, owner)
+	existing, err := engine.existing(ctx, owner)
 	if err != nil {
 		return 0, nil, httpapi.NewError(409, err.Error())
 	}
 	if q.Action == "sync" && (existing == nil || existing.Session != q.Session) {
 		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新打开")
 	}
-	plan, err := node.plan(ctx, h.db.Directory)
+	plan, err := engine.plan(ctx, h.db.Directory)
 	if err != nil {
 		return 0, nil, httpapi.NewError(503, "无法读取节点容器列表："+err.Error())
 	}
@@ -201,7 +209,7 @@ func (h *Handler) stopWorkspace(ctx context.Context, actor string, s *workspaceS
 	if conn := node.indexes.detach(); conn != nil {
 		defer conn.Close()
 	}
-	if _, err := node.docker(ctx, "rm", "-f", s.Session); err != nil && !strings.Contains(err.Error(), "No such container") {
+	if err := s.engine.remove(ctx, s.Session); err != nil && !strings.Contains(err.Error(), "No such container") {
 		return httpapi.NewError(409, "关闭节点采集容器失败："+err.Error())
 	}
 	return h.db.Audit(actor, "storage.workspace.close", s.Session)
@@ -226,12 +234,12 @@ type resolvedSource struct {
 	key   mountKey
 }
 
-func (target workspaceTarget) matches(ctx context.Context, node *nodeWorkspace) bool {
-	current, err := node.inspect(ctx, []string{target.ID})
+func (target workspaceTarget) matches(ctx context.Context, engine workspaceEngine) bool {
+	current, err := engine.inspectTargets(ctx, []string{target.ID}, false)
 	return err == nil && target.started == current[0].started && target.Name == current[0].Name && slices.Equal(target.Sources, current[0].Sources)
 }
 
-func (s *workspaceSession) resolve(ctx context.Context, node *nodeWorkspace, q workspaceRequest) (resolvedSource, error) {
+func (s *workspaceSession) resolve(ctx context.Context, q workspaceRequest) (resolvedSource, error) {
 	if s == nil || q.Session != s.Session {
 		return resolvedSource{}, httpapi.NewError(409, "节点挂载已更新，请重新打开")
 	}
@@ -253,7 +261,7 @@ func (s *workspaceSession) resolve(ctx context.Context, node *nodeWorkspace, q w
 		if q.After != "" {
 			return resolved, nil
 		}
-		if !target.matches(ctx, node) {
+		if !target.matches(ctx, s.engine) {
 			return resolvedSource{}, httpapi.NewError(409, "目标容器已变化或无法核实，请更新节点挂载")
 		}
 		return resolved, nil
@@ -263,7 +271,7 @@ func (s *workspaceSession) resolve(ctx context.Context, node *nodeWorkspace, q w
 
 func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest) (int, object, error) {
 	session := node.current.Load()
-	source, err := session.resolve(ctx, node, q)
+	source, err := session.resolve(ctx, q)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -273,21 +281,24 @@ func (node *nodeWorkspace) readDirectory(ctx context.Context, q workspaceRequest
 	}
 	if q.After != "" {
 		changed := idx.wait(ctx, q.Path, q.After)
-		if !node.indexes.connected(session.Session) {
-			return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
+		if err := session.check(ctx); err != nil {
+			return 0, nil, err
 		}
 		return 200, object{"changed": changed}, nil
 	}
 	cached, revision, failure := idx.page(ctx, q)
-	if !node.indexes.connected(session.Session) {
-		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
+	if err := session.check(ctx); err != nil {
+		return 0, nil, err
 	}
 	if cached != nil {
 		return 200, cached, nil
 	}
-	out, err := node.docker(ctx, "exec", session.Session, opsHelper, "workspace-helper", "list", source.alias, q.Path, strconv.Itoa(q.Offset))
+	out, err := session.engine.docker(ctx, "exec", session.Session, opsHelper, "workspace-helper", "list", source.alias, q.Path, strconv.Itoa(q.Offset))
 	if err != nil {
 		return 0, nil, httpapi.NewError(409, "无法读取目录，请检查路径、权限和采集容器状态："+err.Error())
+	}
+	if err := session.check(ctx); err != nil {
+		return 0, nil, err
 	}
 	var result object
 	if json.Unmarshal([]byte(out), &result) != nil || result["entries"] == nil {

@@ -119,6 +119,9 @@ func command(ctx context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
+	if name == "docker" {
+		cmd.Env = platform.DockerEnv()
+	}
 	cmd.WaitDelay = 200 * time.Millisecond
 	raw, err := cmd.Output()
 	if err != nil && ctx.Err() != nil {
@@ -224,7 +227,11 @@ func collect(ctx context.Context, db *platform.Database, rootlessSocket Rootless
 		if err != nil {
 			return nil, "", err
 		}
-		warning = readContainerNames(ctx, devices, names, socket, command)
+		endpoint, err := platform.ContainerEndpoint(db.SQL)
+		if err != nil {
+			return nil, "", err
+		}
+		warning = readContainerNames(ctx, devices, names, endpoint, socket, command)
 		if auditWarning := readContainerOrigins(ctx, devices, ownerMap, socket); auditWarning != "" {
 			if warning != "" {
 				warning += "；"

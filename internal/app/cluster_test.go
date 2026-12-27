@@ -26,7 +26,14 @@ func TestInventoryUsesLiveDockerAndCurrentOwner(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	path := t.TempDir()
 	t.Setenv("PATH", path)
-	if err = os.WriteFile(filepath.Join(path, "docker"), []byte("#!/bin/sh\necho '"+id+" live-name running'\necho 'ops ops running internal'\n"), 0o700); err != nil {
+	t.Setenv("DOCKER_HOST", "tcp://unwanted:2375")
+	t.Setenv("DOCKER_CONTEXT", "unwanted")
+	if err := db.Transaction(func(tx *sql.Tx) error {
+		return platform.SetContainerSettings(tx, `{"endpoint":"unix:///test.sock"}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(path, "docker"), []byte("#!/bin/sh\n[ -z \"$DOCKER_HOST$DOCKER_CONTEXT\" ] && [ \"$1 $2 $3\" = '--host unix:///test.sock ps' ] || exit 2\necho '"+id+" live-name running'\necho 'ops ops running internal'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.SQL.Exec("INSERT INTO owners VALUES(?,'alice'); INSERT INTO container_records VALUES(?,'unix:///test.sock','daemon','train','{}','fp','adopt','',1,0)", id, id); err != nil {

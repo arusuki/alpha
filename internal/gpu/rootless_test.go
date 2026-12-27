@@ -86,6 +86,9 @@ func TestRootlessInventoryAndRegisteredOwner(t *testing.T) {
 			t.Fatal(name)
 		}
 		if calls == 1 {
+			if args[0] != "--host" || args[1] != "unix:///custom.sock" || args[2] != "ps" {
+				t.Fatal(args)
+			}
 			return []byte(c + "\tother-name\n"), nil
 		}
 		if !reflect.DeepEqual(args, []string{"--host", "unix://" + socket, "ps", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}"}) {
@@ -93,7 +96,7 @@ func TestRootlessInventoryAndRegisteredOwner(t *testing.T) {
 		}
 		return []byte(a + "\ttraining-a\n" + b + "\ttraining-b\n"), nil
 	}
-	if warning := readContainerNames(context.Background(), devices, names, socket, run); warning != "" {
+	if warning := readContainerNames(context.Background(), devices, names, "unix:///custom.sock", socket, run); warning != "" {
 		t.Fatal(warning)
 	}
 	if calls != 2 {
@@ -129,15 +132,30 @@ func TestRootlessInventoryUnavailable(t *testing.T) {
 		calls++
 		return nil, errors.New("unavailable")
 	}
-	warning := readContainerNames(context.Background(), devices, map[string]string{}, socket, run)
+	warning := readContainerNames(context.Background(), devices, map[string]string{}, "unix:///custom.sock", socket, run)
 	if calls != 1 || strings.Contains(warning, rootlessOwner) {
 		t.Fatal(calls, warning)
 	}
 	if err := os.WriteFile(socket, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	warning = readContainerNames(context.Background(), devices, map[string]string{}, socket, run)
+	warning = readContainerNames(context.Background(), devices, map[string]string{}, "unix:///custom.sock", socket, run)
 	if calls != 3 || !strings.Contains(warning, rootlessOwner) || devices[0].Processes[0].Owner != rootlessOwner {
 		t.Fatal(calls, warning, devices)
+	}
+}
+
+func TestDockerNamesIgnoreAmbientContext(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	t.Setenv("DOCKER_HOST", "tcp://unwanted:2375")
+	t.Setenv("DOCKER_CONTEXT", "unwanted")
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(`#!/bin/sh
+[ -z "$DOCKER_HOST$DOCKER_CONTEXT" ] && [ "$1 $2 $3" = "--host unix:///custom.sock ps" ] || exit 2
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if warning := readContainerNames(t.Context(), nil, map[string]string{}, "unix:///custom.sock", filepath.Join(dir, "absent"), command); warning != "" {
+		t.Fatal(warning)
 	}
 }

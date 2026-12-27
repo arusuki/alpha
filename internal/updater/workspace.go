@@ -31,21 +31,21 @@ func imageID(ctx context.Context, run dockerCommand, endpoint, ref string) (stri
 	return id, nil
 }
 
-func prepareWorkspaceImage(ctx context.Context, run dockerCommand, inspectOnly bool, out io.Writer) (workspaceImage, error) {
+func prepareWorkspaceImage(ctx context.Context, run dockerCommand, endpoint string, inspectOnly bool, out io.Writer) (workspaceImage, error) {
 	ref := platform.WorkspaceImage()
 	if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n") {
 		return workspaceImage{}, errors.New("PROJECT_ALPHA_WORKSPACE_IMAGE 不是有效的镜像引用")
 	}
-	id, err := imageID(ctx, run, platform.WorkspaceEndpoint, ref)
+	id, err := imageID(ctx, run, endpoint, ref)
 	if !inspectOnly && errors.Is(err, errImageMissing) {
 		fmt.Fprintf(out, "正在拉取节点运维镜像 %s。\n", ref)
-		if _, err = run(ctx, platform.WorkspaceEndpoint, []string{"pull", ref}, nil); err != nil {
+		if _, err = run(ctx, endpoint, []string{"pull", ref}, nil); err != nil {
 			return workspaceImage{}, fmt.Errorf("拉取节点运维镜像 %s 失败，请检查 Docker 代理或预先导入镜像：%w", ref, err)
 		}
-		id, err = imageID(ctx, run, platform.WorkspaceEndpoint, ref)
+		id, err = imageID(ctx, run, endpoint, ref)
 	}
 	if err != nil {
-		return workspaceImage{}, fmt.Errorf("节点运维镜像 %s 不可用（%s）：%w", ref, platform.WorkspaceEndpoint, err)
+		return workspaceImage{}, fmt.Errorf("节点运维镜像 %s 不可用（%s）：%w", ref, endpoint, err)
 	}
 	fmt.Fprintf(out, "节点运维镜像已就绪：%s (%s)\n", ref, id)
 	return workspaceImage{Ref: ref, ID: id}, nil

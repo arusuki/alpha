@@ -56,7 +56,7 @@
 
 worker 需要 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及环境文件的读取权限。重复标签、非 Compose 部署、权限不足或准备期间配置变化都会中止更新。
 
-完整更新和仅同步服务容器都会在 `/var/run/docker.sock` 检查只读运维镜像，默认使用 `python:3.12-slim-bookworm`。命令行更新时，确保 `PROJECT_ALPHA_WORKSPACE_IMAGE` 与 worker 服务的设置一致。本机已有镜像会直接复用，缺失时由 Docker daemon 拉取。离线节点可提前导入镜像。网页更新在停服前准备镜像，安装阶段只复核镜像引用和 ID。
+完整更新和仅同步服务容器都会通过 worker 容器设置中的 Docker Unix socket 检查只读运维镜像，默认使用 `python:3.12-slim-bookworm`。命令行更新时，确保 `PROJECT_ALPHA_WORKSPACE_IMAGE` 与 worker 服务的设置一致。本机已有镜像会直接复用，缺失时由 Docker daemon 拉取。离线节点可提前导入镜像。网页更新在停服前准备镜像，停服安装前复核 Docker 端点、镜像引用和 ID。准备完成后更改端点需要重新准备。切换端点后，worker 关闭旧采集会话、清空目录与用量缓存并在新端点重建运维容器。
 
 安装后，worker 确认 `project-alpha-ops` 正在运行、归属和挂载匹配且索引连接已经建立，才报告更新完成。CLI 安装后需先按原配置启动 worker。验收进度和结果以 `update-result.json` 为准，`update-services.json` 只记录服务安装进度，防止重复安装。启动检查失败时，查看**更新设置**和 `update.log`。worker 保持在线并重试运维容器，已提交的数据库升级会保留。
 

@@ -290,7 +290,11 @@ func (cfg serviceConfig) worker(ctx context.Context, db *platform.Database, iden
 	}
 	recoverCancel()
 	node.Services = containerHandler.ServiceStatuses
-	node.Module = Modules{Storage: storageHandler, Containers: containerHandler, Process: process.NewHandler(watcher), GPU: gpuMonitor}
+	node.Module = Modules{
+		Storage: storageHandler, Containers: workerContainers{containerHandler, storageHandler},
+		Process: process.NewHandler(watcher, func() (string, error) { return platform.ContainerEndpoint(db.SQL) }),
+		GPU:     gpuMonitor,
+	}
 
 	return cfg.listen(ctx, node, updateManager)
 }

@@ -114,7 +114,7 @@ func migrationArchive(t *testing.T, target []byte) []byte {
 func TestMigrateValidatesInstallerContainers(t *testing.T) {
 	target := buildTarget(t)
 	archive := migrationArchive(t, target)
-	for _, mode := range []string{"success", "current-schema", "binary-only", "current-schema-binary-only", "rollback-failure", "migration-rollback-failure", "database-failure", "unsupported", "wrong-lock", "missing-payload", "mismatched-payload"} {
+	for _, mode := range []string{"success", "current-schema", "binary-only", "current-schema-binary-only", "rollback-failure", "migration-rollback-failure", "database-failure", "unsupported", "wrong-lock", "changed-endpoint", "missing-payload", "mismatched-payload"} {
 		t.Run(mode, func(t *testing.T) {
 			f, db, payload := newDockerFixture(t)
 			syncDocker := useDockerProcessFixture(t, f.run)
@@ -187,6 +187,11 @@ func TestMigrateValidatesInstallerContainers(t *testing.T) {
 				calls := len(f.recordedCalls())
 				cmd := exec.Command(filepath.Join(bin, "alpha-updater"), "_migrate", "worker", db.Directory)
 				cmd.ExtraFiles = []*os.File{lock}
+				endpoint := f.endpoint
+				if mode == "changed-endpoint" {
+					endpoint = "unix:///another.sock"
+				}
+				cmd.Env = append(os.Environ(), migrationEndpoint+"="+endpoint)
 				raw, err := cmd.CombinedOutput()
 				syncDocker()
 				for _, args := range f.recordedCalls()[calls:] {
@@ -253,6 +258,9 @@ func TestMigrateValidatesInstallerContainers(t *testing.T) {
 					t.Fatal("uncertain installation restored binaries", readErr)
 				}
 			} else {
+				if mode == "changed-endpoint" && (err == nil || !strings.Contains(err.Error(), "Docker endpoint changed before migration")) {
+					t.Fatal("endpoint drift did not stop migration", err)
+				}
 				if binaryOnly && (err == nil || !strings.Contains(err.Error(), "bootstrap")) {
 					t.Fatal("missing bootstrap instruction", err)
 				}

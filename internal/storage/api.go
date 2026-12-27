@@ -13,7 +13,7 @@ type Handler struct {
 }
 
 func NewHandler(db *platform.Database) *Handler {
-	return &Handler{db: db, workspaceNode: nodeWorkspace{run: runDocker}}
+	return &Handler{db: db, workspaceNode: nodeWorkspace{run: runDocker, db: db.SQL, reconcile: make(chan struct{}, 1)}}
 }
 
 func (s *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {

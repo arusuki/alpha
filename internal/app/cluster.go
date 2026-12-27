@@ -3,14 +3,29 @@ package app
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"sort"
 	"time"
 
 	"project-alpha/internal/cluster"
+	"project-alpha/internal/containers"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/storage"
 )
+
+type workerContainers struct {
+	containers *containers.Handler
+	storage    *storage.Handler
+}
+
+func (h workerContainers) Dispatch(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
+	status, body, err := h.containers.Dispatch(w, r, user)
+	if _, saved := body.(containers.Config); saved && err == nil && r.Method == "PUT" {
+		h.storage.ContainerSettingsChanged()
+	}
+	return status, body, err
+}
 
 func inventory(ctx context.Context, db *platform.Database) (cluster.Inventory, error) {
 	out := cluster.Inventory{Containers: []cluster.Container{}, Filesystems: []cluster.Filesystem{}}
@@ -19,7 +34,11 @@ func inventory(ctx context.Context, db *platform.Database) (cluster.Inventory, e
 	for _, fs := range storage.Filesystems() {
 		out.Filesystems = append(out.Filesystems, cluster.Filesystem{Mount: fs.Mount, FS: fs.FS, Total: &fs.Total, Used: &fs.Used, Available: &fs.Available})
 	}
-	live, err := storage.Containers(ctx)
+	endpoint, err := platform.ContainerEndpoint(db.SQL)
+	if err != nil {
+		return out, err
+	}
+	live, err := storage.Containers(ctx, endpoint)
 	var missing *platform.MissingExecutable
 	if errors.As(err, &missing) {
 		out.DockerError = missing.Hint
