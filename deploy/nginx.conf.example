@@ -9,13 +9,26 @@ server {
     client_body_timeout 15s;
     client_header_timeout 15s;
 
+    # Pass --trusted-proxy 127.0.0.1 only on a host with isolated loopback access.
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout 65s;
+    proxy_send_timeout 15s;
+    proxy_buffering off;
+
+    location ^~ /api/mihomo/ {
+        client_max_body_size 4m;
+        proxy_pass http://127.0.0.1:8765;
+    }
+
+    location ~ ^/api/cluster/nodes/[^/]+/api/containers/services/ {
+        proxy_read_timeout 360s;
+        proxy_pass http://127.0.0.1:8765;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:8765;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_connect_timeout 5s;
-        proxy_read_timeout 65s;
-        proxy_send_timeout 15s;
-        proxy_buffering off;
     }
 }

@@ -20,6 +20,13 @@ type nodeChoices struct {
 	Error      string               `json:"error,omitempty"`
 }
 
+func publicCandidates(candidates []containerCandidate) []containerCandidate {
+	for i := range candidates {
+		candidates[i].MemberID = ""
+	}
+	return candidates
+}
+
 func (h *memberRunner) containerCandidates(ctx context.Context, node Node, username string) ([]containerCandidate, error) {
 	var result struct {
 		Containers []containerCandidate `json:"containers"`
@@ -79,7 +86,7 @@ func (h *memberRunner) registrationOptions(ctx context.Context, username string,
 			}
 			candidates, e := h.containerCandidates(ctx, node, username)
 			if candidates != nil {
-				item.Containers = candidates
+				item.Containers = publicCandidates(candidates)
 			}
 			if e != nil {
 				item.Error = e.Error()

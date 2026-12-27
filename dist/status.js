@@ -49,38 +49,46 @@
       return value;
     }finally{if(state.request===controller)state.request=null;}
   }
+  async function metrics(page,query,signal){
+    const {epoch,node}=state;
+    query.set('node_id',node);
+    const options={signal,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}};
+    const response=page==='gpu'?await fetch(endpoint+'/gpu?'+query,options):await fetch(endpoint+'/disk?'+query,options);
+    if(response.ok)return response.json();
+    const data=await response.json().catch(()=>null);
+    const error=Object.assign(Error(data?.error||'用量查询失败'),{status:response.status});
+    if(epoch===state.epoch&&!signal.aborted){
+      if(response.status===401)clearSession(error.message);
+      if(response.status===403&&state.page===page&&state.node===node){
+        state.data.nodes.find(n=>n.node_id===node).metricsDenied=true;
+        $('statusError').textContent=error.message;
+        history.replaceState(null,'','#containers');
+        render();
+      }
+    }
+    throw error;
+  }
   const gpuUI=GPUUI.create($('statusGPUView'),{
     active:()=>!!state.token&&state.page==='gpu'&&!!state.node&&!document.hidden,
-    request:async(path,options)=>{
-      const epoch=state.epoch;
-      const query=new URLSearchParams(path.split('?')[1]);query.set('node_id',state.node);
-      const response=await fetch(endpoint+'/gpu?'+query,{...options,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
-      let data;try{data=await response.json();}catch{throw Error('服务返回的数据无效，请刷新重试');}
-      if(!response.ok){if(epoch===state.epoch&&(response.status===401||response.status===403))clearSession(data.error);throw Error(data.error||'GPU 查询失败');}
-      return data;
-    }
+    request:(path,{signal})=>metrics('gpu',new URLSearchParams(path.split('?')[1]),signal)
   });
   const diskUI=OnlineDisk.create($('statusDiskView'),{
     active:()=>!!state.token&&state.page==='disk'&&!!state.node&&!document.hidden,
-    request:async({action,...params},signal)=>{
+    request:({action,...params},signal)=>{
       const query=new URLSearchParams(params);
       if(action==='usage')query.set('usage','1');
-      const epoch=state.epoch;query.set('node_id',state.node);
-      const response=await fetch(endpoint+'/disk?'+query,{signal,cache:'no-store',credentials:'omit',headers:{Authorization:'Bearer '+state.token}});
-      let data;try{data=await response.json();}catch{throw Error('服务返回的数据无效，请刷新重试');}
-      if(!response.ok){if(epoch===state.epoch&&response.status===401)clearSession(data.error);throw Object.assign(Error(data.error||'磁盘查询失败'),{status:response.status});}
-      return data;
+      return metrics('disk',query,signal);
     }
   });
   const links=Array.from($('memberNav').querySelectorAll('[data-page]'));
   const views=document.querySelectorAll('[data-view]');
   const monitors={gpu:gpuUI,disk:diskUI};
+  const canMonitor=n=>!n.metricsDenied&&(n.allowed||n.containers.length>0);
   function renderPicker(nodes){
     $('nodePicker').hidden=!monitors[state.page];
-    if($('nodePicker').hidden)return;
+    if($('nodePicker').hidden){$('nodeOptions').replaceChildren();return;}
     $('pickerTitle').textContent=nodes.length>1?'切换计算节点':'计算节点';
     const options=$('nodeOptions');
-    if(!nodes.length){options.textContent='暂无可用的计算节点';return;}
     const previous=document.activeElement?.dataset.switchNode;
     const buttons=nodes.map(n=>{
       const selected=n.node_id===state.node;
@@ -95,12 +103,18 @@
     options.innerHTML=buttons;
     if(previous)Array.from(options.children).find(el=>el.dataset.switchNode===previous)?.focus({preventScroll:true});
   }
+  function selectedLink(nodes,name,id){
+    for(const el of links)if(monitors[el.dataset.page])el.hidden=!nodes.length;
+    const link=links.find(el=>el.dataset.page===name)||links[0];
+    if(!monitors[link.dataset.page]||nodes.length&&(!id||nodes.some(n=>n.node_id===id)))return link;
+    history.replaceState(null,'','#containers');
+    return links[0];
+  }
   function navigate(){
     if(!state.data)return;
     const [name,id]=location.hash.slice(1).split('/');
-    const link=links.find(el=>el.dataset.page===name)||links[0];
-    const page=link.dataset.page,nodes=state.data.nodes;
-    const preferred=monitors[page]&&id ? id : state.node;
+    const nodes=state.data.nodes.filter(canMonitor),link=selectedLink(nodes,name,id);
+    const page=link.dataset.page,preferred=monitors[page]&&id ? id : state.node;
     const next=nodes.find(n=>n.node_id===preferred)||
       nodes.find(n=>n.online&&containers(n).length)||nodes.find(n=>n.online)||nodes[0];
     const node=next?.node_id||null,changed=page!==state.page;
@@ -210,10 +224,10 @@
         <header class="node-top">
           <svg aria-hidden="true"><use href="#server"/></svg><h2>${esc(n.node_name)}</h2>
           <span class="connection ${n.online?'':'offline'}">${n.online?'在线':'离线'}</span>
-          <div class="node-links">
+          ${canMonitor(n)?`<div class="node-links">
             <a href="#gpu/${esc(n.node_id)}"><svg aria-hidden="true"><use href="#chip"/></svg>GPU 用量</a>
             <a href="#disk/${esc(n.node_id)}"><svg aria-hidden="true"><use href="#drive"/></svg>存储用量</a>
-          </div>
+          </div>`:''}
         </header>
         <div class="node-body">
           <dl class="details">

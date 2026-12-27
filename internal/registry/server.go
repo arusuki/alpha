@@ -42,20 +42,27 @@ type session struct {
 	Expires                                 float64
 }
 type Server struct {
-	Mihomo   *mihomo.Manager
-	DB       *platform.Database
-	Hub      *Hub
-	Pass     string
-	Secure   bool
-	hosts    map[string]bool
-	attempts *httpapi.AttemptLimit
-	streams  chan struct{}
+	Mihomo        *mihomo.Manager
+	DB            *platform.Database
+	Hub           *Hub
+	Pass          string
+	Secure        bool
+	hosts         map[string]bool
+	validateLimit *httpapi.AttemptLimit
+	optionsLimit  *httpapi.AttemptLimit
+	registerLimit *httpapi.AttemptLimit
+	retryLimit    *httpapi.AttemptLimit
+	streams       chan struct{}
 }
 
 func NewServer(db *platform.Database, pass, token string, hosts []string, secure bool) *Server {
 	s := &Server{
 		DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass}, Pass: pass, Secure: secure,
-		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, attempts: httpapi.NewAttemptLimit(60, 4096), streams: make(chan struct{}, 128),
+		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, streams: make(chan struct{}, 128),
+		validateLimit: httpapi.NewAttemptLimit(60, 4096),
+		optionsLimit:  httpapi.NewAttemptLimit(60, 4096),
+		registerLimit: httpapi.NewAttemptLimit(60, 4096),
+		retryLimit:    httpapi.NewAttemptLimit(60, 4096),
 	}
 	for _, host := range hosts {
 		s.hosts[strings.ToLower(host)] = true
@@ -213,7 +220,7 @@ func (s *Server) serveEntry(w http.ResponseWriter, r *http.Request, base, invita
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request, base, invitation string, v *session) {
 	var err error
 	if v == nil || (!v.Registered && v.Registration == "") {
-		if !s.attempts.Allow(r) {
+		if !s.validateLimit.Allow(r) {
 			panic(http.ErrAbortHandler)
 		}
 		schema, e := s.Hub.Call(r.Context(), Request{Action: "validate", Invitation: invitation})
@@ -274,7 +281,7 @@ func (s *Server) serveAction(w http.ResponseWriter, r *http.Request, v *session,
 		value := map[string]any{"schema": json.RawMessage(v.Schema), "csrf": v.CSRF, "submitted": v.Registered || v.Registration != "", "registered": v.Registered}
 		httpapi.WriteJSON(w, 200, value)
 	case "/api/options":
-		if !s.attempts.Allow(r) {
+		if !s.optionsLimit.Allow(r) {
 			writeError(w, httpapi.NewError(429, "请求过多，请稍后重试"))
 			return
 		}
@@ -293,7 +300,7 @@ func (s *Server) serveAction(w http.ResponseWriter, r *http.Request, v *session,
 		}
 		httpapi.WriteJSON(w, 200, value)
 	case "/api/register":
-		if !s.attempts.Allow(r) {
+		if !s.registerLimit.Allow(r) {
 			writeError(w, httpapi.NewError(429, "请求过多，请在 5 分钟后重试"))
 			return
 		}
@@ -303,7 +310,7 @@ func (s *Server) serveAction(w http.ResponseWriter, r *http.Request, v *session,
 		}
 		httpapi.WriteJSON(w, 200, map[string]any{"ok": true})
 	case "/api/retry":
-		if !v.Registered || !s.attempts.Allow(r) {
+		if !v.Registered || !s.retryLimit.Allow(r) {
 			writeError(w, httpapi.NewError(409, "请等待当前注册完成后再重试资源分配"))
 			return
 		}

@@ -46,6 +46,7 @@ gpu_hold = threading.Event()
 gpu_started = threading.Event()
 gpu_hold.set()
 gpu_fail = False
+metrics_denied = False
 gpu_calls = []
 disk_calls = []
 disk_hold = threading.Event()
@@ -133,7 +134,9 @@ class Handler(BaseHTTPRequestHandler):
                 disk_calls.append(query)
                 disk_started.set()
                 disk_hold.wait(15)
-                if query['node_id'][0] == nodes[1]['node_id']:
+                if metrics_denied:
+                    self.send(403, dict(error='无权查看此节点的用量'))
+                elif query['node_id'][0] == nodes[1]['node_id']:
                     self.send(404, dict(error='磁盘服务不可用'))
                 elif query['node_id'][0] == nodes[2]['node_id']:
                     self.send(502, dict(error='节点不可达'))
@@ -148,7 +151,9 @@ class Handler(BaseHTTPRequestHandler):
                 gpu_calls.append(query)
                 gpu_started.set()
                 gpu_hold.wait(15)
-                if query['node_id'][0] == nodes[2]['node_id']:
+                if metrics_denied:
+                    self.send(403, dict(error='无权查看此节点的用量'))
+                elif query['node_id'][0] == nodes[2]['node_id']:
                     self.send(502, dict(error='节点不可达'))
                 elif gpu_fail:
                     self.send(503, dict(error='GPU 查询失败'))
@@ -417,6 +422,38 @@ try:
         page.evaluate("document.getElementById('gpuRefresh').click()")
         page.wait_for_timeout(100)
         assert len(gpu_calls) == count
+        # A pending allocation is visible after revocation, but is not a metrics grant.
+        nodes[5]['allowed'] = nodes[4]['allowed'] = False
+        page.locator('#refreshStatus').click()
+        pending = page.locator('[data-node="' + nodes[5]['node_id'] + '"]')
+        expect(pending).to_be_visible()
+        expect(pending.locator('.node-links')).to_have_count(0)
+        page.evaluate("id => location.hash = 'gpu/'+id", nodes[5]['node_id'])
+        page.wait_for_function("location.hash === '#containers'")
+        assert len(gpu_calls) == count
+        navigate('gpu')
+        expect(node_button(5)).to_have_count(0)
+        expect(node_button(4)).to_be_visible()
+        expect(page.locator('#gpuProcessRows')).to_contain_text('bob')
+        for panel, refresh in [('gpu', '#gpuRefresh'), ('disk', '#diskPanel [data-action=connect]')]:
+            if panel == 'disk':
+                expect(page.locator('#diskPanel .usage-ring')).to_be_visible()
+            metrics_denied = True
+            page.locator(refresh).click()
+            expect(page.locator('#statusError')).to_contain_text('无权查看')
+            expect(page.locator('#pageTitle')).to_have_text('我的容器')
+            expect(page.locator('#gpuProcessRows')).to_be_empty()
+            expect(page.locator('#diskPanel [data-slot=partitions]')).to_be_empty()
+            assert page.evaluate('sessionStorage.getItem("alpha.member-session.alice")') == token
+            metrics_denied = False
+            page.locator('#refreshStatus').click()
+            expect(page.locator('[data-node="' + nodes[0]['node_id'] + '"] .node-links')).to_be_visible()
+            if panel == 'gpu':
+                page.locator('[data-node="' + nodes[0]['node_id'] + '"] a[href^="#disk/"]').click()
+                expect(node_button(0)).to_have_attribute('aria-pressed','true')
+        nodes[5]['allowed'] = nodes[4]['allowed'] = True
+        page.locator('#refreshStatus').click()
+        expect(pending.locator('.node-links')).to_have_count(1)
         expect(page.locator('#onlineNodes')).to_have_text('5')
         expect(page.locator('#allocatedNodes')).to_have_text('2')
         expect(page.locator('#statusNodes')).to_contain_text('alpha-existing')

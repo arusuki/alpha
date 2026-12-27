@@ -25,6 +25,8 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 3. 在每台 worker 上准备独立的 `/etc/project-alpha/node-token`，归服务账号所有，权限 `0600`。只向总控开放 8766 端口。令牌要求见[节点连接](cluster.md)。
 4. 将对应的单元放入 `/etc/systemd/system/`。运行 `sudo systemctl daemon-reload`，再运行 `sudo systemctl enable --now project-alpha`。在计算节点上将服务名换成 `project-alpha-worker`。
 
+各角色默认使用 TCP 对端 IP 限流。若直连代理始终用客户端地址覆写 `X-Forwarded-For`，可重复指定 `--trusted-proxy`，仅填该代理独占的 IP 或 CIDR。例如同机 nginx 用 `--trusted-proxy 127.0.0.1`，分享节点用其内网出口 IP。请先隔离代理来源，避免其他进程或用户共用可信地址。仅支持单跳，头部缺失、多值或格式错误时仍按 TCP 对端限流。
+
 要从网页修复 worker 权限，先检查 [sudo 和 ACL 配置](containers.md#节点权限检查与修复)。
 
 ## 公网 registry
@@ -32,7 +34,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 总控主动连接 registry。注册人通过 HTTPS 访问 registry，无需访问总控。
 
 1. 在 registry 主机上将 8 位 ASCII 字母或数字写入 `/etc/project-alpha/reg-pass`，权限设为 `0600`。这是链接中的入口密码，不能用作节点令牌。
-2. 按 [nginx 示例](../deploy/nginx-registry.conf.example)配置 HTTPS。替换域名，使用 [systemd 单元](../deploy/project-alpha-registry.service)或运行以下命令。
+2. 按 [nginx 示例](../deploy/nginx-registry.conf.example)配置 HTTPS。替换域名。需要远程管理或节点代理时，在对应 location 的 `deny all` 前放行总控出口地址。使用 [systemd 单元](../deploy/project-alpha-registry.service)或运行以下命令。
 
 ```bash
 ./bin/project-alpha --registry --data-dir ./registry-data --port 8767 \
@@ -40,7 +42,7 @@ awk -v file="$pkg" '$2 == file' SHA256SUMS | sha256sum --check - &&
 	--allowed-host register.example.com --secure-cookie
 ```
 
-3. 在总控添加 **registry**，填入 HTTPS 根地址和启动日志中的连接令牌。自动生成的令牌保存在 `registry-token`。如用 `--registry-token-file` 或 `PROJECT_ALPHA_REGISTRY_TOKEN` 指定令牌，日志不会打印它。
+3. 在总控添加 **registry**，填入 HTTPS 根地址和连接令牌。从 `registry-data/registry-token` 读取自动生成的令牌，或使用 `--registry-token-file` 或 `PROJECT_ALPHA_REGISTRY_TOKEN` 指定的令牌。启动日志只显示自动令牌文件路径。
 4. 配置[注册表和邀请码](members.md)及[成员资源](bastion.md)。在集群总控点击**创建邀请链接**，选择或新建邀请码。仅将含入口密码和邀请码的完整链接交给受邀人。
 
 ## 配置与数据

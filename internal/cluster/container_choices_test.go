@@ -44,6 +44,9 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(options)
+	if strings.Contains(string(raw), `"member_id"`) {
+		t.Fatal("registration choices included a member ID")
+	}
 	var view struct {
 		Nodes []nodeChoices `json:"nodes"`
 	}
@@ -52,7 +55,7 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 		t.Fatalf("claimed entries were hidden: %s", raw)
 	}
 	for _, n := range view.Nodes {
-		if n.Containers[0].Claimed || !n.Containers[1].Claimed {
+		if n.Containers[0].Claimed || !n.Containers[1].Claimed || n.Containers[1].ClaimedBy != "other" || n.Containers[1].Owner != "other" {
 			t.Fatalf("wrong disabled state: %+v", n)
 		}
 	}
@@ -107,6 +110,9 @@ func TestRegistrationNodeChoicesAndClaimedVisibility(t *testing.T) {
 	}
 	if _, err = f.control.accounts.provision.runner.checkAdoption(context.Background(), Node{ID: a.ID, URL: as.URL, Token: a.Token}, "alice", m.ID, occupied); err == nil {
 		t.Fatal("adopted claimed candidate")
+	}
+	if owner, err := f.control.accounts.provision.runner.checkAdoption(t.Context(), Node{ID: a.ID, URL: as.URL, Token: a.Token}, "other", strings.Repeat("9", 32), occupied); err != nil || owner != "other" {
+		t.Fatal("same-member adoption retry lost internal ID", owner, err)
 	}
 	// Retry API must not silently change a persisted selection.
 	response := selfCall(f, "POST", "/api/members/me/containers", token, map[string]string{"node_id": a.ID, "mode": "create"})

@@ -184,7 +184,7 @@ func (h *memberPortal) memberStatus(ctx context.Context, id string) (int, any, e
 				if err != nil {
 					n.CandidatesError = err.Error()
 				} else {
-					n.Candidates = candidates
+					n.Candidates = publicCandidates(candidates)
 				}
 			}
 			n.ConnectionError = inventory.DockerError

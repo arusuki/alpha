@@ -30,7 +30,7 @@ go build -o bin/project-alpha ./cmd/project-alpha
 ./bin/project-alpha --worker --data-dir ./node-data --host 0.0.0.0 --port 8766
 ```
 
-1. 从启动日志复制令牌。worker 会把令牌保存在 `node-data/worker-token`，重启后继续使用。
+1. 从 `node-data/worker-token` 复制令牌。启动日志只显示文件路径，worker 重启后继续使用原令牌。
 2. 在总控点击**添加节点**，选择 **worker**。填写名称、总控能访问的地址和令牌。地址示例为 `http://10.0.0.11:8766`。
 3. 填写 SSH 跳转用的**节点内网 IP**，如 `10.0.0.11`。点击**验证并保存**。
 

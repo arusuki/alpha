@@ -19,6 +19,7 @@ import (
 	"project-alpha/internal/cluster"
 	"project-alpha/internal/containers"
 	"project-alpha/internal/gpu"
+	"project-alpha/internal/httpapi"
 	"project-alpha/internal/linkhost"
 	"project-alpha/internal/mihomo"
 	"project-alpha/internal/platform"
@@ -66,6 +67,7 @@ func Run(ctx context.Context, args []string) error {
 type serviceConfig struct {
 	mode, address, directory, token, password, tetragonSocket string
 	hosts                                                     []string
+	proxies                                                   httpapi.TrustedProxies
 	secure, automaticToken                                    bool
 }
 
@@ -100,6 +102,8 @@ func serve(ctx context.Context, args []string) error {
 	secure := p.Bool("secure-cookie", false, "为 HTTPS 启用 Secure 会话 Cookie")
 	tetragonSocket := p.String("tetragon-socket", process.DefaultSocket, "容器进程监控使用的 Tetragon gRPC Unix socket")
 	var hosts stringFlags
+	var proxies httpapi.TrustedProxies
+	p.Func("trusted-proxy", "可覆写 X-Forwarded-For 的直连代理 IP 或 CIDR，可重复指定。默认不信任代理头", proxies.Set)
 	p.Var(&hosts, "allowed-host", "允许访问的其他主机名，可重复指定")
 	if run, err := buildinfo.ParseFlags(p, args); !run {
 		return err
@@ -119,7 +123,7 @@ func serve(ctx context.Context, args []string) error {
 
 	cfg := serviceConfig{
 		mode: "control", address: net.JoinHostPort(*host, strconv.Itoa(*port)), directory: directory,
-		hosts: hosts, secure: *secure, tetragonSocket: *tetragonSocket,
+		hosts: hosts, proxies: proxies, secure: *secure, tetragonSocket: *tetragonSocket,
 	}
 	if *worker {
 		cfg.mode = "worker"
@@ -307,7 +311,7 @@ func (cfg serviceConfig) listen(ctx context.Context, handler http.Handler, updat
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Handler: handler, BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 15 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
+	server := &http.Server{Handler: cfg.proxies.Wrap(handler), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 15 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 65536}
 	done := make(chan struct{})
 	defer close(done)
 	shutdownDone := make(chan struct{})
@@ -326,7 +330,7 @@ func (cfg serviceConfig) listen(ctx context.Context, handler http.Handler, updat
 	log.Printf("project alpha: http://%s (%s)", listener.Addr(), cfg.mode)
 
 	if cfg.automaticToken {
-		log.Printf("%s token (saved in data directory): %s", cfg.mode, cfg.token)
+		log.Printf("%s token file: %s", cfg.mode, filepath.Join(cfg.directory, cfg.mode+"-token"))
 	}
 	if err := updateManager.Automatic(); err != nil {
 		log.Printf("%s 自动更新检查失败: %v", cfg.mode, err)

@@ -742,10 +742,118 @@ func TestHTTPAuthorizationRegistrationAndRateLimit(t *testing.T) {
 	}
 	expect(400, call("POST", "/api/members/register", req, "", "", nil))
 	// Registration throttling is independent of platform login attempts.
-	h.attempts = httpapi.NewAttemptLimit(20, 1024)
+	h.registration = httpapi.NewAttemptLimit(20, 1024)
 	for range 20 {
 		expect(400, call("POST", "/api/members/register", object{}, "", "", nil))
 	}
 	expect(429, call("POST", "/api/members/register", object{}, "", "", nil))
 	expect(200, call("POST", "/api/login", object{"username": "operator", "password": "A-test-password-123"}, "", "", nil))
+}
+
+func TestLoginLimitsBehindProxy(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.SaveSchema(exampleSchema(), "operator"); err != nil {
+		t.Fatal(err)
+	}
+	i, err := s.CreateInvitation("members", 2, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := validRegistration(i.Code)
+	for _, name := range []string{"alice", "bob"} {
+		req.Username = name
+		if _, err := s.RegisterWith(req, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := testMemberHandler(s)
+	h.loginAccount = httpapi.NewAttemptLimit(2, 10)
+	h.loginIP = httpapi.NewAttemptLimit(6, 10)
+	h.registration = httpapi.NewAttemptLimit(1, 10)
+	var proxies httpapi.TrustedProxies
+	if err := proxies.Set("192.0.2.1"); err != nil {
+		t.Fatal(err)
+	}
+	request := func(ip, name, password string, want int) {
+		r := httptest.NewRequest("POST", "/", strings.NewReader(httpapi.JSONText(object{"password": password})))
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("X-Forwarded-For", ip)
+		r.Header.Set("Content-Type", "application/json")
+		proxies.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var err error
+			if name == "" {
+				err = h.checkRegistration(r)
+			} else {
+				_, err = h.Login(w, r, name)
+			}
+			var api *httpapi.Error
+			if want == 200 && err != nil || want != 200 && (!errors.As(err, &api) || api.Status != want) {
+				t.Errorf("client %s, user %q: want %d, got %v", ip, name, want, err)
+			}
+		})).ServeHTTP(httptest.NewRecorder(), r)
+	}
+	const client = "203.0.113.1"
+	request(client, "", "", 200)
+	request(client, "bob", "bad", 401)
+	request(client, "bob", "bad", 401)
+	request(client, "alice", "bad", 401)
+	var wg sync.WaitGroup
+	wg.Go(func() { request(client, "alice", req.Password, 200) })
+	wg.Go(func() { request("203.0.113.2", "bob", req.Password, 200) })
+	wg.Wait()
+	request(client, "", "", 429)
+	request(client, "bob", req.Password, 429)
+	request(client, "alice", req.Password, 200)
+	request(client, "alice", req.Password, 429)
+}
+
+func TestConcurrentRegistrationReplayAndPasswordChange(t *testing.T) {
+	s := testStore(t)
+	if _, err := s.SaveSchema(exampleSchema(), "operator"); err != nil {
+		t.Fatal(err)
+	}
+	i, err := s.CreateInvitation("once", 1, "operator", NodePermissions{AllNodes: true, NodeIDs: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := validRegistration(i.Code)
+	token := strings.Repeat("f", 64)
+	var wg sync.WaitGroup
+	var ids [3]string
+	for j := range ids {
+		wg.Go(func() {
+			m, err := s.RegisterWithToken(req, nil, token)
+			if err != nil {
+				t.Error(err)
+			}
+			ids[j] = m.ID
+		})
+	}
+	wg.Wait()
+	invites, err := s.Invitations()
+	if err != nil || len(invites) != 1 || invites[0].Used != 1 || ids[0] == "" || ids[0] != ids[1] || ids[1] != ids[2] {
+		t.Fatalf("replay ids=%v invitations=%v err=%v", ids, len(invites), err)
+	}
+	results := make(chan error, 2)
+	for _, password := range []string{"next-password-1", "next-password-2"} {
+		wg.Go(func() { results <- s.ChangePassword(ids[0], req.Password, password) })
+	}
+	wg.Wait()
+	successes := 0
+	for range 2 {
+		err := <-results
+		if err == nil {
+			successes++
+		} else {
+			var api *httpapi.Error
+			if !errors.As(err, &api) || api.Status != 403 && api.Status != 409 {
+				t.Fatal(err)
+			}
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("old password accepted %d times", successes)
+	}
+	_, err = s.RegisterWithToken(req, nil, token)
+	expectError(t, err, 409)
 }

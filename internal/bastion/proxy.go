@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -43,6 +44,10 @@ func newShareProxy(c installation) (http.Handler, *http.Transport, error) {
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
+			r.Out.Header.Del("X-Forwarded-For")
+			if peer, err := netip.ParseAddrPort(r.In.RemoteAddr); err == nil {
+				r.Out.Header.Set("X-Forwarded-For", peer.Addr().Unmap().String())
+			}
 		},
 		Transport:     transport,
 		FlushInterval: -1,

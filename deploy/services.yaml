@@ -48,13 +48,39 @@ services:
         rm -f /var/run/tetragon/tetragon.sock
         /usr/bin/tetragon --server-address unix:///var/run/tetragon/tetragon.sock &
         tetragon_pid=$$!
-        # Forward the stop signal so tetragon can clean up its BPF state.
-        trap 'kill -TERM "$$tetragon_pid"' TERM INT
+        stop_tetragon() {
+          trap '' TERM INT
+          kill -TERM "$$tetragon_pid" 2>/dev/null || true
+          grace=25
+          while kill -0 "$$tetragon_pid" 2>/dev/null; do
+            if [ "$$grace" -eq 0 ]; then
+              kill -KILL "$$tetragon_pid" 2>/dev/null || true
+              break
+            fi
+            sleep 0.2
+            grace=$$((grace - 1))
+          done
+          wait "$$tetragon_pid" || true
+        }
+        trap 'stop_tetragon; exit 143' TERM INT
         # Tetragon creates the socket as 0660 root:root. Widen it so the
         # collector can connect; the tighter option is to share a group with
         # the project-alpha account.
-        until [ -S /var/run/tetragon/tetragon.sock ]; do sleep 0.2; done
-        chmod 666 /var/run/tetragon/tetragon.sock
+        remaining=300
+        until [ -S /var/run/tetragon/tetragon.sock ]; do
+          if ! kill -0 "$$tetragon_pid" 2>/dev/null; then
+            wait "$$tetragon_pid"
+            exit 1
+          fi
+          if [ "$$remaining" -eq 0 ]; then
+            echo "Tetragon socket not ready after 60 seconds" >&2
+            stop_tetragon
+            exit 1
+          fi
+          sleep 0.2
+          remaining=$$((remaining - 1))
+        done
+        chmod 666 /var/run/tetragon/tetragon.sock || { stop_tetragon; exit 1; }
         wait "$$tetragon_pid"
 
   dram-bw:

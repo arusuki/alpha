@@ -42,8 +42,8 @@ func (s *Store) InitialPassword(id string) (string, error) {
 }
 
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request, username string) (string, error) {
-	if err := h.checkAttempts(r); err != nil {
-		return "", err
+	if !h.loginIP.Allow(r) || !h.loginAccount.AllowAccount(r, username) {
+		return "", httpapi.NewError(429, "登录尝试过多，请在 5 分钟后重试")
 	}
 	var req struct {
 		Password string `json:"password"`
@@ -54,7 +54,11 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request, username string)
 	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
 		return "", httpapi.NewError(401, "用户名或密码错误")
 	}
-	return h.store.LoginStatus(username, req.Password)
+	token, err := h.store.LoginStatus(username, req.Password)
+	if err == nil {
+		h.loginAccount.ResetAccount(r, username)
+	}
+	return token, err
 }
 
 func (s *Store) LoginStatus(username, password string) (string, error) {
@@ -126,27 +130,35 @@ func (s *Store) setPassword(id, old, password, actor string, reset bool) error {
 	if err := httpapi.ValidateMemberPassword(password); err != nil {
 		return err
 	}
+	var previous string
+	if err := s.SQL.QueryRow("SELECT password_hash FROM members WHERE id=? AND status='active'", id).Scan(&previous); err != nil {
+		if err == sql.ErrNoRows {
+			return httpapi.NewError(404, "使用者不存在或已停用")
+		}
+		return err
+	}
+	if !reset && !platform.CheckPassword(old, previous) {
+		return httpapi.NewError(403, "当前密码错误")
+	}
 	hash, err := platform.PasswordHash(password, "")
 	if err != nil {
 		return err
 	}
 	return s.Transaction(func(tx *sql.Tx) error {
-		var previous string
-		if err := tx.QueryRow("SELECT password_hash FROM members WHERE id=? AND status='active'", id).Scan(&previous); err != nil {
-			if err == sql.ErrNoRows {
-				return httpapi.NewError(404, "使用者不存在或已停用")
-			}
-			return err
-		}
-		if !reset && !platform.CheckPassword(old, previous) {
-			return httpapi.NewError(403, "当前密码错误")
-		}
 		ciphertext, err := s.encryptPassword(tx, id, password)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("UPDATE members SET password_hash=?,password_ciphertext=? WHERE id=?", hash, ciphertext, id); err != nil {
+		result, err := tx.Exec("UPDATE members SET password_hash=?,password_ciphertext=? WHERE id=? AND status='active' AND password_hash=?", hash, ciphertext, id, previous)
+		if err != nil {
 			return err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if count != 1 {
+			return httpapi.NewError(409, "密码或账号状态已变更，请重试")
 		}
 		if _, err := tx.Exec("DELETE FROM member_sessions WHERE member_id=?", id); err != nil {
 			return err

@@ -30,7 +30,7 @@ Copy `bin/project-alpha` to the same path on the compute node. You can run both 
 ./bin/project-alpha --worker --data-dir ./node-data --host 0.0.0.0 --port 8766
 ```
 
-1. Copy the token from the worker log. The worker keeps it in `node-data/worker-token`.
+1. Copy the token from `node-data/worker-token`. The worker logs the file path and reuses the token after restart.
 2. In **添加节点**, select **worker**. Enter a name, the URL the control service can reach, and the token. For example, use `http://10.0.0.11:8766`.
 3. Enter the worker's internal IP, such as `10.0.0.11`, for SSH access. Select **验证并保存**.
 

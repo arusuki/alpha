@@ -6,12 +6,32 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/platform"
 )
+
+func (h *memberPortal) requireMetricsAccess(ctx context.Context, node Node, user platform.User) error {
+	runner := h.provision.runner
+	permissions, err := runner.store.NodePermissions(user.ID)
+	if err != nil || permissions.Allows(node.ID) {
+		return err
+	}
+	var inventory Inventory
+	if err := runner.call(ctx, node, "GET", httpapi.InventoryPath, nil, user, &inventory); err != nil {
+		return err
+	}
+	username := strings.TrimPrefix(user.Username, "member:")
+	for _, c := range inventory.Containers {
+		if c.Owner == username {
+			return nil
+		}
+	}
+	return httpapi.NewError(403, "无权查看此节点的用量")
+}
 
 // Member queries use fixed read-only worker endpoints and per-route query keys.
 func (h *memberPortal) memberQuery(r *http.Request, user platform.User, token, endpoint, resource string, keys ...string) (int, any, error) {
@@ -49,9 +69,15 @@ func (h *memberPortal) memberQuery(r *http.Request, user platform.User, token, e
 	if info.ID != node.ID || info.Protocol != Protocol {
 		return 0, nil, httpapi.NewError(409, "节点身份或业务协议不匹配，请联系管理员")
 	}
+	if err := h.requireMetricsAccess(ctx, node, user); err != nil {
+		return 0, nil, err
+	}
 	query.Del("node_id")
 	var overview json.RawMessage
 	if err := runner.call(ctx, node, "GET", endpoint+"?"+query.Encode(), nil, user, &overview); err != nil {
+		return 0, nil, err
+	}
+	if err := h.requireMetricsAccess(ctx, node, user); err != nil {
 		return 0, nil, err
 	}
 	current, err := members.SessionUser(runner.DB.SQL, token)

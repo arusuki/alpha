@@ -388,11 +388,38 @@ func prepareMember(req Registration) (Member, error) {
 	return m, nil
 }
 
-func previousRegistration(tx *sql.Tx, token string, req Registration, expected Member) (*Member, error) {
+var errConcurrentRegistration = errors.New("registration committed concurrently")
+
+type registrationProof struct {
+	id, hash string
+}
+
+func verifyRegistration(db *sql.DB, token, password string) (registrationProof, error) {
+	var proof registrationProof
+	err := db.QueryRow("SELECT id,password_hash FROM members WHERE resource_token_hash=?", hashCode(token)).Scan(&proof.id, &proof.hash)
+	if err == sql.ErrNoRows {
+		return registrationProof{}, nil
+	}
+	if err != nil {
+		return registrationProof{}, err
+	}
+	if !platform.CheckPassword(password, proof.hash) {
+		return registrationProof{}, httpapi.NewError(409, "此注册请求已提交，不能更改注册内容")
+	}
+	return proof, nil
+}
+
+func previousRegistration(tx *sql.Tx, token string, req Registration, expected Member, proof registrationProof) (*Member, error) {
 	var previous Member
 	var profile, schema, invitationHash, previousPassword, previousContainers, permissions string
 	err := tx.QueryRow(`SELECT id,username,profile,registration_schema,ssh_public_key,status,invitation_id,created_at,invitation_code_hash,password_hash,registration_containers,(SELECT permissions FROM member_node_permissions WHERE member_id=members.id) FROM members WHERE resource_token_hash=?`, hashCode(token)).Scan(&previous.ID, &previous.Username, &profile, &schema, &previous.SSHKey, &previous.Status, &previous.InvitationID, &previous.CreatedAt, &invitationHash, &previousPassword, &previousContainers, &permissions)
 	if err == nil {
+		if proof.id == "" {
+			return nil, errConcurrentRegistration
+		}
+		if previous.ID != proof.id || previousPassword != proof.hash {
+			return nil, httpapi.NewError(409, "注册账号或密码已变更")
+		}
 		if err = json.Unmarshal([]byte(schema), &previous.Schema); err != nil {
 			return nil, err
 		}
@@ -403,7 +430,7 @@ func previousRegistration(tx *sql.Tx, token string, req Registration, expected M
 			return nil, err
 		}
 		values, e := validateProfile(previous.Schema.Fields, req.Profile)
-		if e != nil || httpapi.JSONText(previous.Containers) != httpapi.JSONText(expected.Containers) || !platform.CheckPassword(req.Password, previousPassword) || previous.Status != "active" || previous.Username != req.Username || previous.SSHKey != expected.SSHKey || previous.Schema.Revision != req.SchemaRevision || invitationHash != hashCode(req.InvitationCode) || httpapi.JSONText(values) != httpapi.JSONText(previous.Profile) {
+		if e != nil || httpapi.JSONText(previous.Containers) != httpapi.JSONText(expected.Containers) || previous.Status != "active" || previous.Username != req.Username || previous.SSHKey != expected.SSHKey || previous.Schema.Revision != req.SchemaRevision || invitationHash != hashCode(req.InvitationCode) || httpapi.JSONText(values) != httpapi.JSONText(previous.Profile) {
 			return nil, httpapi.NewError(409, "此注册请求已提交，不能更改注册内容")
 		}
 		previous.NodePermissions, err = parseNodePermissions(permissions)
@@ -415,6 +442,9 @@ func previousRegistration(tx *sql.Tx, token string, req Registration, expected M
 		return &previous, nil
 	}
 	if err == sql.ErrNoRows {
+		if proof.id != "" {
+			return nil, httpapi.NewError(409, "注册账号已变更")
+		}
 		return nil, nil
 	}
 	return nil, err
@@ -427,19 +457,26 @@ func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member
 	if err != nil {
 		return m, err
 	}
-	choices := m.Containers
-	passwordHash, err := platform.PasswordHash(req.Password, "")
-	if err != nil {
-		return m, err
+	m.ResourceToken = token
+	var proof registrationProof
+	if token == "" {
+		m.ResourceToken = platform.RandomHex(32)
+	} else {
+		proof, err = verifyRegistration(s.SQL, token, req.Password)
+		if err != nil {
+			return Member{}, err
+		}
 	}
-	m.ResourceToken = platform.RandomHex(32)
-	if token != "" {
-		m.ResourceToken = token
+	var passwordHash string
+	if proof.id == "" {
+		passwordHash, err = platform.PasswordHash(req.Password, "")
+		if err != nil {
+			return Member{}, err
+		}
 	}
-	m.Status = "active"
-	err = s.Transaction(func(tx *sql.Tx) error {
+	commit := func(tx *sql.Tx) error {
 		if token != "" {
-			previous, err := previousRegistration(tx, token, req, m)
+			previous, err := previousRegistration(tx, token, req, m, proof)
 			if err != nil {
 				return err
 			}
@@ -448,6 +485,7 @@ func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member
 				return nil
 			}
 		}
+		m.Status = "active"
 		var err error
 		m.Schema, err = readSchema(tx)
 		if err != nil {
@@ -484,7 +522,7 @@ func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec("INSERT INTO members(id,username,profile,registration_schema,invitation_id,invitation_code_hash,created_at,ssh_public_key,resource_token_hash,status,password_hash,password_ciphertext,registration_containers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", m.ID, m.Username, httpapi.JSONText(m.Profile), httpapi.JSONText(m.Schema), m.InvitationID, hashCode(req.InvitationCode), m.CreatedAt, m.SSHKey, hashCode(m.ResourceToken), m.Status, passwordHash, ciphertext, httpapi.JSONText(choices)); err != nil {
+		if _, err = tx.Exec("INSERT INTO members(id,username,profile,registration_schema,invitation_id,invitation_code_hash,created_at,ssh_public_key,resource_token_hash,status,password_hash,password_ciphertext,registration_containers) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", m.ID, m.Username, httpapi.JSONText(m.Profile), httpapi.JSONText(m.Schema), m.InvitationID, hashCode(req.InvitationCode), m.CreatedAt, m.SSHKey, hashCode(m.ResourceToken), m.Status, passwordHash, ciphertext, httpapi.JSONText(m.Containers)); err != nil {
 			if platform.IsConstraint(err) {
 				return httpapi.NewError(409, "该使用者标识已注册")
 			}
@@ -499,7 +537,18 @@ func (s *Store) RegisterWithToken(req Registration, reserve func(*sql.Tx, Member
 			}
 		}
 		return platform.Audit(tx, "registration", "member.register", m.Username+" / invitation="+m.InvitationID)
-	})
+	}
+	err = s.Transaction(commit)
+	if errors.Is(err, errConcurrentRegistration) {
+		proof, err = verifyRegistration(s.SQL, token, req.Password)
+		if err != nil {
+			return Member{}, err
+		}
+		if proof.id == "" {
+			return Member{}, httpapi.NewError(409, "注册账号已变更")
+		}
+		err = s.Transaction(commit)
+	}
 	return m, err
 }
 

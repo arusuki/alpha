@@ -6,7 +6,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/opt/project-alpha
 # Prepare the 0600 entry password file and replace the public hostname.
-# The connection token is generated in the data directory and printed on startup.
+# Read the generated connection token from /var/lib/project-alpha-registry/registry-token.
 LoadCredential=reg-pass:/etc/project-alpha/reg-pass
 ExecStart=/opt/project-alpha/bin/project-alpha --registry --data-dir /var/lib/project-alpha-registry --host 127.0.0.1 --port 8767 --reg-pass-file %d/reg-pass --allowed-host register.example.com --secure-cookie
 DynamicUser=true

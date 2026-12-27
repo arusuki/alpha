@@ -30,9 +30,9 @@ def start(stack, binary, root, role):
         log.seek(0)
         output = log.read()
         url = re.search(r'project alpha: (http://127\.0\.0\.1:\d+)', output)
-        token = re.search(r'worker token .*: ([a-f0-9]{64})', output)
-        if url and (role == 'control' or token):
-            return url[1], token[1] if token else ''
+        if url:
+            token = (root / role / 'worker-token').read_text().strip() if role == 'worker' else ''
+            return url[1], token
         time.sleep(.1)
     raise AssertionError('Test ' + role + ' failed to start')
 

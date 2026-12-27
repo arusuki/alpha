@@ -33,7 +33,7 @@ func testServiceStartupToken(t *testing.T, mode string) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PROJECT_ALPHA_"+strings.ToUpper(mode)+"_TOKEN", tc.env)
-			args := []string{"--" + mode, "--data-dir", directory, "--port", "0", "--tetragon-socket", filepath.Join(t.TempDir(), "missing.sock")}
+			args := []string{"--" + mode, "--data-dir", directory, "--port", "0", "--trusted-proxy", "127.0.0.1", "--trusted-proxy", "192.0.2.0/24", "--tetragon-socket", filepath.Join(t.TempDir(), "missing.sock")}
 			if tc.file != "" {
 				path := filepath.Join(t.TempDir(), "token")
 				mustWrite(t, path, []byte(tc.file))
@@ -62,7 +62,7 @@ func testServiceStartupToken(t *testing.T, mode string) {
 				}
 			}()
 			addressPattern := regexp.MustCompile(`project alpha: (http://\S+) \(` + mode + `\)`)
-			tokenPattern := regexp.MustCompile(mode + ` token \(saved in data directory\): ([a-f0-9]{64})\n`)
+			tokenPath := filepath.Join(directory, mode+"-token")
 			var address, token string
 			deadline := time.Now().Add(10 * time.Second)
 			for time.Now().Before(deadline) {
@@ -74,8 +74,11 @@ func testServiceStartupToken(t *testing.T, mode string) {
 					address = string(match[1])
 				}
 				if tc.generated {
-					if match := tokenPattern.FindSubmatch(raw); match != nil {
-						token = string(match[1])
+					if strings.Contains(string(raw), mode+" token file: "+tokenPath) {
+						token, err = readServiceToken(directory, mode)
+						if err != nil || len(token) != 64 || strings.Contains(string(raw), token) {
+							t.Fatalf("invalid generated token or plaintext in startup log: %v", err)
+						}
 					}
 				} else {
 					token = tc.token
@@ -89,17 +92,13 @@ func testServiceStartupToken(t *testing.T, mode string) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			if address == "" || token == "" {
-				t.Fatalf("%s did not print its address and generated token", mode)
+				t.Fatalf("%s did not log its address or automatic token path", mode)
 			}
 			if tc.generated {
 				if previousToken != "" && token != previousToken {
 					t.Fatal("restart changed the persisted token")
 				}
-				stored, err := readServiceToken(directory, mode)
-				if err != nil || stored != token {
-					t.Fatalf("saved token differs from startup token: %v", err)
-				}
-				info, err := os.Stat(filepath.Join(directory, mode+"-token"))
+				info, err := os.Stat(tokenPath)
 				if err != nil || info.Mode().Perm() != 0o600 {
 					t.Fatalf("%s token permissions: %v", mode, err)
 				}

@@ -10,14 +10,21 @@ import (
 )
 
 type Handler struct {
-	Options  func(context.Context, string, NodePermissions) (any, error)
-	register func(context.Context, Registration, string) (Member, error)
-	store    *Store
-	attempts *httpapi.AttemptLimit
+	Options      func(context.Context, string, NodePermissions) (any, error)
+	register     func(context.Context, Registration, string) (Member, error)
+	store        *Store
+	registration *httpapi.AttemptLimit
+	loginIP      *httpapi.AttemptLimit
+	loginAccount *httpapi.AttemptLimit
 }
 
 func NewHandler(store *Store, register func(context.Context, Registration, string) (Member, error)) *Handler {
-	return &Handler{store: store, register: register, attempts: httpapi.NewAttemptLimit(20, 1024)}
+	return &Handler{
+		store: store, register: register,
+		registration: httpapi.NewAttemptLimit(20, 1024),
+		loginIP:      httpapi.NewAttemptLimit(100, 1024),
+		loginAccount: httpapi.NewAttemptLimit(20, 4096),
+	}
 }
 
 func (h *Handler) RegisterRegistry(ctx context.Context, req Registration, token string) (Member, error) {
@@ -31,9 +38,9 @@ func IsRoute(path string) bool {
 	return path == "/api/members" || strings.HasPrefix(path, "/api/members/") || path == invitationPage || strings.HasPrefix(path, invitationPage+"/")
 }
 
-func (h *Handler) checkAttempts(r *http.Request) error {
-	if !h.attempts.Allow(r) {
-		return httpapi.NewError(429, "认证或注册尝试过多，请在 5 分钟后重试")
+func (h *Handler) checkRegistration(r *http.Request) error {
+	if !h.registration.Allow(r) {
+		return httpapi.NewError(429, "注册尝试过多，请在 5 分钟后重试")
 	}
 	return nil
 }
@@ -48,7 +55,7 @@ func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, a
 	}
 	// archcheck:external POST /api/members/registration-options
 	if r.Method == "POST" && r.URL.Path == "/api/members/registration-options" && h.Options != nil {
-		if err := h.checkAttempts(r); err != nil {
+		if err := h.checkRegistration(r); err != nil {
 			return 0, nil, err
 		}
 		var req struct {
@@ -67,7 +74,7 @@ func (h *Handler) DispatchPublic(w http.ResponseWriter, r *http.Request) (int, a
 	}
 	// archcheck:external POST /api/members/register
 	if r.Method == "POST" && r.URL.Path == "/api/members/register" {
-		if err := h.checkAttempts(r); err != nil {
+		if err := h.checkRegistration(r); err != nil {
 			return 0, nil, err
 		}
 		var req Registration

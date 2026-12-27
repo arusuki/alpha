@@ -16,6 +16,9 @@ func TestHTTPProxyPreservesStatusPathHostOriginAndToken(t *testing.T) {
 		if r.Header.Get("X-Forwarded-Host") != "" {
 			t.Error("trusted client forwarding header")
 		}
+		if values := r.Header.Values("X-Forwarded-For"); len(values) != 1 || values[0] != "127.0.0.1" {
+			t.Errorf("expected one TCP client address, got %q", values)
+		}
 		body, _ := io.ReadAll(r.Body)
 		if string(body) != `{"node_id":"compute"}` {
 			t.Error(string(body))
@@ -37,6 +40,8 @@ func TestHTTPProxyPreservesStatusPathHostOriginAndToken(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer member-token")
 	r.Header.Set("X-CSRF-Token", "csrf")
 	r.Header.Set("X-Forwarded-Host", "evil.example")
+	r.Header.Add("X-Forwarded-For", "192.0.2.1")
+	r.Header.Add("X-Forwarded-For", "192.0.2.2")
 	response, err := http.DefaultClient.Do(r)
 	if err != nil {
 		t.Fatal(err)

@@ -768,7 +768,7 @@ function edit(id=null){
   $('nodeForm').reset();$('nodeName').value=n?.name||'';$('nodeURL').value=n?.url||'';$('nodeInternalIP').value=n?.internal_ip||'';
   $('nodeKind').value=n?.kind||'worker';$('nodeKind').disabled=!!id;nodeKindControls();
   $('nodeToken').required=!id;$('nodeDialogTitle').textContent=id?'编辑节点':'添加节点';
-  $('nodeTokenHint').textContent=id?'留空保留原令牌。新地址必须指向同一节点。':'使用节点启动时打印或自行指定的令牌。';
+  $('nodeTokenHint').textContent=id?'留空保留原令牌。新地址必须指向同一节点。':'从启动日志提示的文件读取令牌，或使用自行指定的令牌。';
   $('nodeFormError').textContent='';$('nodeDialog').showModal();
 }
 function busy(value){state.busy=value;for(const id of ['nodeSave','nodeCancel','nodeRemoveConfirm','nodeRemoveCancel'])$(id).disabled=value;}

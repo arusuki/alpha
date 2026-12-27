@@ -86,3 +86,39 @@ func TestRegistrationRecovery(t *testing.T) {
 	submit(v, "{}", 200)
 	submit(v, "[]", 400)
 }
+
+func TestRegistrationRateLimitsIndependent(t *testing.T) {
+	s := NewServer(nil, "", "", nil, false)
+	v := &session{Registered: true}
+	request := func(action string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/", strings.NewReader("{}"))
+		r.Header.Set("Content-Type", "application/json")
+		if action == "validate" {
+			s.servePage(w, r, "/", "invitation", nil)
+		} else {
+			s.serveAction(w, r, v, "invitation", action)
+		}
+		if w.Code != want {
+			t.Fatalf("%s status %d want %d", action, w.Code, want)
+		}
+	}
+	// An offline control answers 503 for admitted validation, options and retry.
+	for range 60 {
+		request("validate", 503)
+	}
+	for _, tc := range []struct {
+		action            string
+		admitted, limited int
+	}{
+		{"/api/options", 503, 429},
+		{"/api/register", 200, 429},
+		{"/api/retry", 503, 409},
+	} {
+		for range 60 {
+			request(tc.action, tc.admitted)
+		}
+		request(tc.action, tc.limited)
+	}
+}

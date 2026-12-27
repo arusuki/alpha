@@ -180,7 +180,7 @@ func TestRevokedManualContainerPreservesNodeMetadata(t *testing.T) {
 	module := moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
 		if r.URL.Path == "/api/containers/candidates" {
 			candidateCalls.Add(1)
-			return 200, map[string]any{"containers": []containerCandidate{{ID: strings.Repeat("c", 64), Name: "candidate"}}}, nil
+			return 200, map[string]any{"containers": []containerCandidate{{ID: strings.Repeat("c", 64), Name: "candidate", Owner: "bob", MemberID: strings.Repeat("9", 32)}}}, nil
 		}
 		return 200, map[string]bool{"ok": true}, nil
 	})
@@ -210,6 +210,11 @@ func TestRevokedManualContainerPreservesNodeMetadata(t *testing.T) {
 	before := readStatus()
 	if len(before) != 2 || candidateCalls.Load() != 2 {
 		t.Fatal("authorized nodes or candidates missing", before, candidateCalls.Load())
+	}
+	for _, n := range before {
+		if len(n.Candidates) != 1 || n.Candidates[0].MemberID != "" || !n.Candidates[0].Claimed || n.Candidates[0].ClaimedBy != "bob" || n.Candidates[0].Owner != "bob" {
+			t.Fatal("status must keep names but omit candidate member IDs")
+		}
 	}
 	requireStatus(t, f.request(t, "PUT", "/api/members/"+id+"/node-permissions", members.NodePermissions{NodeIDs: []string{}}), 200)
 	after := readStatus()
@@ -268,5 +273,90 @@ func TestPermissionDirectoryRejectsRegistryAndShowsRemovedWorker(t *testing.T) {
 	check("已移除节点")
 	if _, err = store.CreateInvitation("stale", 1, "admin", members.NodePermissions{NodeIDs: []string{w.ID}}); err == nil {
 		t.Fatal("removed worker granted by stale invitation view")
+	}
+}
+
+func TestMetricsRequireCurrentGrantOrContainer(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	token := statusLogin(t, f, "alice", "Member-password-123")
+	var metrics atomic.Int32
+	module := moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+		if r.URL.Path == "/api/gpu/overview" || r.URL.Path == "/api/member-disk" {
+			metrics.Add(1)
+		}
+		return 200, map[string]bool{"ok": true}, nil
+	})
+	manual, server := worker(t, strings.Repeat("a", 32), Inventory{Containers: []Container{{ID: "manual", Owner: "alice"}}}, module)
+	add(t, f, manual, server, "manual")
+	other, otherServer := worker(t, strings.Repeat("b", 32), Inventory{Containers: []Container{{ID: "another", Owner: "bob"}}}, module)
+	add(t, f, other, otherServer, "other")
+	requireStatus(t, f.request(t, "PUT", "/api/members/"+id+"/node-permissions", members.NodePermissions{NodeIDs: []string{}}), 200)
+	check := func(nodeID string, want int) {
+		t.Helper()
+		for _, resource := range []string{"gpu", "disk"} {
+			requireStatus(t, selfCall(f, "GET", "/api/status/alice/"+resource+"?node_id="+nodeID, token, nil), want)
+		}
+	}
+	check(manual.ID, 200)
+	check(other.ID, 403)
+	for _, state := range []string{"pending", "failed"} {
+		if _, err := f.db.SQL.Exec("INSERT OR REPLACE INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,?,?,?)", id, other.ID, state, platform.Now()); err != nil {
+			t.Fatal(err)
+		}
+		status := selfCall(f, "GET", "/api/status/alice", token, nil)
+		requireStatus(t, status, 200)
+		if !strings.Contains(status.Body.String(), other.ID) {
+			t.Fatal("historical allocation missing")
+		}
+		check(other.ID, 403)
+	}
+	if metrics.Load() != 2 {
+		t.Fatal("unauthorized metrics request reached worker", metrics.Load())
+	}
+}
+
+func TestDiskPollRechecksGrantAndOwnership(t *testing.T) {
+	f := setup(t)
+	id, _ := registerResource(t, f, "alice")
+	awaitIdle(t, f, id)
+	token := statusLogin(t, f, "alice", "Member-password-123")
+	store := f.control.accounts.provision.runner.store
+	var own atomic.Bool
+	var reads atomic.Int32
+	node := &Worker{
+		ID: strings.Repeat("e", 32), Token: strings.Repeat("x", 32),
+		Inventory: func(context.Context) (Inventory, error) {
+			if own.Load() {
+				return Inventory{Containers: []Container{{ID: "manual", Owner: "alice"}}}, nil
+			}
+			return Inventory{}, nil
+		},
+		Module: moduleFunc(func(_ http.ResponseWriter, r *http.Request, _ platform.User) (int, any, error) {
+			if r.URL.Path == "/api/member-disk" {
+				reads.Add(1)
+				if !own.Swap(false) {
+					if err := store.SetNodePermissions(id, "admin", members.NodePermissions{NodeIDs: []string{}}); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return 200, map[string]string{"data": "private-result"}, nil
+		}),
+	}
+	server := httptest.NewServer(node)
+	defer server.Close()
+	add(t, f, node, server, "poll")
+	for _, owned := range []bool{false, true} {
+		own.Store(owned)
+		w := selfCall(f, "GET", "/api/status/alice/disk?node_id="+node.ID+"&after=1&session=current&usage=1", token, nil)
+		requireStatus(t, w, 403)
+		if strings.Contains(w.Body.String(), "private-result") {
+			t.Fatal("returned stale metrics")
+		}
+	}
+	if reads.Load() != 2 {
+		t.Fatal("poll must reach worker before revocation")
 	}
 }

@@ -34,9 +34,13 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             log.seek(0)
             output = log.read()
             match = re.search(r'project alpha: (http://127\.0\.0\.1:\d+)', output)
-            token = re.search(r'worker token \(saved in data directory\): ([a-f0-9]{64})', output)
-            if match and (mode == '--control' or token):
-                return process, match[1], token[1] if token else ''
+            token_path = root / name / 'worker-token'
+            if match and mode == '--control':
+                return process, match[1], ''
+            if match and f'worker token file: {token_path}' in output:
+                token = token_path.read_text().strip()
+                assert re.fullmatch('[a-f0-9]{64}', token) and token not in output
+                return process, match[1], token
             if process.poll() is not None:
                 break
             time.sleep(.1)
