@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
+	"project-alpha/internal/sshkeys"
 )
 
 // Adoption binds a full Docker identity and only adds the member key. It never
@@ -85,4 +87,70 @@ func (h *memberManager) adoptMember(ctx context.Context, cfg Config, id, usernam
 		return fail(err)
 	}
 	return 200, h.services.containerServiceResult(ctx, record.ID, map[string]any{"id": record.ID, "name": record.Name, "port": record.Spec.Port, "ssh_host": cfg.SSHHost}), nil
+}
+
+func (h *memberManager) reselect(w http.ResponseWriter, r *http.Request, u platform.User, id string) (int, any, error) {
+	if r.Method != "POST" || !sshkeys.ID.MatchString(id) {
+		return 0, nil, httpapi.NewError(400, "重选请求无效")
+	}
+	var req platform.AdoptionChange
+	if err := httpapi.DecodeBody(w, r, &req); err != nil {
+		return 0, nil, err
+	}
+	if !validOwner(req.Username) || !fullID.MatchString(req.Previous) || req.Target == req.Previous || !validAssignment(req.Mode, req.Target) {
+		return 0, nil, httpapi.NewError(400, "领养重选参数无效")
+	}
+	op := &operation{node: true}
+	if !h.ops.try(op) {
+		return 0, nil, httpapi.NewError(http.StatusLocked, errBusy.Error())
+	}
+	defer h.ops.done(op)
+	if err := h.replaceAdoption(r.Context(), id, u.Username, req); err != nil {
+		return containerConflict(err)
+	}
+	return 200, map[string]string{"previous_target_id": req.Previous, "mode": req.Mode, "container_id": req.Target}, nil
+}
+
+func (h *memberManager) replaceAdoption(ctx context.Context, id, actor string, req platform.AdoptionChange) error {
+	cfg, err := loadConfig(h.db)
+	if err != nil {
+		return err
+	}
+	if err = h.confirmMissing(ctx, cfg.Endpoint, req.Previous); err != nil {
+		return err
+	}
+	return h.db.Transaction(func(tx *sql.Tx) error {
+		var current Config
+		if err := platform.ContainerSettingsTx(tx, &current); err != nil {
+			return err
+		}
+		if current.Endpoint != cfg.Endpoint {
+			return fmt.Errorf("Docker endpoint 已变化，请重试")
+		}
+		return platform.ReplaceAdoption(tx, id, actor, req)
+	})
+}
+
+func (h *memberManager) confirmMissing(ctx context.Context, endpoint, target string) error {
+	daemon, err := h.docker.daemon(ctx, endpoint)
+	if err != nil {
+		return err
+	}
+	ids, err := h.docker.importRefs(ctx, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if id == target {
+			return fmt.Errorf("原领养容器仍存在，请按原选择重试；已解除接管的容器请先重新导入")
+		}
+	}
+	current, err := h.docker.daemon(ctx, endpoint)
+	if err != nil {
+		return err
+	}
+	if current != daemon {
+		return fmt.Errorf("Docker daemon 身份变化，拒绝重选")
+	}
+	return nil
 }

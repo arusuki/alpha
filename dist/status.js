@@ -178,9 +178,21 @@
   function applyButton(n,applying){
     return `<button class="apply" data-apply="${esc(n.node_id)}" data-available="${n.online}" aria-label="${esc((n.state==='failed'?'重试':'申请')+' '+n.node_name+' 的容器')}" ${state.busy||!n.online?'disabled':''}>${applying?'正在分配…':!n.online?'节点离线':n.state==='failed'?'重试分配':'申请容器'}<span aria-hidden="true">${applying?'…':'→'}</span></button>`;
   }
+  function applicationControls(n,expanded,applying,canApply){
+    if(!n.allowed)return '';
+    return `${n.can_reselect?`<details class="request-container" ${expanded?'open':''}>
+            <summary>原领养目标已不在列表，重新选择</summary>
+            <p class="node-note">节点会核对原容器和归属，确认已解除后才能改选。</p>
+            ${containerChoices(n)}
+            <button class="apply" data-apply="${esc(n.node_id)}" data-reselect="true" data-available="${n.online}">确认重选</button>
+          </details>`:''}
+          ${canApply&&!n.mode?`<details class="request-container" ${expanded?'open':''}>
+            <summary>新建或领养容器</summary>${containerChoices(n)}${applyButton(n,applying)}
+          </details>`:canApply?applyButton(n,applying):''}`;
+  }
   function allocationPanel(n,expanded){
       const own=containers(n),hasContainer=own.length>0||n.state==='ready';
-      const canApply=n.allowed&&n.state!=='ready'&&['unallocated','failed','deleted'].includes(n.state);
+      const canApply=n.allowed&&['unallocated','failed','deleted'].includes(n.state);
       const applying=n.node_id===state.applying;
       const allocation=applying?'正在分配':hasContainer&&!n.mode&&n.state==='unallocated'?'已有容器，待领养':hasContainer?'已分配容器':labels[n.state]||n.state;
       return `<div class="allocation"><strong>${esc(allocation)}</strong>
@@ -192,9 +204,7 @@
           ${!hasContainer&&!n.online?'<p class="node-note">节点恢复在线后可申请。</p>':''}
           ${['pending','running'].includes(n.state)?'<p class="node-note">申请处理中，状态会自动更新。</p>':''}
           ${n.error?`<p class="error">${esc(n.error)}</p>`:''}
-          ${canApply&&!n.mode?`<details class="request-container" ${expanded?'open':''}>
-            <summary>新建或领养容器</summary>${containerChoices(n)}${applyButton(n,applying)}
-          </details>`:canApply?applyButton(n,applying):''}
+          ${applicationControls(n,expanded,applying,canApply)}
         </div>`;
   }
   function render(){
@@ -261,27 +271,33 @@
     }catch(error){if(epoch===state.epoch)failed(error);}
     finally{if(epoch===state.epoch){state.busy=false;controls();schedule();}}
   }
-  async function apply(nodeID){
+  async function apply(nodeID,reselect){
     if(state.busy)return;
     const node=state.data?.nodes.find(n=>n.node_id===nodeID);
     if(!node||!node.online)return;
     const selected=Array.from(document.querySelectorAll('[data-choice]:checked')).find(el=>el.dataset.choice===nodeID)?.value;
-    if(!node.mode&&!selected){$('statusError').textContent='请先选择领养已有容器或新建一个';return;}
-    const mode=node.mode||(selected==='create'?'create':'adopt');
-    const container_id=node.mode?node.target_id:(mode==='adopt'?selected:'');
+    if((reselect||!node.mode)&&!selected){$('statusError').textContent='请先选择领养已有容器或新建一个';return;}
+    const retry=node.mode&&!reselect;
+    const mode=retry?node.mode:selected==='create'?'create':'adopt';
+    const container_id=retry?node.target_id:mode==='adopt'?selected:'';
+    const choice={node_id:nodeID,mode,container_id};
+    if(reselect){
+      choice.previous_target_id=node.target_id;
+      choice.previous_state=node.state;
+    }
     const epoch=state.epoch;state.busy=true;state.applying=nodeID;clearTimeout(state.timer);
     $('statusError').textContent='';$('statusMessage').textContent='正在为 '+node.node_name+' 分配容器…';render();
     try{
-      const result=await request(endpoint+'/containers',{method:'POST',body:JSON.stringify({node_id:nodeID,mode,container_id})});
+      const result=await request(endpoint+'/containers',{method:'POST',body:JSON.stringify(choice)});
       if(epoch!==state.epoch)return;
       const allocation=result.nodes.find(n=>n.node_id===nodeID);
       if(!allocation||allocation.state!=='ready')throw Error('容器尚未就绪，请刷新查看申请结果');
-      Object.assign(node,allocation);
+      Object.assign(node,allocation,{can_reselect:false});
       $('statusMessage').textContent=node.node_name+' 分配成功 · '+allocation.name;
     }catch(error){
       if(epoch!==state.epoch)return;
       $('statusMessage').textContent='';failed(error,false);
-      if(state.data){node.state='failed';node.error=error.message;}
+      if(state.data&&!reselect){node.state='failed';node.error=error.message;}
     }finally{
       if(epoch===state.epoch){state.busy=false;state.applying=null;if(state.data)render();else controls();schedule();}
     }
@@ -332,7 +348,7 @@
     const token=state.token;clearSession();$('loginPassword').focus();
     fetch(endpoint+'/logout',{method:'POST',credentials:'omit',headers:{Authorization:'Bearer '+token}}).catch(()=>{});
   });
-  $('statusNodes').addEventListener('click',event=>{const button=event.target.closest('[data-apply]');if(button&&!button.disabled)apply(button.dataset.apply);});
+  $('statusNodes').addEventListener('click',event=>{const button=event.target.closest('[data-apply]');if(button&&!button.disabled)apply(button.dataset.apply,button.dataset.reselect==='true');});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(state.timer);gpuUI.close();diskUI.pause();}else{refresh();if(state.page==='gpu')gpuUI.open();if(state.page==='disk')diskUI.resume();}});
   window.addEventListener('pagehide',()=>{state.epoch++;clearTimeout(state.timer);gpuUI.close();diskUI.reset();state.request?.abort();});
   window.addEventListener('pageshow',event=>{if(event.persisted){state.busy=false;state.applying=null;refresh();monitors[state.page]?.open();}});

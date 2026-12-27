@@ -78,7 +78,7 @@ func TestAdoptionRejectsSecondContainerForOwner(t *testing.T) {
 	existing.ID = strings.Repeat("d", 64)
 	existing.Name = "another"
 	existing.Owner = "bob"
-	if err := saveManaged(h.db, existing, "admin"); err != nil {
+	if err := saveManaged(h.db, existing, "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	before := len(f.calls)
@@ -183,31 +183,56 @@ func TestConcurrentAdoptionAcrossHandlersHasOneWinner(t *testing.T) {
 	}
 }
 
-func TestDeleteFreesOwnershipButReleaseRetainsIt(t *testing.T) {
+func TestActiveMemberBlocksRemovalBeforeDockerAndInTransaction(t *testing.T) {
+	h, f, _ := fixture(t)
+	adopt(t, h)
+	id := strings.Repeat("6", 32)
+	if status, body := adoptionCall(h, id, "bob", f.c.ID); status != 200 {
+		t.Fatal(status, body)
+	}
+	records, _ := platform.ManagedContainers(h.db.SQL)
+	before := len(f.calls)
+	for _, action := range []string{"delete", "release"} {
+		if code, body := call(h, "POST", "/api/containers/"+f.c.ID+"/"+action, `{"confirm":"alice"}`, admin); code != 409 || !strings.Contains(body, "已分配") {
+			t.Fatal(code, body)
+		}
+		if err := h.db.RemoveManaged(records[0], "admin", action); err == nil {
+			t.Fatal("active claim removed")
+		}
+	}
+	if len(f.calls) != before {
+		t.Fatal("called Docker before claim check")
+	}
+	if code, body := memberCall(h, "DELETE", id); code != 200 {
+		t.Fatal(code, body)
+	}
+	if err := h.db.RemoveManaged(records[0], "admin", "release"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUnclaimedRemovalAndReimport(t *testing.T) {
 	for _, action := range []string{"delete", "release"} {
 		t.Run(action, func(t *testing.T) {
 			h, f, _ := fixture(t)
 			adopt(t, h)
-			id := strings.Repeat("6", 32)
-			if status, body := adoptionCall(h, id, "bob", f.c.ID); status != 200 {
-				t.Fatalf("adopt: %d %s", status, body)
+			if _, err := h.db.SQL.Exec("UPDATE owners SET owner='bob'"); err != nil {
+				t.Fatal(err)
 			}
 			records, _ := platform.ManagedContainers(h.db.SQL)
 			if err := h.db.RemoveManaged(records[0], "admin", action); err != nil {
 				t.Fatal(err)
 			}
-			var owner, cid string
-			if err := h.db.SQL.QueryRow("SELECT owner FROM owners WHERE container_id=?", f.c.ID).Scan(&owner); err != nil {
-				t.Fatal(err)
+			owner, err := h.db.ContainerOwner(f.c.ID, "unknown")
+			if err != nil || action == "delete" && owner != "" || action == "release" && owner != "bob" {
+				t.Fatal(owner, err)
 			}
-			if err := h.db.SQL.QueryRow("SELECT container_id FROM member_container_slots WHERE member_id=?", id).Scan(&cid); err != nil {
-				t.Fatal(err)
-			}
-			if action == "delete" && (owner != "" || cid != "") {
-				t.Fatalf("delete retained ownership: %s %s", owner, cid)
-			}
-			if action == "release" && (owner != "bob" || cid != f.c.ID) {
-				t.Fatalf("release forgot existing container: %s %s", owner, cid)
+			if action == "release" {
+				adopt(t, h)
+				rows, err := platform.ManagedContainers(h.db.SQL)
+				if err != nil || len(rows) != 1 || rows[0].Owner != "bob" {
+					t.Fatal(rows, err)
+				}
 			}
 		})
 	}
@@ -223,5 +248,95 @@ func TestCreateRejectsOwnerOfUnimportedLiveContainer(t *testing.T) {
 		if args[0] == "create" {
 			t.Fatal("created before checking live ownership")
 		}
+	}
+}
+
+func reselectCall(h *Handler, id, previous, mode, target string) (int, string) {
+	return call(h, "POST", httpapi.MemberContainerPrefix+id+"/reselect", httpapi.JSONText(map[string]string{"mode": mode, "username": "bob", "container_id": target, "previous_target_id": previous}), admin)
+}
+
+func TestReselectRequiresReleasedOwnershipAndAbsentTarget(t *testing.T) {
+	h, f, _ := fixture(t)
+	adopt(t, h)
+	id := strings.Repeat("1", 32)
+	f.failAction = "exec"
+	if code, _ := adoptionCall(h, id, "bob", f.c.ID); code != 409 {
+		t.Fatal(code)
+	}
+	f.failAction = ""
+	reject := func() {
+		t.Helper()
+		if code, body := reselectCall(h, id, f.c.ID, "create", ""); code != 409 {
+			t.Fatal(code, body)
+		}
+	}
+	reject()
+	f.absent = true
+	reject()
+	// An old release can leave ownership and a slot even without a management row.
+	if _, err := h.db.SQL.Exec("DELETE FROM container_records"); err != nil {
+		t.Fatal(err)
+	}
+	reject()
+	f.absent = false
+	adopt(t, h)
+	if code, body := adoptionCall(h, id, "bob", f.c.ID); code != 200 {
+		t.Fatal(code, body)
+	}
+	if code, body := memberCall(h, "DELETE", id); code != 200 {
+		t.Fatal(code, body)
+	}
+	if code, body := call(h, "POST", httpapi.ContainersPath+"/"+f.c.ID+"/release", `{"confirm":"alice"}`, admin); code != 200 {
+		t.Fatal(code, body)
+	}
+	f.absent = true
+	reject()
+}
+
+func TestReselectLostAdoptionReplaysAcrossRestart(t *testing.T) {
+	for _, slot := range []string{"absent", "empty", "matching", "different", "retired"} {
+		t.Run(slot, func(t *testing.T) {
+			h, f, _ := fixture(t)
+			id := strings.Repeat("7", 32)
+			old := strings.Repeat("d", 64)
+			adopt(t, h)
+			if slot != "absent" {
+				target := old
+				if slot == "empty" {
+					target = ""
+				}
+				if slot == "different" {
+					target = strings.Repeat("b", 64)
+				}
+				if _, err := h.db.SQL.Exec("INSERT INTO member_container_slots VALUES(?,'bob','','adopt',?,?)", id, target, slot == "retired"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.failAction = "ps"
+			if code, _ := reselectCall(h, id, old, "adopt", f.c.ID); code != 409 {
+				t.Fatal("unknown Docker state accepted")
+			}
+			f.failAction = ""
+			for range 2 {
+				h = NewHandler(h.db)
+				h.docker.run = f.run
+				code, body := reselectCall(h, id, old, "adopt", f.c.ID)
+				if slot == "different" || slot == "retired" {
+					if code != 409 {
+						t.Fatal(code, body)
+					}
+					return
+				}
+				if code != 200 {
+					t.Fatal(code, body)
+				}
+			}
+			if code, _ := reselectCall(h, id, old, "create", ""); code != 409 {
+				t.Fatal("replaced the new reservation with a stale request")
+			}
+			if code, body := adoptionCall(h, id, "bob", f.c.ID); code != 200 {
+				t.Fatal(code, body)
+			}
+		})
 	}
 }

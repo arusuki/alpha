@@ -97,6 +97,11 @@ func loadConfig(db *platform.Database) (Config, error) {
 	return c, c.validate()
 }
 
-func saveManaged(db *platform.Database, r Record, actor string) error {
-	return db.Transaction(func(tx *sql.Tx) error { return platform.SaveManaged(tx, r, actor) })
+func saveManaged(db *platform.Database, r Record, actor, memberID string) error {
+	return db.Transaction(func(tx *sql.Tx) error {
+		if err := platform.SaveManaged(tx, r, actor); err != nil || memberID == "" {
+			return err
+		}
+		return platform.BindMemberContainer(tx, memberID, r)
+	})
 }

@@ -71,6 +71,10 @@ func (h *containerLifecycle) check(ctx context.Context, cfg Config, ref string) 
 		out, sshErr := h.docker.run(ctx, cfg.Endpoint, []string{"exec", c.ID, "/usr/sbin/sshd", "-T"}, "")
 		spec.Port = report.checkSSH(c, sshPorts(out), sshErr)
 	}
+	record.Owner, err = h.db.ContainerOwner(c.ID, "")
+	if err != nil {
+		report.add("归属", false, "无法核对容器原归属："+err.Error())
+	}
 	record.Spec = spec
 	return report, record
 }

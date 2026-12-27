@@ -19,6 +19,7 @@ import (
 var hostSSHPortPattern = regexp.MustCompile(`Port ([0-9]+)/`)
 
 type CreateRequest struct {
+	previous   *memberPlan
 	MemberID   string `json:"-"`
 	SSHKey     string `json:"-"`
 	Name       string `json:"name"`
@@ -144,30 +145,38 @@ func (used reservedPorts) choose(port, start int) (int, error) {
 	return 0, fmt.Errorf("没有可分配的 SSH 端口")
 }
 
+func validMemberDir(dir, marker, id string) bool {
+	if directory(dir) != nil {
+		return false
+	}
+	info, err := os.Lstat(marker)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 || info.Size() != int64(len(id)) {
+		return false
+	}
+	raw, err := os.ReadFile(marker)
+	return err == nil && string(raw) == id
+}
+
 func (req CreateRequest) prepareData(db *sql.DB, cfg Config, daemon string) (string, error) {
-	var err error
 	gate := "/run/project-alpha-" + platform.RandomHex(16) + ".ready"
 	userDir := filepath.Join(cfg.BaseDir, req.Name)
-	reuse := false
-	if req.MemberID != "" {
-		plan, e := loadMemberPlan(db, req.MemberID)
-		if e != nil {
-			return "", e
-		}
-		if plan.Endpoint != "" {
-			gate = plan.Gate
-		} else {
-			if e = saveMemberPlan(db, req.MemberID, memberPlan{Request: req, Endpoint: cfg.Endpoint, Daemon: daemon, Gate: gate, BaseDir: cfg.BaseDir}); e != nil {
-				return "", e
-			}
-		}
-		raw, e := os.ReadFile(filepath.Join(userDir, ".project-alpha-member"))
-		reuse = e == nil && string(raw) == req.MemberID
-	}
-	if _, err = os.Lstat(userDir); err == nil && !reuse {
-		return "", fmt.Errorf("数据目录 %s 已存在且不属于本次分配，不覆盖", userDir)
-	} else if err != nil && !os.IsNotExist(err) {
+	marker := filepath.Join(userDir, ".project-alpha-member")
+	_, err := os.Lstat(userDir)
+	reuse := err == nil
+	if err != nil && !os.IsNotExist(err) {
 		return "", err
+	}
+	if reuse {
+		if req.MemberID == "" || !validMemberDir(userDir, marker, req.MemberID) {
+			return "", fmt.Errorf("数据目录 %s 已存在且不属于本次分配，不覆盖", userDir)
+		}
+	}
+	var previous string
+	if p := req.previous; p != nil {
+		if !reuse || daemon != p.Daemon || cfg.Endpoint != p.Endpoint || cfg.BaseDir != p.BaseDir {
+			return "", fmt.Errorf("创建计划的目录或 Docker 身份已变更，拒绝重试")
+		}
+		gate, previous = p.Gate, p.raw
 	}
 	if err = os.MkdirAll(cfg.BaseDir, 0o755); err != nil {
 		return "", err
@@ -180,7 +189,7 @@ func (req CreateRequest) prepareData(db *sql.DB, cfg Config, daemon string) (str
 			return "", err
 		}
 		if req.MemberID != "" {
-			if err = os.WriteFile(filepath.Join(userDir, ".project-alpha-member"), []byte(req.MemberID), 0o600); err != nil {
+			if err = os.WriteFile(marker, []byte(req.MemberID), 0o600); err != nil {
 				return "", err
 			}
 		}
@@ -193,6 +202,12 @@ func (req CreateRequest) prepareData(db *sql.DB, cfg Config, daemon string) (str
 			return "", err
 		}
 		if err = directory(path); err != nil {
+			return "", err
+		}
+	}
+	if req.MemberID != "" {
+		plan := memberPlan{Request: req, Endpoint: cfg.Endpoint, Daemon: daemon, Gate: gate, BaseDir: cfg.BaseDir}
+		if err := saveMemberPlan(db, previous, plan); err != nil {
 			return "", err
 		}
 	}
@@ -298,7 +313,7 @@ func (h *containerLifecycle) create(ctx context.Context, cfg Config, req CreateR
 		return nil, h.docker.rollbackCreated(cfg.Endpoint, id, err)
 	}
 	r := Record{ID: id, Endpoint: cfg.Endpoint, Daemon: daemon, Name: req.Name, Owner: req.Owner, Spec: Spec{Image: req.Image, Network: req.Network, Port: port, GPUs: req.GPUs, LocalProxy: req.LocalProxy, BaseDir: cfg.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: gate}
-	if err = saveManaged(h.db, r, actor); err != nil {
+	if err = saveManaged(h.db, r, actor, req.MemberID); err != nil {
 		return nil, h.docker.rollbackCreated(cfg.Endpoint, id, err)
 	}
 	if _, err = h.docker.run(ctx, cfg.Endpoint, []string{"start", id}, ""); err != nil {

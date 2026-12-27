@@ -145,7 +145,7 @@ type memberCommand struct {
 	registration *members.Registration
 	token        string
 	member       members.Member
-	choice       members.ContainerChoice
+	choice       containerApplication
 	assignment   memberAssignment
 	ctx          context.Context
 	result       chan error

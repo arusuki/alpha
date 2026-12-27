@@ -1,12 +1,16 @@
 package containers
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
 )
 
@@ -184,7 +188,7 @@ func TestMemberCannotClaimOtherManagedContainer(t *testing.T) {
 	f.c.Name = "/alpha-" + id
 	// A pre-existing record with a guessed allocation name is not an allocation.
 	r := Record{ID: f.c.ID, Endpoint: "unix:///var/run/docker.sock", Daemon: f.daemonID, Name: "alpha-" + id, Owner: "someone-else", Fingerprint: f.c.Fingerprint(), Origin: "create"}
-	if e := saveManaged(h.db, r, "admin"); e != nil {
+	if e := saveManaged(h.db, r, "admin", ""); e != nil {
 		t.Fatal(e)
 	}
 	if status, _ := memberCall(h, "PUT", id); status == 200 {
@@ -240,5 +244,150 @@ func TestMemberKeyPatchAndDelete(t *testing.T) {
 	}
 	if code, _ := patch(other); code == 200 {
 		t.Fatal("accepted patch after deletion")
+	}
+}
+
+func TestMemberRetryReplansBeforeDockerAndRecoversLostReply(t *testing.T) {
+	h, f, cfg := fixture(t)
+	f.absent = true
+	f.failAction = "create"
+	id := strings.Repeat("4", 32)
+	if code, _ := memberCall(h, "PUT", id); code == 200 {
+		t.Fatal("create unexpectedly succeeded")
+	}
+	first, err := loadMemberPlan(h.db.SQL, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", ":"+strconv.Itoa(first.Request.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	cfg.Image = "new:latest"
+	cfg.BaseDir = t.TempDir()
+	if code, body := call(h, "PUT", "/api/containers/settings", httpapi.JSONText(cfg), admin); code != 200 {
+		t.Fatal(code, body)
+	}
+	f.failAction = ""
+	restarted := NewHandler(h.db)
+	restarted.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+		if args[0] != "create" {
+			return f.run(ctx, endpoint, args, input)
+		}
+		next, e := loadMemberPlan(h.db.SQL, id)
+		if e != nil || next.Request.Port == first.Request.Port || next.Request.Port == 0 || next.Request.Image != cfg.Image || next.Gate != first.Gate || next.BaseDir != first.BaseDir || next.Daemon != first.Daemon || next.Endpoint != first.Endpoint || next.Request.Name != first.Request.Name || next.Request.Owner != first.Request.Owner || strings.Contains(next.raw, "Member-password-123") {
+			t.Fatal("incomplete or stale plan", e)
+		}
+		if _, e = f.run(ctx, endpoint, args, input); e != nil {
+			t.Fatal(e)
+		}
+		return "", context.DeadlineExceeded
+	}
+	if code, _ := memberCall(restarted, "PUT", id); code == 200 {
+		t.Fatal("expected lost reply")
+	}
+	again := NewHandler(h.db)
+	again.docker.run = f.run
+	if code, body := memberCall(again, "PUT", id); code != 200 {
+		t.Fatal(code, body)
+	}
+	creates := 0
+	for _, args := range f.calls {
+		if args[0] == "create" {
+			creates++
+		}
+	}
+	if creates != 2 {
+		t.Fatalf("recovery issued a duplicate create, calls=%d", creates)
+	}
+}
+
+func TestMemberRetryRequiresOriginalSlotDirectoryAndDaemon(t *testing.T) {
+	for _, failure := range []string{"unmarked", "symlink", "daemon", "slot-changed", "managed-row"} {
+		t.Run(failure, func(t *testing.T) {
+			h, f, cfg := fixture(t)
+			f.absent = true
+			f.failAction = "create"
+			id := strings.Repeat("5", 32)
+			if code, _ := memberCall(h, "PUT", id); code == 200 {
+				t.Fatal("missing initial failure")
+			}
+			plan, err := loadMemberPlan(h.db.SQL, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(cfg.BaseDir, plan.Request.Name, ".project-alpha-member")
+			switch failure {
+			case "unmarked":
+				err = os.Remove(marker)
+			case "symlink":
+				err = os.Rename(marker, marker+".saved")
+				if err == nil {
+					err = os.Symlink(marker+".saved", marker)
+				}
+			case "daemon":
+				f.daemonID = "different"
+			default:
+				h.docker.run = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+					if args[0] == "image" {
+						if failure == "slot-changed" {
+							_, err = h.db.SQL.Exec("UPDATE member_container_slots SET plan=plan||' '")
+						} else {
+							err = saveManaged(h.db, Record{ID: f.c.ID, Name: plan.Request.Name, Endpoint: cfg.Endpoint, Daemon: f.daemonID, Owner: "other"}, "admin", "")
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					return f.run(ctx, endpoint, args, input)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.calls = nil
+			f.failAction = ""
+			if code, _ := memberCall(h, "PUT", id); code != 409 {
+				t.Fatal(code)
+			}
+			for _, args := range f.calls {
+				if args[0] == "create" || args[0] == "rm" {
+					t.Fatal("mutated after failed verification")
+				}
+			}
+		})
+	}
+}
+
+func TestMemberRetryDoesNotReplanExistingContainer(t *testing.T) {
+	h, f, cfg := fixture(t)
+	id := strings.Repeat("8", 32)
+	f.absent = true
+	f.failAction = "start"
+	if code, _ := memberCall(h, "PUT", id); code != 409 {
+		t.Fatal(code)
+	}
+	before, err := platform.MemberPlan(h.db.SQL, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Image = "other:latest"
+	if code, body := call(h, "PUT", "/api/containers/settings", httpapi.JSONText(cfg), admin); code != 200 {
+		t.Fatal(code, body)
+	}
+	f.calls = nil
+	f.failAction = ""
+	f.c.Config.Image = cfg.Image
+	if code, _ := memberCall(h, "PUT", id); code != 409 {
+		t.Fatal("accepted a changed fingerprint")
+	}
+	if after, err := platform.MemberPlan(h.db.SQL, id); err != nil || after != before {
+		t.Fatal("mutated an existing plan", err)
+	}
+	for _, args := range f.calls {
+		if args[0] != "info" && args[0] != "container" {
+			t.Fatal("mutated a mismatched container", args)
+		}
 	}
 }

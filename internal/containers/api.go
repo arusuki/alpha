@@ -63,6 +63,9 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 		if memberID, ok := strings.CutSuffix(id, "/password"); ok {
 			return h.members.resetMemberPassword(w, bounded, user, memberID)
 		}
+		if memberID, ok := strings.CutSuffix(id, "/reselect"); ok {
+			return h.members.reselect(w, bounded, user, memberID)
+		}
 		return h.members.dispatch(w, bounded, user, id)
 	}
 	if path == httpapi.OwnersPath && r.Method == "PUT" {
@@ -228,6 +231,9 @@ func (h *containerLifecycle) action(w http.ResponseWriter, r *http.Request, user
 func (h *containerLifecycle) checkRemoval(record Record, confirm string) error {
 	if confirm != record.Name {
 		return fmt.Errorf("请填写完整容器名 %s 确认操作", record.Name)
+	}
+	if err := platform.CheckContainerRemoval(h.db.SQL, record.ID); err != nil {
+		return err
 	}
 	var linked bool
 	if err := h.db.SQL.QueryRow("SELECT EXISTS(SELECT 1 FROM link_claims WHERE container=?)", record.ID).Scan(&linked); err != nil {

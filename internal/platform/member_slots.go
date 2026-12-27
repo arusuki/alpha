@@ -13,9 +13,42 @@ func MemberPlan(db *sql.DB, id string) (string, error) {
 	return raw, err
 }
 
-func SaveMemberPlan(db *sql.DB, id, raw string) error {
-	_, err := db.Exec("UPDATE member_container_slots SET plan=? WHERE member_id=?", raw, id)
-	return err
+func SaveMemberPlan(db *sql.DB, id, owner, previous, raw string) error {
+	return requireSlotUpdate(db.Exec(`UPDATE member_container_slots SET plan=?
+ WHERE member_id=? AND username=? AND deleted=0 AND mode='create' AND container_id='' AND plan=?
+ AND NOT EXISTS(SELECT 1 FROM container_records WHERE name=?)
+ AND NOT EXISTS(SELECT 1 FROM owners WHERE owner=?)`, raw, id, owner, previous, "alpha-"+id, owner))
+}
+
+func BindMemberContainer(tx *sql.Tx, id string, r ManagedContainer) error {
+	return requireSlotUpdate(tx.Exec(`UPDATE member_container_slots SET container_id=?
+ WHERE member_id=? AND username=? AND deleted=0 AND mode='create' AND container_id IN ('',?)
+ AND json_extract(plan,'$.gate')=? AND json_extract(plan,'$.daemon')=?`, r.ID, id, r.Owner, r.ID, r.Gate, r.Daemon))
+}
+
+func requireSlotUpdate(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return fmt.Errorf("分配计划已变更，请重新核对")
+	}
+	return nil
+}
+
+func CheckContainerRemoval(db *sql.DB, id string) error {
+	var active bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM member_container_slots WHERE container_id=? AND deleted=0)", id).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return fmt.Errorf("容器已分配，请先回收使用者资源")
+	}
+	return nil
 }
 
 func MemberDeleted(db *sql.DB, id, name string) (bool, error) {
@@ -38,14 +71,8 @@ func (db *Database) ReserveMemberSlot(id, username, requestedMode, container str
 	return db.Transaction(func(tx *sql.Tx) error {
 		// Validate the target and reserve it together; rejected unmanaged targets
 		// must not leave a slot that blocks this member's later choice.
-		if requestedMode == "adopt" {
-			var exists bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM managed_containers WHERE id=?)", container).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return fmt.Errorf("容器未接管，请先通过 CLI 导入")
-			}
+		if err := requireManagedTarget(tx, requestedMode, container); err != nil {
+			return err
 		}
 		_, err := tx.Exec("INSERT INTO member_container_slots(member_id,username,plan,deleted,mode,container_id) VALUES(?,?,'',0,?,?) ON CONFLICT(member_id) DO NOTHING", id, username, requestedMode, container)
 		if err != nil {
@@ -83,4 +110,60 @@ func RetireMemberSlot(tx *sql.Tx, id, username string) error {
 		return fmt.Errorf("使用者资源已变更，请重试")
 	}
 	return ClearContainerOwner(tx, username)
+}
+
+type AdoptionChange struct {
+	Username      string `json:"username"`
+	Previous      string `json:"previous_target_id"`
+	Mode          string `json:"mode"`
+	Target        string `json:"container_id"`
+	ExpectedOwner string `json:"expected_owner"`
+}
+
+// Reserve the replacement in the same transaction that proves the former
+// claim is gone. Never create a gap in which a delayed PUT can reclaim it.
+func ReplaceAdoption(tx *sql.Tx, id, actor string, change AdoptionChange) error {
+	var blocked bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM container_records WHERE id=?)
+ OR EXISTS(SELECT 1 FROM owners WHERE owner=? OR (container_id=? AND owner<>''))
+ OR EXISTS(SELECT 1 FROM member_container_slots WHERE container_id=? AND deleted=0 AND member_id<>?)`,
+		change.Previous, change.Username, change.Previous, change.Previous, id).Scan(&blocked)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return fmt.Errorf("原容器、预留或使用者归属尚未解除，不能重选")
+	}
+	if change.Mode == "adopt" {
+		var owner string
+		if err := tx.QueryRow("SELECT owner FROM managed_containers WHERE id=?", change.Target).Scan(&owner); err != nil {
+			return err
+		}
+		if owner != change.ExpectedOwner {
+			return fmt.Errorf("新目标容器归属已变化，请刷新后重试")
+		}
+	}
+	err = requireSlotUpdate(tx.Exec(`INSERT INTO member_container_slots(member_id,username,plan,deleted,mode,container_id)
+ VALUES(?,?,'',0,?,?) ON CONFLICT(member_id) DO UPDATE SET mode=excluded.mode,container_id=excluded.container_id
+ WHERE username=excluded.username AND deleted=0 AND plan=''
+ AND ((mode='adopt' AND container_id IN ('',?)) OR (mode=excluded.mode AND container_id=excluded.container_id))`,
+		id, change.Username, change.Mode, change.Target, change.Previous))
+	if err != nil {
+		return err
+	}
+	return Audit(tx, actor, "member.container.reselect", id+" / "+change.Previous+" -> "+change.Mode+" "+change.Target)
+}
+
+func requireManagedTarget(tx *sql.Tx, mode, target string) error {
+	if mode != "adopt" {
+		return nil
+	}
+	var exists bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM managed_containers WHERE id=?)", target).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return fmt.Errorf("容器未接管，请先通过 CLI 导入")
+	}
+	return nil
 }

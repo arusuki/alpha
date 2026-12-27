@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"project-alpha/internal/httpapi"
 )
@@ -81,6 +80,17 @@ func ManagedOwner(tx *sql.Tx, r ManagedContainer) (string, error) {
 	return owner, err
 }
 
+func ImportManaged(tx *sql.Tx, r ManagedContainer) error {
+	var owner string
+	if err := tx.QueryRow("SELECT COALESCE((SELECT owner FROM owners WHERE container_id=?),'')", r.ID).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != r.Owner {
+		return fmt.Errorf("容器原归属已变更，请重新导入")
+	}
+	return SaveManaged(tx, r, "cli")
+}
+
 func SaveManaged(tx *sql.Tx, r ManagedContainer, actor string) error {
 	if err := SetContainerOwner(tx, r.ID, r.Owner); err != nil {
 		return err
@@ -90,24 +100,27 @@ func SaveManaged(tx *sql.Tx, r ManagedContainer, actor string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec("UPDATE member_container_slots SET container_id=? WHERE member_id=? AND deleted=0 AND mode='create'", r.ID, strings.TrimPrefix(r.Name, "alpha-")); err != nil {
-		return err
-	}
 	return Audit(tx, actor, "container."+r.Origin, r.Name+" ("+r.ID+")")
 }
 
 func (db *Database) RemoveManaged(r ManagedContainer, actor, action string) error {
 	return db.Transaction(func(tx *sql.Tx) error {
+		result, err := tx.Exec(`DELETE FROM container_records WHERE id=? AND endpoint=? AND daemon=? AND fingerprint=?
+ AND NOT EXISTS(SELECT 1 FROM member_container_slots WHERE container_id=? AND deleted=0)`, r.ID, r.Endpoint, r.Daemon, r.Fingerprint, r.ID)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("容器已分配或接管记录已变更，请先核对使用者资源")
+		}
 		if action == "delete" {
-			if _, err := tx.Exec("UPDATE member_container_slots SET container_id='' WHERE container_id=?", r.ID); err != nil {
-				return err
-			}
 			if err := SetContainerOwner(tx, r.ID, ""); err != nil {
 				return err
 			}
-		}
-		if _, err := tx.Exec("DELETE FROM container_records WHERE id=?", r.ID); err != nil {
-			return err
 		}
 		return Audit(tx, actor, "container."+action, r.Name+" ("+r.ID+")")
 	})

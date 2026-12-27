@@ -92,33 +92,20 @@ func (h *containerLifecycle) importContainers(ctx context.Context, opts ImportOp
 			continue
 		}
 		if opts.DryRun {
-			fmt.Fprintf(out, "可导入 %s (%s)：未归属，SSH %d\n", record.Name, record.ID, record.Spec.Port)
+			fmt.Fprintf(out, "可导入 %s (%s)：%s，SSH %d\n", record.Name, record.ID, importOwner(record.Owner), record.Spec.Port)
 			ready++
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err = h.db.Transaction(func(tx *sql.Tx) error {
-			var current Config
-			if err := platform.ContainerSettingsTx(tx, &current); err != nil {
-				return err
-			}
-			if current != original {
-				return fmt.Errorf("容器配置已被其他进程修改，请重新运行导入")
-			}
-			value, _ := json.Marshal(cfg)
-			if err := platform.SetContainerSettings(tx, string(value)); err != nil {
-				return err
-			}
-			return platform.SaveManaged(tx, record, "cli")
-		})
+		err = commitImport(h.db, original, cfg, record)
 		if err != nil {
 			return fmt.Errorf("登记 %s 失败（此前已导入 %d 个）：%w", record.Name, imported, err)
 		}
 		original = cfg
 		imported++
-		fmt.Fprintf(out, "已导入 %s (%s)：未归属，SSH %d\n", record.Name, record.ID, record.Spec.Port)
+		fmt.Fprintf(out, "已导入 %s (%s)：%s，SSH %d\n", record.Name, record.ID, importOwner(record.Owner), record.Spec.Port)
 	}
 	fmt.Fprintf(out, "导入 %d，可导入 %d，已登记跳过 %d，失败 %d\n", imported, ready, skipped, failed)
 	if failed > 0 {
@@ -154,4 +141,28 @@ func (opts ImportOptions) config(cfg Config, count int) (Config, error) {
 		cfg.BaseDir = opts.BaseDir
 	}
 	return cfg, cfg.validate()
+}
+
+func importOwner(owner string) string {
+	if owner == "" {
+		return "未归属"
+	}
+	return "保留原归属 " + owner
+}
+
+func commitImport(db *platform.Database, original, cfg Config, record Record) error {
+	return db.Transaction(func(tx *sql.Tx) error {
+		var current Config
+		if err := platform.ContainerSettingsTx(tx, &current); err != nil {
+			return err
+		}
+		if current != original {
+			return fmt.Errorf("容器配置已被其他进程修改，请重新运行导入")
+		}
+		value, _ := json.Marshal(cfg)
+		if err := platform.SetContainerSettings(tx, string(value)); err != nil {
+			return err
+		}
+		return platform.ImportManaged(tx, record)
+	})
 }

@@ -331,7 +331,7 @@ func (h *memberPortal) dispatchMemberResource(w http.ResponseWriter, r *http.Req
 	if r.Method != "POST" && !remove {
 		return 0, nil, httpapi.NewError(404, "接口不存在")
 	}
-	var req members.ContainerChoice
+	var req containerApplication
 	var body any = &struct{}{}
 	if action == "containers" {
 		body = &req
@@ -438,7 +438,14 @@ func (p *memberProvision) removeMember(ctx context.Context, id, actor string) er
 	return nil
 }
 
-func (h *memberRunner) checkContainerChoice(ctx context.Context, id string, req members.ContainerChoice) (bool, error) {
+type containerApplication struct {
+	members.ContainerChoice
+	PreviousTarget string `json:"previous_target_id,omitempty"`
+	PreviousState  string `json:"previous_state,omitempty"`
+}
+
+func (p *memberProvision) checkContainerChoice(ctx context.Context, id string, req *containerApplication) (bool, error) {
+	h := p.runner
 	if err := h.requireMemberNode(id, req.NodeID); err != nil {
 		return false, err
 	}
@@ -452,26 +459,29 @@ func (h *memberRunner) checkContainerChoice(ctx context.Context, id string, req 
 	if n.Kind != "worker" {
 		return false, httpapi.NewError(400, "只能在 worker 节点创建容器")
 	}
-	var state, mode, target string
-	e = h.DB.SQL.QueryRow("SELECT state,mode,target_id FROM member_node_resources WHERE member_id=? AND node_id=?", id, req.NodeID).Scan(&state, &mode, &target)
-	if e == nil && (mode != req.Mode || target != req.ContainerID) {
-		return false, httpapi.NewError(409, "此节点已有分配计划，请按原选择重试")
-	}
-	if e != nil && e != sql.ErrNoRows {
-		return false, e
-	}
-	if state == "ready" {
-		return true, nil
+	ready, err := req.compareChoice(h.DB.SQL, id)
+	if err != nil || ready {
+		return ready, err
 	}
 	info, err := h.probe(ctx, n)
 	if err == nil && (info.ID != n.ID || info.Protocol != Protocol) {
 		return false, httpapi.NewError(409, "节点身份或协议已变化，请重新连接")
 	}
+	if err == nil && req.PreviousTarget != "" {
+		member, e := members.ReadIdentity(h.DB.SQL, id)
+		if e != nil {
+			return false, e
+		}
+		if member.Status != "active" {
+			return false, httpapi.NewError(409, "使用者正在删除，不能更改分配")
+		}
+		err = p.confirmReplacement(ctx, n, id, member.Username, *req)
+	}
 	return false, err
 }
 
-func (p *memberProvision) assignContainer(ctx context.Context, id, actor string, req members.ContainerChoice) error {
-	ready, err := p.runner.checkContainerChoice(ctx, id, req)
+func (p *memberProvision) assignContainer(ctx context.Context, id, actor string, req containerApplication) error {
+	ready, err := p.checkContainerChoice(ctx, id, &req)
 	if err != nil || ready {
 		return err
 	}
@@ -482,7 +492,7 @@ func (p *memberProvision) assignContainer(ctx context.Context, id, actor string,
 	return p.executor.submit(p.runner, memberExecTask{ctx: ctx, id: id, assignment: &cmd.assignment})
 }
 
-func (h *memberRunner) reserveAssignment(id, actor string, req members.ContainerChoice) (memberAssignment, error) {
+func (h *memberRunner) reserveAssignment(id, actor string, req containerApplication) (memberAssignment, error) {
 	var assignment memberAssignment
 	err := h.DB.Transaction(func(tx *sql.Tx) error {
 		m, err := members.Lookup(tx, id)
@@ -493,7 +503,12 @@ func (h *memberRunner) reserveAssignment(id, actor string, req members.Container
 			return httpapi.NewError(409, "使用者正在删除，不能分配新资源")
 		}
 		assignment.node, assignment.username, assignment.key = req.NodeID, m.Username, m.SSHKey
-		if err := reserveNode(tx, id, req); err != nil {
+		if req.PreviousTarget != "" {
+			if err := req.clearReplaced(tx, id, actor); err != nil {
+				return err
+			}
+		}
+		if err := reserveNode(tx, id, req.ContainerChoice); err != nil {
 			return err
 		}
 		var e error

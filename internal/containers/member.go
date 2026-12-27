@@ -23,6 +23,7 @@ type memberManager struct {
 }
 
 type memberPlan struct {
+	raw      string
 	Request  CreateRequest `json:"request"`
 	Endpoint string        `json:"endpoint"`
 	Daemon   string        `json:"daemon"`
@@ -38,17 +39,21 @@ func loadMemberPlan(db *sql.DB, id string) (memberPlan, error) {
 	}
 	if raw != "" {
 		err = json.Unmarshal([]byte(raw), &p)
+		p.raw = raw
+		if err == nil && (p.Request.Name != "alpha-"+id || p.Endpoint == "" || p.Daemon == "" || p.Gate == "" || !cleanPath(p.BaseDir)) {
+			err = fmt.Errorf("成员创建计划不完整，已保留原记录")
+		}
 	}
 	return p, err
 }
 
-func saveMemberPlan(db *sql.DB, id string, p memberPlan) error {
+func saveMemberPlan(db *sql.DB, previous string, p memberPlan) error {
 	p.Request.Password = "" // Secrets are supplied again by control on retry.
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return platform.SaveMemberPlan(db, id, string(raw))
+	return platform.SaveMemberPlan(db, p.Request.MemberID, p.Request.Owner, previous, string(raw))
 }
 
 func (h *containerLifecycle) installMemberKey(ctx context.Context, r Record, id, key string) error {
@@ -70,6 +75,10 @@ type memberRequest struct {
 	ExpectedOwner string `json:"expected_owner"`
 	Username      string `json:"username"`
 	SSHKey        string `json:"ssh_public_key"`
+}
+
+func validAssignment(mode, target string) bool {
+	return mode == "create" && target == "" || mode == "adopt" && fullID.MatchString(target)
 }
 
 func (h *memberManager) dispatch(w http.ResponseWriter, r *http.Request, u platform.User, id string) (int, any, error) {
@@ -98,7 +107,7 @@ func (h *memberManager) dispatch(w http.ResponseWriter, r *http.Request, u platf
 		}
 		return 200, map[string]bool{"ok": true}, nil
 	}
-	if req.Mode != "create" && req.Mode != "adopt" || req.Mode == "create" && req.ContainerID != "" || req.Mode == "adopt" && !fullID.MatchString(req.ContainerID) {
+	if !validAssignment(req.Mode, req.ContainerID) {
 		return containerConflict(fmt.Errorf("请选择新建或领养，领养须提供完整容器 ID"))
 	}
 	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
@@ -182,6 +191,9 @@ func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id,
 
 func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner, actor string) (Record, error) {
 	if plan.Endpoint != "" {
+		if plan.Request.Owner != owner {
+			return Record{}, fmt.Errorf("成员创建计划的归属已变化")
+		}
 		daemon, e := h.docker.daemon(ctx, plan.Endpoint)
 		if e != nil {
 			return Record{}, e
@@ -223,7 +235,7 @@ func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner,
 				return Record{}, err
 			}
 			record = Record{ID: c.ID, Endpoint: plan.Endpoint, Daemon: plan.Daemon, Name: plan.Request.Name, Owner: owner, Spec: Spec{Image: plan.Request.Image, Network: plan.Request.Network, Port: plan.Request.Port, GPUs: plan.Request.GPUs, LocalProxy: plan.Request.LocalProxy, BaseDir: plan.BaseDir}, Fingerprint: c.Fingerprint(), Origin: "create", Gate: plan.Gate}
-			return record, saveManaged(h.db, record, actor)
+			return record, saveManaged(h.db, record, actor, id)
 		}
 	}
 	return record, nil
@@ -238,6 +250,9 @@ func (h *memberManager) createMember(ctx context.Context, req memberRequest, cfg
 		next := CreateRequest{Name: "alpha-" + id, Owner: req.Username}
 		if plan.Endpoint != "" {
 			next = plan.Request
+			next.previous = &plan
+			next.Port = 0
+			next.Image = cfg.Image
 			cfg.Endpoint = plan.Endpoint
 			cfg.BaseDir = plan.BaseDir
 		}
@@ -280,6 +295,12 @@ func checkMemberContainer(c inspection, p memberPlan, id string) error {
 	bad := fmt.Errorf("容器身份或配置与成员创建计划不符，拒绝接管或初始化")
 	if c.Config.Labels["project-alpha.member"] != id || c.Config.Labels["project-alpha.owner"] != p.Request.Owner || c.Config.Image != p.Request.Image || c.HostConfig.NetworkMode != p.Request.Network || !strings.Contains(strings.Join(c.Config.Cmd, " "), p.Gate) || len(c.Mounts) != 3 {
 		return bad
+	}
+	if p.Request.Network == "bridge" {
+		bindings := c.HostConfig.PortBindings["22/tcp"]
+		if len(bindings) != 1 || bindings[0].HostPort != fmt.Sprint(p.Request.Port) {
+			return bad
+		}
 	}
 	expected := map[string]string{"/workspace": filepath.Join(p.BaseDir, p.Request.Name, "workspace"), "/home": filepath.Join(p.BaseDir, p.Request.Name, "home"), "/data": filepath.Join(p.BaseDir, "data")}
 	for _, m := range c.Mounts {

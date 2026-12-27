@@ -480,7 +480,7 @@ func TestAssignmentPreservesQueuedKeyDelivery(t *testing.T) {
 		if _, err := f.db.SQL.Exec("INSERT INTO member_key_sync VALUES(?,?,'pending',''); UPDATE member_work SET pending=1 WHERE member_id=?", id, w.ID, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.control.accounts.provision.assignContainer(ctx, id, id, members.ContainerChoice{NodeID: w.ID, Mode: "create"}); err != nil {
+		if err := f.control.accounts.provision.assignContainer(ctx, id, id, containerApplication{ContainerChoice: members.ContainerChoice{NodeID: w.ID, Mode: "create"}}); err != nil {
 			t.Fatal(err)
 		}
 		var pending bool
@@ -786,7 +786,7 @@ func TestAssignmentReservationRollbackDoesNotPublish(t *testing.T) {
 	if _, err := f.db.SQL.Exec(`CREATE TRIGGER reject_assignment BEFORE INSERT ON audit WHEN NEW.action='member.container.request' BEGIN SELECT RAISE(ABORT,'audit failed'); END`); err != nil {
 		t.Fatal(err)
 	}
-	cmd := &memberCommand{action: reserveContainer, id: id, actor: id, choice: members.ContainerChoice{Mode: "create", NodeID: w.ID}}
+	cmd := &memberCommand{action: reserveContainer, id: id, actor: id, choice: containerApplication{ContainerChoice: members.ContainerChoice{Mode: "create", NodeID: w.ID}}}
 	err := f.control.accounts.provision.commands.submit(t.Context(), cmd)
 	if err == nil || !strings.Contains(err.Error(), "audit failed") || cmd.assignment != (memberAssignment{}) {
 		t.Fatalf("published rolled-back assignment: %+v %v", cmd.assignment, err)

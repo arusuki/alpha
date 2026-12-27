@@ -47,6 +47,7 @@ type memberControlAccess struct {
 }
 
 type memberNodeStatus struct {
+	CanReselect bool `json:"can_reselect,omitempty"`
 	memberNodeResource
 	Online          bool                 `json:"online"`
 	ConnectionError string               `json:"connection_error,omitempty"`
@@ -178,15 +179,6 @@ func (h *memberPortal) memberStatus(ctx context.Context, id string) (int, any, e
 				return
 			}
 			n.Online = true
-			n.Candidates = []containerCandidate{}
-			if n.Allowed && n.Mode == "" {
-				candidates, err := runner.containerCandidates(ctx, node, resources.Access.Username)
-				if err != nil {
-					n.CandidatesError = err.Error()
-				} else {
-					n.Candidates = publicCandidates(candidates)
-				}
-			}
 			n.ConnectionError = inventory.DockerError
 			n.Host = inventory.Host
 			n.ContainerCount = len(inventory.Containers)
@@ -198,6 +190,26 @@ func (h *memberPortal) memberStatus(ctx context.Context, id string) (int, any, e
 				if c.Owner == resources.Access.Username {
 					n.Containers = append(n.Containers, c)
 				}
+			}
+			n.Candidates = []containerCandidate{}
+			missingAdoption := n.Mode == "adopt" && (n.State == "failed" || n.State == "ready") && len(n.Containers) == 0 && n.ConnectionError == ""
+			if n.Allowed && (n.Mode == "" || missingAdoption) {
+				candidates, err := runner.containerCandidates(ctx, node, resources.Access.Username)
+				if err != nil {
+					n.CandidatesError = err.Error()
+					return
+				}
+				n.CanReselect = missingAdoption
+				for i, candidate := range candidates {
+					if candidate.ID == n.TargetID {
+						n.CanReselect = false
+					} else if missingAdoption && candidate.MemberID == id {
+						// A lost reselect acknowledgement can leave the new candidate reserved for us.
+						candidates[i].Claimed = false
+						candidates[i].ClaimedBy = ""
+					}
+				}
+				n.Candidates = publicCandidates(candidates)
 			}
 		})
 	}
