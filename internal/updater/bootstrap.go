@@ -17,7 +17,7 @@ import (
 
 // bootstrapRequest is the fixed v1 boundary between releases. It identifies a
 // verified archive and installation, never a release-specific file list or
-// container plan. Credentials stay in the caller's environment/service plan.
+// container plan. The handoff contains no download credentials.
 type bootstrapRequest struct {
 	Format                             int
 	Role, Directory, BinDir, Repo, Tag string

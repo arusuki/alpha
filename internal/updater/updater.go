@@ -69,7 +69,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 		return serviceInstall(ctx, args[1], out, true)
 	}
 	if len(args) == 1 && args[0] == "--service-protocol" {
-		fmt.Fprintln(out, "3")
+		fmt.Fprintln(out, ServiceProtocol)
 		return nil
 	}
 	if len(args) == 2 && args[0] == "_prepare" {

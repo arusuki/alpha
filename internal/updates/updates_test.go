@@ -170,11 +170,11 @@ func TestGitHubTokenSettings(t *testing.T) {
 			if err != nil || strings.Contains(string(raw), token) || strings.Contains(string(raw), `"github_token":`) {
 				t.Fatal("plaintext token persisted", err)
 			}
-			var persisted state
+			var persisted settingsFile
 			if err := json.Unmarshal(raw, &persisted); err != nil || !strings.HasPrefix(persisted.GitHubTokenCiphertext, credentials.Prefix) {
 				t.Fatal("missing encrypted token", err)
 			}
-			keyInfo, err := os.Stat(filepath.Join(m.store.directory, githubTokenKeyFile))
+			keyInfo, err := os.Stat(filepath.Join(m.store.directory, credentialsKeyFile))
 			if err != nil || keyInfo.Mode().Perm() != 0o600 {
 				t.Fatal("token encryption key permissions", err)
 			}
@@ -250,7 +250,7 @@ func TestGitHubTokenEncryptionRejectsMissingOrDamagedKey(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				keyPath := filepath.Join(m.store.directory, githubTokenKeyFile)
+				keyPath := filepath.Join(m.store.directory, credentialsKeyFile)
 				switch damage {
 				case "missing":
 					err = os.Remove(keyPath)
@@ -285,7 +285,7 @@ func TestGitHubTokenEncryptionRejectsMissingOrDamagedKey(t *testing.T) {
 }
 
 func TestGitHubTokenEncryptionRejectsPlaintextTamperingAndWrongIdentity(t *testing.T) {
-	for _, damage := range []string{"plaintext", "ciphertext", "identity"} {
+	for _, damage := range []string{"ciphertext", "identity"} {
 		t.Run(damage, func(t *testing.T) {
 			m := manager(t, "control")
 			if err := m.SaveGitHubToken(1, "confidential-fixture", false); err != nil {
@@ -295,15 +295,12 @@ func TestGitHubTokenEncryptionRejectsPlaintextTamperingAndWrongIdentity(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			var persisted state
+			var persisted settingsFile
 			if err := json.Unmarshal(raw, &persisted); err != nil {
 				t.Fatal(err)
 			}
 			id := m.store.id
 			switch damage {
-			case "plaintext":
-				persisted.Config.GitHubToken = "confidential-fixture"
-				persisted.GitHubTokenCiphertext = ""
 			case "ciphertext":
 				persisted.GitHubTokenCiphertext = credentials.Prefix + strings.Repeat("A", 64)
 			case "identity":
@@ -448,6 +445,7 @@ func TestNodesOnlyAcceptSharedGitHubToken(t *testing.T) {
 }
 
 func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
+	t.Setenv("ALPHA_TEST_EXPECT_PROXY", proxyFixture)
 	old := buildinfo.Version
 	buildinfo.Version = "v0.3.2"
 	defer func() { buildinfo.Version = old }()
@@ -459,7 +457,7 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 	}
 	configure(t, m, func(c *Config) {
 		c.Command = command
-		c.Proxy = "http://127.0.0.1:7890"
+		c.Proxy = proxyFixture
 		c.Automatic = true
 	})
 	if e := m.Receive(release("new", "v0.3.3")); e != nil {
@@ -485,7 +483,7 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("missing shutdown request")
 	}
-	if m.Handoff() == nil || m.plan.Proxy != "http://127.0.0.1:7890" || m.plan.Tag != "v0.3.3" || !m.plan.Published {
+	if m.Handoff() == nil || m.plan.Format != updater.ServiceProtocol || m.plan.Tag != "v0.3.3" || !m.plan.Published {
 		t.Fatal("lost update parameters")
 	}
 	if e := m.Trigger(""); e == nil {
@@ -515,7 +513,7 @@ func TestInvalidFormatPreservesFile(t *testing.T) {
 
 func prepareHelperScript() string {
 	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", "'\\''") + "'" }
-	return "#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 3; exit 0; fi\nALPHA_TEST_PREPARE_PLAN=\"$2\" exec " + quote(os.Args[0]) + " -test.run=^TestUpdatePrepareProcess$\n"
+	return "#!/bin/sh\nif [ \"$1\" = --service-protocol ]; then echo 4; exit 0; fi\nALPHA_TEST_PREPARE_PLAN=\"$2\" exec " + quote(os.Args[0]) + " -test.run=^TestUpdatePrepareProcess$\n"
 }
 
 func waitFile(t *testing.T, path string) {
@@ -537,6 +535,12 @@ func TestUpdatePrepareProcess(t *testing.T) {
 	p, err := updater.ReadServicePlan(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if expected := os.Getenv("ALPHA_TEST_EXPECT_PROXY"); expected != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil || os.Getenv(updater.PrepareProxyEnv) != expected || strings.Contains(string(raw), expected) || strings.Contains(strings.Join(os.Args, " "), expected) {
+			t.Fatal("preparation proxy must be passed only via environment")
+		}
 	}
 	if expected, check := os.LookupEnv("ALPHA_TEST_EXPECT_GITHUB_TOKEN"); check {
 		actual := os.Getenv("GH_TOKEN")
@@ -662,5 +666,61 @@ func TestPreparationCanceledOnClose(t *testing.T) {
 	}
 	if err := m.Trigger(""); err == nil {
 		t.Fatal("closed manager accepted update")
+	}
+}
+
+func TestUpdaterProtocolMismatchDoesNotPrepare(t *testing.T) {
+	testVersion(t)
+	m := manager(t, "control")
+	m.store.executable = filepath.Join(m.store.directory, "project-alpha")
+	command := filepath.Join(m.store.directory, "alpha-updater")
+	if err := os.WriteFile(command, []byte("#!/bin/sh\necho 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configure(t, m, func(c *Config) { c.Command = command })
+	if err := m.Trigger(""); err == nil || !strings.Contains(err.Error(), "v4") {
+		t.Fatal("v3 updater accepted by v4 service", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.store.directory, "update-service.json")); !os.IsNotExist(err) || m.Handoff() != nil {
+		t.Fatal("mismatched protocol reached preparation", err)
+	}
+}
+
+func TestPreparationMasksProxyAndTokenInFailures(t *testing.T) {
+	testVersion(t)
+	m := manager(t, "control")
+	m.store.executable = filepath.Join(m.store.directory, "project-alpha")
+	command := filepath.Join(m.store.directory, "alpha-updater")
+	script := `#!/bin/sh
+if [ "$1" = --service-protocol ]; then echo 4; exit 0; fi
+test "$1" = _prepare && test -n "$PROJECT_ALPHA_UPDATE_HTTP_PROXY" && test -n "$GH_TOKEN" || exit 2
+echo "failed download $PROJECT_ALPHA_UPDATE_HTTP_PROXY $GH_TOKEN proxy-login:proxy%40password proxy@password" >&2
+exit 1
+`
+	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configure(t, m, func(c *Config) {
+		c.Command = command
+		c.Proxy = proxyFixture
+		c.GitHubToken = "configured-token"
+	})
+	if err := m.Trigger(""); err != nil {
+		t.Fatal(err)
+	}
+	finishPreparation(t, m)
+	if m.Handoff() != nil || !strings.Contains(m.store.state.Error, "failed download [redacted]") {
+		t.Fatal("missing sanitized preparation failure")
+	}
+	for _, name := range []string{"update-service.json", "update-settings.json", "update-result.json", "update.log"} {
+		data, err := os.ReadFile(filepath.Join(m.store.directory, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{"proxy-login", "proxy%40password", "proxy@password", "configured-token", "localhost:7890"} {
+			if strings.Contains(string(data), secret) {
+				t.Fatalf("%s contains a download credential", name)
+			}
+		}
 	}
 }

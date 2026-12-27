@@ -32,9 +32,10 @@ func TestRecoveryCommandQuotesArgumentsAndOmitsSecrets(t *testing.T) {
 	dir := t.TempDir()
 	command := filepath.Join(dir, "updater's $(false)")
 	writeFile(t, command, []byte("#!/bin/sh\nprintf '%s\\0' \"$@\"\n"))
-	p := ServicePlan{Command: command, Directory: filepath.Join(dir, "data ;\n$(false)"), Executable: filepath.Join(dir, "bin's", "project-alpha"), Role: "worker", Repo: "arusuki/alpha", Prerelease: true, ServicesOnly: true, Proxy: "http://user:private-password@localhost:7890", Prepared: &PreparedUpdate{Tag: "v0.8.0-rc2"}}
+	p := ServicePlan{Command: command, Directory: filepath.Join(dir, "data ;\n$(false)"), Executable: filepath.Join(dir, "bin's", "project-alpha"), Role: "worker", Repo: "arusuki/alpha", Prerelease: true, ServicesOnly: true, Prepared: &PreparedUpdate{Tag: "v0.8.0-rc2"}}
 	t.Setenv("GH_TOKEN", "private-github-token")
-	result := p.Result(fmt.Errorf("request failed: %s %s", p.Proxy, os.Getenv("GH_TOKEN")))
+	t.Setenv("HTTPS_PROXY", "http://user:private-password@localhost:7890")
+	result := p.Result(fmt.Errorf("request failed: %s %s", os.Getenv("HTTPS_PROXY"), os.Getenv("GH_TOKEN")))
 	raw, _ := json.Marshal(result)
 	for _, secret := range []string{"private-password", "private-github-token"} {
 		if bytes.Contains(raw, []byte(secret)) {
@@ -116,7 +117,7 @@ func TestServiceStartupFailuresAreReported(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			dir, bin := t.TempDir(), t.TempDir()
 			path := filepath.Join(dir, "update-service.json")
-			p := ServicePlan{Format: 3, Command: filepath.Join(bin, "alpha-updater"), Directory: dir, Executable: filepath.Join(bin, "project-alpha"), Role: "worker", Repo: "arusuki/alpha"}
+			p := ServicePlan{Format: ServiceProtocol, Command: filepath.Join(bin, "alpha-updater"), Directory: dir, Executable: filepath.Join(bin, "project-alpha"), Role: "worker", Repo: "arusuki/alpha"}
 			if err := WriteJSON(path, p); err != nil {
 				t.Fatal(err)
 			}
@@ -144,5 +145,33 @@ func TestServiceStartupFailuresAreReported(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDownloadOutputRedactsAcrossWrites(t *testing.T) {
+	o := options{directory: t.TempDir(), binDir: t.TempDir(), role: "control", proxy: "https://user:private%40password@host:8080"}
+	t.Setenv("GH_TOKEN", "private-token")
+	var output bytes.Buffer
+	err := reportCLI(o, &output, func(out io.Writer) error {
+		for _, part := range []string{"running\nhttps://user:private%40", "password@host:8080\nprivate-", "token"} {
+			if _, err := io.WriteString(out, part); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return errors.New("failed: private@password private-token")
+	})
+	if err == nil || err.Error() != "failed: [redacted] [redacted]" || output.String() != "running\n[redacted]\n[redacted]" {
+		t.Fatal("plain or incomplete updater output")
+	}
+	for _, name := range []string{"update.log", "update-result.json"} {
+		raw, err := os.ReadFile(filepath.Join(o.directory, name))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		for _, value := range []string{"private-token", "private@password", "private%40password"} {
+			if strings.Contains(string(raw), value) {
+				t.Fatal("download credential persisted", name)
+			}
+		}
 	}
 }

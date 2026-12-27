@@ -62,6 +62,7 @@ func (m *Manager) Settings() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.store.state.Config
+	c.Proxy = c.publicProxy()
 	c.HasSecret = c.WebhookSecret != ""
 	c.WebhookSecret = ""
 	c.HasGitHubToken = c.GitHubToken != ""

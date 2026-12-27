@@ -82,7 +82,7 @@ func TestExternalUpdaterServiceHandoff(t *testing.T) {
 			writeFile(t, filepath.Join(bin, "project-alpha"), main)
 			writeFile(t, filepath.Join(bin, "alpha-updater"), script("alpha-updater", "v0.5.4"))
 			writeFile(t, filepath.Join(bin, "rootless-docker"), script("rootless-docker", "v0.5.4"))
-			p := ServicePlan{Format: 3, Command: command, Executable: filepath.Join(bin, "project-alpha"), Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha", Arguments: []string{"--worker"}}
+			p := ServicePlan{Format: ServiceProtocol, Command: command, Executable: filepath.Join(bin, "project-alpha"), Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha", Arguments: []string{"--worker"}}
 			path := filepath.Join(db.Directory, "update-service.json")
 			if err := WriteJSON(path, p); err != nil {
 				t.Fatal(err)

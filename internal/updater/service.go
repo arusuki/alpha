@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,15 +18,20 @@ import (
 	"project-alpha/internal/fsutil"
 )
 
+const (
+	ServiceProtocol = 4
+	PrepareProxyEnv = "PROJECT_ALPHA_UPDATE_HTTP_PROXY"
+)
+
 // ServicePlan is an internal local handoff, never accepted from a remote caller.
 type ServicePlan struct {
-	Format                                                 int
-	Prepared                                               *PreparedUpdate
-	Command, Executable, Directory, Role, Repo, Proxy, Tag string
-	Arguments                                              []string
-	Prerelease                                             bool
-	Published                                              bool
-	ServicesOnly                                           bool
+	Format                                          int
+	Prepared                                        *PreparedUpdate
+	Command, Executable, Directory, Role, Repo, Tag string
+	Arguments                                       []string
+	Prerelease                                      bool
+	Published                                       bool
+	ServicesOnly                                    bool
 }
 type ServiceResult struct {
 	Tag      string                `json:"tag,omitempty"`
@@ -144,11 +150,10 @@ func ReadServicePlan(path string) (*ServicePlan, error) {
 		return nil, err
 	}
 	var p ServicePlan
-	if err = json.Unmarshal(raw, &p); err != nil {
-		return nil, err
-	}
-	if p.Format != 3 {
-		return nil, fmt.Errorf("unsupported service update plan format; prepare a new update")
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if !json.Valid(raw) || decoder.Decode(&p) != nil || p.Format != ServiceProtocol {
+		return nil, fmt.Errorf("unsupported service update plan format; prepare a new update with matching binaries and a new data directory")
 	}
 	if !filepath.IsAbs(p.Directory) || !filepath.IsAbs(p.Executable) || filepath.Base(p.Executable) != "project-alpha" || !repoPattern.MatchString(p.Repo) {
 		return nil, fmt.Errorf("invalid service update handoff")
@@ -175,7 +180,7 @@ func ReadServicePlan(path string) (*ServicePlan, error) {
 }
 
 func (p *ServicePlan) options() options {
-	return options{role: p.Role, directory: p.Directory, binDir: filepath.Dir(p.Executable), repo: p.Repo, proxy: p.Proxy, tag: p.Tag, prerelease: p.Prerelease, published: p.Published, servicesOnly: p.ServicesOnly, command: p.Command}
+	return options{role: p.Role, directory: p.Directory, binDir: filepath.Dir(p.Executable), repo: p.Repo, tag: p.Tag, prerelease: p.Prerelease, published: p.Published, servicesOnly: p.ServicesOnly, command: p.Command}
 }
 
 func prepareService(ctx context.Context, path string, out io.Writer) error {
@@ -193,7 +198,12 @@ func prepareService(ctx context.Context, path string, out io.Writer) error {
 	defer log.Close()
 	o := p.options()
 	o.servicePlan = path
-	err = runConfigured(ctx, o, io.MultiWriter(out, log))
+	o.proxy = os.Getenv(PrepareProxyEnv)
+	if err := os.Unsetenv(PrepareProxyEnv); err != nil {
+		return err
+	}
+	writer := downloadOutput{out: io.MultiWriter(out, log), proxy: o.proxy}
+	err = writer.finish(runConfigured(ctx, o, &writer))
 	if err != nil {
 		fmt.Fprintln(log, err)
 	}

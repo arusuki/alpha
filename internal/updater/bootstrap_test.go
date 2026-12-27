@@ -190,7 +190,7 @@ func TestBootstrapTargetOwnsPreparationAndInstallation(t *testing.T) {
 			writeFile(t, filepath.Join(bin, "alpha-updater"), script("alpha-updater", "v0.5.4"))
 			writeFile(t, filepath.Join(bin, "rootless-docker"), script("rootless-docker", "v0.5.4"))
 			path := filepath.Join(db.Directory, "update-service.json")
-			p := ServicePlan{Format: 3, Command: filepath.Join(bin, "alpha-updater"), Executable: exe, Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha", Arguments: []string{"--worker", "--data-dir", db.Directory}}
+			p := ServicePlan{Format: ServiceProtocol, Command: filepath.Join(bin, "alpha-updater"), Executable: exe, Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha", Arguments: []string{"--worker", "--data-dir", db.Directory}}
 			if err := WriteJSON(path, p); err != nil {
 				t.Fatal(err)
 			}
@@ -281,7 +281,7 @@ func TestBootstrapTargetRejectsExpiredDatabase(t *testing.T) {
 		writeFile(t, filepath.Join(bin, file.destination), script(file.source, "v0.5.4"))
 	}
 	path := filepath.Join(db.Directory, "update-service.json")
-	p := ServicePlan{Format: 3, Command: filepath.Join(bin, "alpha-updater"), Executable: filepath.Join(bin, "project-alpha"), Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha"}
+	p := ServicePlan{Format: ServiceProtocol, Command: filepath.Join(bin, "alpha-updater"), Executable: filepath.Join(bin, "project-alpha"), Directory: db.Directory, Role: "worker", Repo: "arusuki/alpha"}
 	if err := WriteJSON(path, p); err != nil {
 		t.Fatal(err)
 	}

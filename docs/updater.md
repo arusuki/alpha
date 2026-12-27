@@ -108,7 +108,7 @@ worker 需要 Docker CLI、Compose v2、本机 socket 和原 Compose 配置及�
 
 私有仓库可用有 `Contents: read` 权限的 [GitHub Token](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)。总控把统一 Token 发给所有已登记的 worker 和 registry。留空保留，清除后仍会读取总控进程环境中的 `GH_TOKEN` 或 `GITHUB_TOKEN`。CLI 使用自身环境。同步失败会阻止该节点更新。
 
-备份时一并保留 `update-settings.json` 和 `update-credentials.key`，权限均为 `0600`。密文绑定角色和实例 ID。能读取两个文件的账号也能解密。密钥丢失时恢复原密钥，不要覆盖密文。
+备份时一并保留 `update-settings.json` 和 `update-credentials.key`，权限均为 `0600`。GitHub Token、Webhook Secret 和下载代理的密文分别绑定角色、实例 ID 和字段。带认证信息的代理在设置页隐藏用户名和密码，原样保存可保留凭据，清空则改用环境变量。旧版更新配置无法直接载入，请使用新数据目录。能读取两个文件的账号也能解密。密钥丢失时恢复原密钥，不要覆盖密文。
 
 ### 接收发布通知
 
@@ -132,6 +132,6 @@ registry 验证[请求签名](https://docs.github.com/en/webhooks/using-webhooks
 
 ## 跨版本的健康与更新约定
 
-- 引导协议 v1 保留 `--bootstrap-protocol`、`_release`、`_release-service` 和交接信封。只有目标 updater 解析部署计划及外置 updater 数据，按目标升级窗口检查数据库。网页容器更新要求主程序和 updater 都支持交接协议 v3。
+- 引导协议 v1 保留 `--bootstrap-protocol`、`_release`、`_release-service` 和交接信封。只有目标 updater 解析部署计划及外置 updater 数据，按目标升级窗口检查数据库。网页容器更新要求主程序和 updater 都支持交接协议 v4。下载代理只通过准备进程的环境传递，停服后的安装阶段只使用已校验的本地文件。
 - 管理接口 `/api/management/v1/{health,settings,update,release}` 和 `alpha-management-v1` WebSocket 信封独立于业务协议。总控管理员通过 `/api/updates/` 操作。统一凭据入口为 `/api/updates/github-token`，下发使用 `PUT /api/management/v1/github-token`。
 - `/api/worker/info` 和 `/api/registry/info` 保留身份、`protocol`、`management_protocol` 和 `version`。业务协议不匹配时节点仍可在线和更新，详情返回 409，统计标为不完整。

@@ -56,8 +56,8 @@ func preflightUpdater(ctx context.Context, p updater.ServicePlan) error {
 	cmd := exec.CommandContext(ctx, p.Command, "--service-protocol")
 	cmd.WaitDelay = 250 * time.Millisecond
 	output, err := cmd.Output()
-	if err != nil || ctx.Err() != nil || strings.TrimSpace(string(output)) != "3" {
-		return httpapi.NewError(409, "更新器不支持容器更新协议 v3，请先安装新版 alpha-updater")
+	if err != nil || ctx.Err() != nil || strings.TrimSpace(string(output)) != fmt.Sprint(updater.ServiceProtocol) {
+		return httpapi.NewError(409, fmt.Sprintf("更新器不支持容器更新协议 v%d，请先安装新版 alpha-updater", updater.ServiceProtocol))
 	}
 	return checkRecovery(p.Executable)
 }
@@ -112,37 +112,34 @@ func (m *Manager) launch(tag string, automatic bool) error {
 }
 
 func (m *Manager) startPreparation(p updater.ServicePlan) error {
-	if err := updater.WriteJSON(filepath.Join(p.Directory, "update-service.json"), p); err != nil {
-		return err
-	}
 	next := m.store.state
 	next.Error = ""
 	if err := m.store.commit(next); err != nil {
 		return err
 	}
+	if err := updater.WriteJSON(filepath.Join(p.Directory, "update-service.json"), p); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	m.preparation = &commandRun{cancel: cancel, done: make(chan struct{})}
 	m.plan = &p
-	go m.prepare(ctx, m.preparation, p, m.store.githubToken())
+	go m.prepare(ctx, m.preparation, p, m.store.githubToken(), m.store.state.Config.Proxy)
 	return nil
 }
 
-func runPreparation(ctx context.Context, p updater.ServicePlan, token string) (*updater.ServicePlan, error) {
+func runPreparation(ctx context.Context, p updater.ServicePlan, token, proxy string) (*updater.ServicePlan, error) {
 	path := filepath.Join(p.Directory, "update-service.json")
 	cmd := exec.CommandContext(ctx, p.Command, "_prepare", path)
 	// All managed updates use the control's token, including an explicit clear.
 	// Keep it out of command arguments and the persisted handoff plan.
-	cmd.Env = append(os.Environ(), "GH_TOKEN="+token, "GITHUB_TOKEN=")
+	cmd.Env = append(os.Environ(), "GH_TOKEN="+token, "GITHUB_TOKEN=", updater.PrepareProxyEnv+"="+proxy)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err != nil {
-		message := strings.TrimSpace(stderr.String())
-		if token != "" {
-			message = strings.ReplaceAll(message, token, "[redacted]")
-		}
+		message := strings.TrimSpace(updater.RedactDownload(stderr.String(), proxy, token))
 		return nil, fmt.Errorf("准备更新失败: %w: %s", err, message)
 	}
 	return updater.ReadServicePlan(path)
@@ -164,11 +161,11 @@ func (m *stateStore) confirmPreparation(p updater.ServicePlan, prepared *updater
 	return nil
 }
 
-func (m *Manager) prepare(ctx context.Context, run *commandRun, p updater.ServicePlan, token string) {
+func (m *Manager) prepare(ctx context.Context, run *commandRun, p updater.ServicePlan, token, proxy string) {
 	defer close(run.done)
 	defer run.cancel()
 
-	prepared, err := runPreparation(ctx, p, token)
+	prepared, err := runPreparation(ctx, p, token, proxy)
 
 	m.mu.Lock()
 	if err == nil && (ctx.Err() != nil || m.closed) {

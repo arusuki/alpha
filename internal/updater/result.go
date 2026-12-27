@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -41,9 +42,7 @@ func (p ServicePlan) Recovery() RecoveryInstructions {
 		args[i] = shellQuote(args[i])
 	}
 	r := RecoveryInstructions{Command: strings.Join(args, " "), LogPath: filepath.Join(p.Directory, "update.log"), PendingPath: filepath.Join(filepath.Dir(p.Executable), ".alpha-update-pending"), Note: "在此目标节点使用原服务账号操作：先修复报告的问题并停止使用该数据目录的主程序，再执行命令；成功后按原配置启动主程序。updater 不调用 sudo，账号须有数据、安装目录及已部署服务的 Docker 访问权限。若提示需要人工恢复，先按日志和恢复记录核对数据库、二进制及容器，勿直接删除标记重试。"}
-	if p.Proxy != "" {
-		r.Note += " 请先在该账号环境中设置原下载代理 HTTPS_PROXY；代理凭据不会写入此命令。"
-	}
+	r.Note += " 如需下载代理，请设置 HTTPS_PROXY 环境变量。"
 	r.Note += " 如需 GitHub 认证，请通过 GH_TOKEN 环境变量提供，勿把 Token 写入命令参数。"
 	r.RefreshPending()
 	return r
@@ -67,18 +66,7 @@ func (p ServicePlan) Result(err error) ServiceResult {
 		return r
 	}
 	r.State = "failed"
-	r.Error = err.Error()
-	for _, key := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		if token := os.Getenv(key); token != "" {
-			r.Error = strings.ReplaceAll(r.Error, token, "[redacted]")
-		}
-	}
-	if proxy, e := url.Parse(p.Proxy); e == nil && proxy.User != nil {
-		userinfo := proxy.User.String()
-		proxy.User = nil
-		r.Error = strings.ReplaceAll(r.Error, p.Proxy, proxy.String())
-		r.Error = strings.ReplaceAll(r.Error, userinfo, "[redacted]")
-	}
+	r.Error = RedactDownload(err.Error(), "", "")
 	recovery := p.Recovery()
 	r.Recovery = &recovery
 	return r
@@ -101,17 +89,19 @@ func (p ServicePlan) installationResult(err error) ServiceResult {
 // checks and database-only maintenance do not erase an unresolved update failure.
 func reportCLI(o options, out io.Writer, update func(io.Writer) error) error {
 	if o.check || o.databaseOnly || o.role == "share-node" {
-		return update(out)
+		writer := downloadOutput{out: out, proxy: o.proxy}
+		return writer.finish(update(&writer))
 	}
 	command, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	p := ServicePlan{Command: command, Directory: o.directory, Executable: filepath.Join(o.binDir, "project-alpha"), Role: o.role, Repo: o.repo, Tag: o.tag, Prerelease: o.prerelease, Proxy: o.proxy, ServicesOnly: o.servicesOnly}
+	p := ServicePlan{Command: command, Directory: o.directory, Executable: filepath.Join(o.binDir, "project-alpha"), Role: o.role, Repo: o.repo, Tag: o.tag, Prerelease: o.prerelease, ServicesOnly: o.servicesOnly}
 	log, err := os.OpenFile(filepath.Join(o.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err == nil {
 		defer log.Close()
-		err = update(io.MultiWriter(out, log))
+		writer := downloadOutput{out: io.MultiWriter(out, log), proxy: o.proxy}
+		err = writer.finish(update(&writer))
 	}
 	result := p.installationResult(err)
 	if err != nil && log != nil {
@@ -119,6 +109,72 @@ func reportCLI(o options, out io.Writer, update func(io.Writer) error) error {
 	}
 	if e := WriteJSON(filepath.Join(o.directory, "update-result.json"), result); e != nil {
 		return errors.Join(err, fmt.Errorf("保存更新结果失败：%w", e))
+	}
+	return err
+}
+
+// RedactDownload is shared by the preparing updater and its parent, which
+// also receives stderr when the updater fails before writing its own log.
+func RedactDownload(text, proxy, token string) string {
+	for _, addr := range []string{proxy, os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy"), os.Getenv("HTTP_PROXY"), os.Getenv("http_proxy")} {
+		if addr == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, addr, "[redacted]")
+		u, err := url.Parse(addr)
+		if err != nil || u.User == nil {
+			continue
+		}
+		password, _ := u.User.Password()
+		_, encoded, _ := strings.Cut(u.User.String(), ":")
+		for _, value := range []string{u.Redacted(), u.User.String(), u.User.Username() + ":" + password, encoded, password} {
+			if value != "" {
+				text = strings.ReplaceAll(text, value, "[redacted]")
+			}
+		}
+	}
+	for _, value := range []string{token, os.Getenv("GH_TOKEN"), os.Getenv("GITHUB_TOKEN")} {
+		if value != "" {
+			text = strings.ReplaceAll(text, value, "[redacted]")
+		}
+	}
+	return text
+}
+
+// Subprocess output may split credentials across several writes.
+type downloadOutput struct {
+	out     io.Writer
+	proxy   string
+	pending []byte
+}
+
+func (w *downloadOutput) Write(p []byte) (int, error) {
+	w.pending = append(w.pending, p...)
+	if n := bytes.LastIndexByte(w.pending, '\n'); n >= 0 {
+		if err := w.flush(n + 1); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+func (w *downloadOutput) flush(n int) error {
+	text := RedactDownload(string(w.pending[:n]), w.proxy, "")
+	w.pending = w.pending[n:]
+	_, err := io.WriteString(w.out, text)
+	return err
+}
+
+func (w *downloadOutput) finish(err error) error {
+	if len(w.pending) > 0 {
+		if e := w.flush(len(w.pending)); e != nil {
+			err = errors.Join(err, e)
+		}
+	}
+	if err != nil {
+		if message := RedactDownload(err.Error(), w.proxy, ""); message != err.Error() {
+			return errors.New(message)
+		}
 	}
 	return err
 }

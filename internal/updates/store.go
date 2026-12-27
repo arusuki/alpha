@@ -12,12 +12,9 @@ import (
 	"time"
 
 	"project-alpha/internal/buildinfo"
-	"project-alpha/internal/credentials"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/updater"
 )
-
-const githubTokenKeyFile = "update-credentials.key"
 
 type Config struct {
 	Command          string `json:"command"`
@@ -40,22 +37,21 @@ type Release struct {
 	Prerelease bool      `json:"prerelease"`
 }
 type state struct {
-	GitHubTokenCiphertext string    `json:"github_token_ciphertext,omitempty"`
-	DeliveryError         string    `json:"delivery_error,omitempty"`
-	Format                int       `json:"format"`
-	Revision              int       `json:"revision"`
-	Config                Config    `json:"config"`
-	Release               *Release  `json:"release,omitempty"`
-	Forwarded             bool      `json:"forwarded"`
-	Outbox                []Release `json:"outbox,omitempty"`
-	Seen                  []string  `json:"seen,omitempty"`
-	Attempted             string    `json:"attempted,omitempty"`
-	Error                 string    `json:"error,omitempty"`
+	DeliveryError string    `json:"delivery_error,omitempty"`
+	Revision      int       `json:"revision"`
+	Config        Config    `json:"-"`
+	Release       *Release  `json:"release,omitempty"`
+	Forwarded     bool      `json:"forwarded"`
+	Outbox        []Release `json:"outbox,omitempty"`
+	Seen          []string  `json:"seen,omitempty"`
+	Attempted     string    `json:"attempted,omitempty"`
+	Error         string    `json:"error,omitempty"`
 }
 
 type stateStore struct {
 	directory, role, id, executable string
 	state                           state
+	sealed                          encryptedCredentials
 	reportError                     string
 	reportFailedAt                  time.Time
 }
@@ -64,33 +60,6 @@ var (
 	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	deliveryPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
 )
-
-func (m *stateStore) load() error {
-	m.state = state{Format: 1, Revision: 1, Config: Config{Command: filepath.Join(filepath.Dir(m.executable), "alpha-updater"), Repo: "arusuki/alpha"}}
-	raw, err := os.ReadFile(m.filename())
-	if err == nil {
-		var saved state
-		if err = json.Unmarshal(raw, &saved); err != nil {
-			return fmt.Errorf("invalid update settings: %w; use a new data directory", err)
-		}
-		m.state = saved
-		if m.state.Format != 1 || m.state.Revision < 1 {
-			return fmt.Errorf("unsupported update settings format; use a new data directory")
-		}
-		if m.state.Config.GitHubToken != "" {
-			return fmt.Errorf("unsupported plaintext GitHub token in update settings; use a new data directory")
-		}
-		if m.state.GitHubTokenCiphertext != "" {
-			m.state.Config.GitHubToken, err = credentials.Decrypt(m.directory, githubTokenKeyFile, m.githubTokenPurpose(), m.state.GitHubTokenCiphertext)
-			if err != nil {
-				return fmt.Errorf("decrypt update GitHub token: %w", err)
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	return m.state.Config.validate(m.role)
-}
 
 func (m *stateStore) clearCompletedError() error {
 	if m.state.Error == "" {
@@ -107,46 +76,16 @@ func (m *stateStore) clearCompletedError() error {
 
 func (m *stateStore) filename() string { return filepath.Join(m.directory, "update-settings.json") }
 
-func (m *stateStore) githubTokenPurpose() string {
-	return "updates.github-token/" + m.role + "/" + m.id
-}
-
-func (m *stateStore) verifyGitHubTokenKey() error {
-	if m.state.GitHubTokenCiphertext == "" {
-		return nil
-	}
-	token, err := credentials.Decrypt(m.directory, githubTokenKeyFile, m.githubTokenPurpose(), m.state.GitHubTokenCiphertext)
+func (c Config) publicProxy() string {
+	u, err := url.Parse(c.Proxy)
 	if err != nil {
-		return fmt.Errorf("decrypt update GitHub token: %w", err)
+		return ""
 	}
-	if token != m.state.Config.GitHubToken {
-		return fmt.Errorf("update GitHub token does not match stored ciphertext")
+	if u.User == nil {
+		return c.Proxy
 	}
-	return nil
-}
-
-func (m *stateStore) commit(s state) error {
-	// Verify the original key before any write, including a clear or rotation.
-	// Never replace a missing key while there is still encrypted data.
-	if err := m.verifyGitHubTokenKey(); err != nil {
-		return err
-	}
-	if s.Config.GitHubToken == "" {
-		s.GitHubTokenCiphertext = ""
-	} else if s.Config.GitHubToken != m.state.Config.GitHubToken || m.state.GitHubTokenCiphertext == "" {
-		var err error
-		s.GitHubTokenCiphertext, err = credentials.Encrypt(m.directory, githubTokenKeyFile, m.githubTokenPurpose(), s.Config.GitHubToken, m.state.GitHubTokenCiphertext != "")
-		if err != nil {
-			return fmt.Errorf("encrypt update GitHub token: %w", err)
-		}
-	}
-	persisted := s
-	persisted.Config.GitHubToken = ""
-	if err := updater.WriteJSON(m.filename(), persisted); err != nil {
-		return err
-	}
-	m.state = s
-	return nil
+	u.User = url.User("redacted")
+	return u.String()
 }
 
 func (c Config) validate(role string) error {
@@ -171,6 +110,9 @@ func (c Config) validate(role string) error {
 func (m *stateStore) save(revision int, c Config) error {
 	if revision != m.state.Revision {
 		return httpapi.NewError(409, "更新设置已改变，请重新载入")
+	}
+	if c.Proxy == m.state.Config.publicProxy() {
+		c.Proxy = m.state.Config.Proxy
 	}
 	if c.ClearSecret {
 		c.WebhookSecret = ""
@@ -226,7 +168,7 @@ func (m *stateStore) applyGitHubToken(token string) error {
 		return err
 	}
 	if token == m.state.Config.GitHubToken {
-		return m.verifyGitHubTokenKey()
+		return m.verifyCredentials()
 	}
 	s := m.state
 	s.Config = c
@@ -390,11 +332,12 @@ func (m *stateStore) receive(r Release) error {
 
 func (m *stateStore) resultPlan(tag string) updater.ServicePlan {
 	c := m.state.Config
-	return updater.ServicePlan{Format: 3, Command: c.Command, Executable: m.executable, Directory: m.directory, Role: m.role, Repo: c.Repo, Proxy: c.Proxy, Prerelease: c.Prerelease, Tag: tag}
+	return updater.ServicePlan{Format: updater.ServiceProtocol, Command: c.Command, Executable: m.executable, Directory: m.directory, Role: m.role, Repo: c.Repo, Prerelease: c.Prerelease, Tag: tag}
 }
 
 func (m *stateStore) recordResult(p updater.ServicePlan, err error) {
 	result := p.Result(err)
+	result.Error = updater.RedactDownload(result.Error, m.state.Config.Proxy, m.githubToken())
 	if err != nil {
 		file, e := os.OpenFile(filepath.Join(m.directory, "update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if e == nil {
