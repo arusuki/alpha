@@ -68,18 +68,21 @@ func (s *tallySample) include(st *unix.Stat_t) {
 	s.Links[fileKey{st.Dev, st.Ino}] = bytes
 }
 
+func entryKind(st *unix.Stat_t) string {
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		return "directory"
+	case unix.S_IFREG:
+		return "file"
+	case unix.S_IFLNK:
+		return "symlink"
+	}
+	return "other"
+}
+
 func (s *tallySample) entry(name string, st *unix.Stat_t, details bool) {
 	if details {
-		kind := "other"
-		switch st.Mode & unix.S_IFMT {
-		case unix.S_IFDIR:
-			kind = "directory"
-		case unix.S_IFREG:
-			kind = "file"
-		case unix.S_IFLNK:
-			kind = "symlink"
-		}
-		s.Entries = append(s.Entries, diskStat{Name: name, Kind: kind, Device: st.Dev, Inode: st.Ino, Bytes: st.Blocks * 512, Modified: st.Mtim.Sec})
+		s.Entries = append(s.Entries, diskStat{Name: name, Kind: entryKind(st), Device: st.Dev, Inode: st.Ino, Bytes: st.Blocks * 512, Modified: st.Mtim.Sec})
 	} else if name == "." {
 		s.Inode = st.Ino
 		s.Direct = st.Blocks * 512

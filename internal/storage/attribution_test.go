@@ -72,9 +72,9 @@ func TestHostRootsArePhysicalOnly(t *testing.T) {
 	plan := workspacePlan{targets: []workspaceTarget{
 		{
 			ID: "one", Sources: []workspaceSource{{"/workspace", "/mnt/one", mounted}},
-			resources: []diskResource{{kind: "挂载", path: mounted, destination: "/workspace"}},
+			resources: []diskResource{{kind: resourceMount, path: mounted, destination: "/workspace"}},
 		},
-		{ID: "stopped", stopped: true, resources: []diskResource{{kind: "挂载", path: missing}}},
+		{ID: "stopped", stopped: true, resources: []diskResource{{kind: resourceMount, path: missing}}},
 	}}
 	plan.prepareMounts(disks, rules)
 	if len(plan.targets) != 1 || len(plan.targets[0].Sources) != 1 || len(plan.mounts) != 4 {
@@ -149,7 +149,7 @@ func TestHostRootsArePhysicalOnly(t *testing.T) {
 
 func TestAttributionStartsWithoutBrowserAndNeverGrantsAccess(t *testing.T) {
 	p, d := workspacePlatform(t)
-	d.memory = "768m"
+	d.memory = 768
 	cfg := func(label string) {
 		writeAttribution(t, p.api.db.Directory, fmt.Sprintf(`[{"container":%q,"owner":%q}]`, d.ids[0], label))
 	}
@@ -192,8 +192,8 @@ func TestAttributionStartsWithoutBrowserAndNeverGrantsAccess(t *testing.T) {
 
 func TestHostAndMemberWithSameNameAreDifferentOwners(t *testing.T) {
 	refs := []diskResource{
-		{id: "a", kind: "挂载", path: "/a", alias: "/mnt/a", mount: "/"},
-		{kind: "镜像层", path: "/a", alias: "/mnt/a", mount: "/"},
+		{id: "a", kind: resourceMount, path: "/a", alias: "/mnt/a", mount: "/"},
+		{kind: resourceImageLayer, path: "/a", alias: "/mnt/a", mount: "/"},
 	}
 	a := newTally()
 	a.start(refs)

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/platform"
@@ -14,11 +15,26 @@ import (
 func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	p, d := workspacePlatform(t)
 	user := platform.User{Role: "viewer", Username: "member:alice"}
+	audits := func() int {
+		t.Helper()
+		var count int
+		if err := p.api.db.SQL.QueryRow("SELECT count(*) FROM audit").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
 	call := func(query string, want int) any {
 		t.Helper()
+		starts, stops, before := d.starts, d.stops, audits()
 		status, data, err := p.api.memberDisk(httptest.NewRequest("GET", "/api/member-disk"+query, nil), user)
+		if d.starts != starts || d.stops != stops || audits() != before {
+			t.Fatalf("member GET %q changed the helper or audit log", query)
+		}
 		if e, ok := err.(*httpapi.Error); ok {
 			status = e.Status
+			if status == 503 && e.Message != "磁盘采集服务尚未就绪，请稍后重新连接" {
+				t.Fatal(e)
+			}
 		}
 		if status != want {
 			t.Fatalf("%s: %v %v", query, status, err)
@@ -30,6 +46,10 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 		t.Fatal("unassigned member opened node workspace")
 	}
 	setDiskOwner(t, p, d.ids[0], "alice")
+	call("", 503)
+	if _, _, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"}); err != nil {
+		t.Fatal(err)
+	}
 	response := call("", 200).(object)
 	if response["usage"] == nil || response["filesystems"] != nil {
 		t.Fatal("expected one capacity source", response)
@@ -54,6 +74,16 @@ func TestMemberOnlineDirectoryOwnership(t *testing.T) {
 	for _, invalid := range []string{"&refresh=invalid", "&refresh=true&expand=true", "&refresh=true&after=old", "&source=-1", "&source=0&source=1", "&path=../etc", "&usage_only=true&refresh_usage=true", "&owner=bob", "&action=sync"} {
 		call(mine+invalid, 400)
 	}
+	done := p.api.workspaceNode.indexes.done()
+	d.listener.Close()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("helper did not disconnect")
+	}
+	call("", 503)
+	call("?session="+d.id+"&usage=1", 409)
+	call(mine, 409)
 	setDiskOwner(t, p, d.ids[0], "bob")
 	call(mine+"&after=previous", 403)
 	call(mine, 403)
@@ -66,15 +96,15 @@ func TestMemberDiskRevokedDuringRead(t *testing.T) {
 			user := platform.User{Role: "viewer", Username: "member:alice"}
 			id := d.ids[0]
 			setDiskOwner(t, p, id, "alice")
+			if _, _, err := p.api.manageWorkspace(t.Context(), "worker", workspaceRequest{Action: "start"}); err != nil {
+				t.Fatal(err)
+			}
 			query := ""
 			if action == "list" {
-				if _, _, err := p.api.manageWorkspace(t.Context(), "admin", workspaceRequest{Action: "open"}); err != nil {
-					t.Fatal(err)
-				}
 				query = "?container=" + id + "&session=" + d.id
 			}
 			p.api.workspaceNode.run = func(ctx context.Context, args []string, timeout int) (string, error) {
-				if args[2] == "run" || args[2] == "exec" {
+				if action == "open" && args[2] == "container" && args[5] == targetFormat || action == "list" && args[2] == "exec" {
 					setDiskOwner(t, p, id, "bob")
 				}
 				return d.run(ctx, args, timeout)

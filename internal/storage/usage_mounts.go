@@ -9,15 +9,42 @@ import (
 	"strings"
 )
 
+type resourceKind uint8
+
+const (
+	resourceWritableLayer resourceKind = iota + 1
+	resourceImageLayer
+	resourceContainerLog
+	resourceMount
+	resourceHostPath
+)
+
+func (k resourceKind) label() string {
+	switch k {
+	case resourceWritableLayer:
+		return "可写层"
+	case resourceImageLayer:
+		return "镜像层"
+	case resourceContainerLog:
+		return "日志及容器数据"
+	case resourceMount:
+		return "挂载"
+	case resourceHostPath:
+		return "宿主路径"
+	}
+	return ""
+}
+
 // Physical attribution never uses MergedDir. An image file can be visible
 // in many merged roots but occupies no space in their writable layers.
 type diskResource struct {
-	path, alias, kind, destination, id, mount string
-	stopped, missing                          bool
-	issue                                     scanIssue
-	source                                    int
-	charge                                    sourceGroup
-	object                                    fileKey
+	path, alias, destination, id, mount string
+	kind                                resourceKind
+	stopped, missing                    bool
+	issue                               scanIssue
+	source                              int
+	charge                              sourceGroup
+	object                              fileKey
 }
 
 func diskFor(path string, disks []Filesystem) string {
@@ -63,7 +90,7 @@ func (plan *workspacePlan) prepareMounts(disks []Filesystem, rules attributionRu
 	for _, t := range all {
 		for _, r := range t.resources {
 			r.source = -1
-			if r.kind == "镜像层" {
+			if r.kind == resourceImageLayer {
 				if images[r.path] {
 					continue
 				}
@@ -98,7 +125,7 @@ func (plan *workspacePlan) hostRoots(disks []Filesystem, rules attributionRules,
 			continue
 		}
 		docker[r.path] = true
-		if r.kind == "挂载" && rules[r.path].kind == "host" {
+		if r.kind == resourceMount && rules[r.path].kind == "host" {
 			mounts[r.path] = append(mounts[r.path], i)
 		}
 	}
@@ -111,7 +138,7 @@ func (plan *workspacePlan) hostRoots(disks []Filesystem, rules attributionRules,
 		if len(matched) == 0 && insideDocker(path, mount, docker) {
 			continue
 		}
-		r := diskResource{path: path, mount: mount, charge: rules[path], kind: "宿主路径", source: -1}
+		r := diskResource{path: path, mount: mount, charge: rules[path], kind: resourceHostPath, source: -1}
 		object, err := hostObject(path, mount)
 		if err != nil {
 			r.issue = scanFailure(err, scanMount)
@@ -139,7 +166,7 @@ func insideDocker(path, mount string, docker map[string]bool) bool {
 }
 
 func missingBind(r diskResource) bool {
-	if !r.stopped || r.kind != "挂载" {
+	if !r.stopped || r.kind != resourceMount {
 		return false
 	}
 	_, err := os.Stat(r.path)

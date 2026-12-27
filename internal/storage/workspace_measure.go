@@ -21,20 +21,21 @@ func (t workspaceTarget) key(src workspaceSource) mountKey {
 }
 
 type mountIndex struct {
-	mu         sync.Mutex
-	tree       *diskTree
-	generation string
-	ready      bool
-	dirty      bool
-	pages      map[string]*scanJob
-	failure    string
-	changed    chan struct{}
-	alias      string
-	queue      pageQueue
-	tally      *tallyIndex
-	pending    map[string]bool
-	restore    []string
-	resume     map[string][]string
+	mu           sync.Mutex
+	tree         *diskTree
+	generation   string
+	ready        bool
+	dirty        bool
+	laneRevision uint64
+	pages        map[string]*scanJob
+	failure      string
+	changed      chan struct{}
+	alias        string
+	queue        pageQueue
+	tally        *tallyIndex
+	pending      map[string]bool
+	restore      []string
+	resume       map[string][]string
 }
 
 func newMountIndex() *mountIndex {
@@ -195,11 +196,11 @@ func (idx *mountIndex) rollup(root *usageDir) {
 	if !idx.ready {
 		return
 	}
-	if !idx.dirty && !root.lane.dirty {
+	if !idx.dirty && idx.laneRevision == root.lane.revision {
 		return
 	}
 	idx.dirty = false
-	root.lane.dirty = false
+	idx.laneRevision = root.lane.revision
 	idx.tree.revision++
 	if idx.tree.rollup(idx.tree.root, root, idx.tree.linkOffsets(root)) {
 		idx.signal()

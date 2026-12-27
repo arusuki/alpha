@@ -128,11 +128,12 @@ func (node *nodeWorkspace) memberTarget(ctx context.Context, session, id string)
 }
 
 func (s *Handler) memberTargets(r *http.Request, user platform.User, id string) (int, any, error) {
-	_, session, err := s.manageWorkspace(r.Context(), user.Username, workspaceRequest{Action: "open"})
-	if err != nil {
-		return 0, nil, httpapi.NewError(503, "在线目录暂不可用，请联系管理员检查节点挂载")
+	node := &s.workspaceNode
+	session := node.current.Load()
+	if session == nil || !node.indexes.connected(session.Session) {
+		return 0, nil, httpapi.NewError(503, "磁盘采集服务尚未就绪，请稍后重新连接")
 	}
-	target, err := s.workspaceNode.memberTarget(r.Context(), session.Session, id)
+	target, err := node.memberTarget(r.Context(), session.Session, id)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -66,7 +66,7 @@ func (pool *workerIndexes) done() <-chan struct{} {
 }
 
 func (pool *workerIndexes) attach(s *workspaceSession, conn net.Conn) {
-	// The lifecycle lock serializes connections. Retire both old loops before
+	// Lifecycle operations run one at a time. Retire both old loops before
 	// sharing the wake channel with a new sender.
 	pool.wg.Wait()
 	link := &indexLink{session: s.Session, conn: conn, aliases: map[mountKey]string{}, done: make(chan struct{})}
@@ -254,10 +254,15 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 		return nil, fmt.Errorf("Docker 未返回采集容器完整 ID")
 	}
 	listener.SetDeadline(time.Now().Add(5 * time.Second))
+	stop := context.AfterFunc(ctx, func() { listener.SetDeadline(time.Now()) })
+	defer stop()
 	conn, err := listener.AcceptUnix()
 	if err == nil {
 		var running *workspaceSession
 		running, err = node.existing(ctx, owner)
+		if err == nil {
+			err = ctx.Err()
+		}
 		if err == nil && (running == nil || running.Session != id || running.digest != plan.digest) {
 			err = fmt.Errorf("节点运维容器身份或挂载与启动计划不符")
 		}
@@ -275,71 +280,6 @@ func (node *nodeWorkspace) launch(ctx context.Context, owner string, plan worksp
 	node.indexes.attach(s, conn)
 	node.current.Store(s)
 	return s, nil
-}
-
-// Start reconnects the shared process. Configured workers start accounting
-// immediately, even before a browser opens the storage page.
-func (h *Handler) Start(parent context.Context, report func(bool, error)) {
-	node := &h.workspaceNode
-	ctx, cancel := context.WithCancel(parent)
-	node.cancel = cancel
-	node.stopped = make(chan struct{})
-	go func() {
-		defer close(node.stopped)
-		backoff := time.Second
-		for ctx.Err() == nil {
-			done := node.indexes.done()
-			if done == nil {
-				_, _, err := h.manageWorkspace(ctx, "worker", workspaceRequest{Action: "start"})
-				if ctx.Err() != nil {
-					return
-				}
-				if err != nil {
-					report(false, err)
-					log.Printf("节点只读运维容器暂不可用：%v", err)
-				}
-				done = node.indexes.done()
-			}
-			if done != nil {
-				since := time.Now()
-				report(true, nil)
-				select {
-				case <-ctx.Done():
-					return
-				case <-done:
-					report(false, nil)
-				}
-				if time.Since(since) >= time.Minute {
-					backoff = time.Second
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(2*backoff, time.Minute)
-		}
-	}()
-}
-
-func (h *Handler) Close() {
-	node := &h.workspaceNode
-	if node.cancel != nil {
-		node.cancel()
-		<-node.stopped
-	}
-	node.lifecycle.Lock()
-	defer node.lifecycle.Unlock()
-	if s := node.current.Load(); s != nil && node.indexes.connected(s.Session) {
-		if err := h.stopWorkspace(context.Background(), "worker", s); err != nil {
-			log.Printf("关闭采集容器：%v", err)
-		}
-	}
-	if conn := node.indexes.detach(); conn != nil {
-		conn.Close()
-	}
-	node.indexes.wg.Wait()
 }
 
 func (pool *workerIndexes) consume(link *indexLink, samples []tallySample) error {

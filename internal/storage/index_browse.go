@@ -64,7 +64,7 @@ func (idx *mountIndex) children(path string, n *diskEntry) {
 	}
 }
 
-func (idx *mountIndex) refresh(j *scanJob) {
+func (idx *mountIndex) refresh(j *scanJob, sample tallySample) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	path := j.path
@@ -83,7 +83,7 @@ func (idx *mountIndex) refresh(j *scanJob) {
 	}
 	idx.tree.at = platform.Now()
 	idx.tree.revision++
-	if j.sample.Issue == scanGone && n.parent != nil {
+	if sample.Issue == scanGone && n.parent != nil {
 		idx.tree.remove(n)
 		delete(idx.pages, path)
 		idx.signal()
@@ -91,7 +91,7 @@ func (idx *mountIndex) refresh(j *scanJob) {
 	}
 	j.checked = time.Now()
 	idx.requeue(j)
-	if j.sample.Issue != scanOK {
+	if sample.Issue != scanOK {
 		if path == "" {
 			idx.failure = "挂载不可读取，等待复查"
 			idx.ready = false
@@ -103,7 +103,7 @@ func (idx *mountIndex) refresh(j *scanJob) {
 		idx.signal()
 		return
 	}
-	idx.tree.replace(n, j.sample.Entries)
+	idx.tree.replace(n, sample.Entries)
 	idx.dirty = idx.dirty || n.revision == idx.tree.revision
 	if path == "" {
 		idx.ready = true

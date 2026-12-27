@@ -102,20 +102,20 @@ func (c inspectedTarget) target() workspaceTarget {
 		t.Warning = "Docker 未提供可挂载的合并根目录"
 	}
 	upper := c.Driver["UpperDir"]
-	t.resources = append(t.resources, diskResource{path: upper, kind: "可写层"})
+	t.resources = append(t.resources, diskResource{path: upper, kind: resourceWritableLayer})
 	for _, layer := range filepath.SplitList(c.Driver["LowerDir"]) {
 		if filepath.Base(layer) == "diff" && validMountSource(layer) {
-			t.resources = append(t.resources, diskResource{path: layer, kind: "镜像层"})
+			t.resources = append(t.resources, diskResource{path: layer, kind: resourceImageLayer})
 		}
 	}
 	if c.LogPath != "" {
-		t.resources = append(t.resources, diskResource{path: filepath.Dir(c.LogPath), kind: "日志及容器数据"})
+		t.resources = append(t.resources, diskResource{path: filepath.Dir(c.LogPath), kind: resourceContainerLog})
 	}
 	for _, m := range c.Mounts {
 		if (m.Type != "bind" && m.Type != "volume") || !validMountSource(m.Source) {
 			continue
 		}
-		t.resources = append(t.resources, diskResource{path: m.Source, kind: "挂载", destination: m.Destination})
+		t.resources = append(t.resources, diskResource{path: m.Source, kind: resourceMount, destination: m.Destination})
 		switch m.Destination {
 		case "/workspace", "/home", "/data":
 			t.Sources = append(t.Sources, workspaceSource{m.Destination, prefix + m.Destination, m.Source})
@@ -129,7 +129,7 @@ func (c inspectedTarget) target() workspaceTarget {
 	})
 	slices.SortFunc(t.Sources, func(a, b workspaceSource) int { return strings.Compare(a.Destination, b.Destination) })
 	if validMountSource(upper) {
-		t.Sources = append(t.Sources, workspaceSource{"可写层", prefix + "/upper", upper})
+		t.Sources = append(t.Sources, workspaceSource{resourceWritableLayer.label(), prefix + "/upper", upper})
 	}
 	return t
 }
@@ -218,12 +218,14 @@ func (plan workspacePlan) runArgs(owner, socket string) ([]string, error) {
 	if err != nil || !validMountSource(executable) || strings.HasSuffix(executable, " (deleted)") {
 		return nil, fmt.Errorf("无法挂载当前采集程序，请重启 worker 后重试")
 	}
+	// Leave room in the cgroup for page cache, kernel metadata and list helpers.
+	goMemoryMiB := int64(plan.memoryMiB) * 5 / 8
 	args := []string{
 		"run", "--rm", "--pull", "never", "--read-only", "--network", "none",
 		"--cap-drop", "ALL", "--cap-add", "DAC_READ_SEARCH", "--security-opt", "no-new-privileges",
 		"--pids-limit", "32", "--memory", strconv.Itoa(plan.memoryMiB) + "m", "--cpus", "0.25", "--log-driver", "none",
 		"--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
-		"--env", "GOMAXPROCS=1", "--env", "GOMEMLIMIT=80MiB", "--mount", "type=bind,src=" + executable + ",dst=" + opsHelper + ",readonly",
+		"--env", "GOMAXPROCS=1", "--env", fmt.Sprintf("GOMEMLIMIT=%dMiB", goMemoryMiB), "--mount", "type=bind,src=" + executable + ",dst=" + opsHelper + ",readonly",
 		"--detach", "--name", platform.WorkspaceName, "--label", opsLabel + "=" + owner, "--label", planLabel + "=" + plan.digest,
 		"--mount", "type=bind,src=" + socket + ",dst=" + indexSocket + ",readonly",
 	}

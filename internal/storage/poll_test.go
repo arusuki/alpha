@@ -45,7 +45,7 @@ func pollRoots(t *testing.T, a *tallyIndex, samples map[string]tallySample) {
 
 func TestStablePollDoesNotPublishAndRetriesFailures(t *testing.T) {
 	a := newTally()
-	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}, {path: "/layer", alias: "/mnt/l", kind: "镜像层"}})
+	a.start([]diskResource{{path: "/data", alias: "/mnt/d", id: "a"}, {path: "/layer", alias: "/mnt/l", kind: resourceImageLayer}})
 	s := map[string]tallySample{"/mnt/d": {Dirs: map[string]uint64{"files": 1}}, "/mnt/d/files": {Direct: 4096}, "/mnt/l": {Issue: scanRead}}
 	pollRoots(t, a, s)
 	s["/mnt/l"] = tallySample{Direct: 512}

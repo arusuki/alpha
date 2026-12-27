@@ -26,7 +26,7 @@ const workspaceRoute = "/api/storage/workspace"
 type workspaceDocker struct {
 	t                 *testing.T
 	owner, id, digest string
-	memory            string
+	memory            int
 	usagePaths        []string
 	listener          net.Conn
 	starts, stops     int
@@ -70,8 +70,9 @@ func (d *workspaceDocker) run(_ context.Context, args []string, _ int) (string, 
 		if d.id != "" {
 			d.t.Fatal("second ops container created")
 		}
+		checkWorkspaceLimits(d.t, args, d.memory)
 		cmd := strings.Join(args, " ")
-		for _, flag := range []string{"--name " + platform.WorkspaceName, "--pull never", "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--memory " + d.memory, "GOMEMLIMIT=80MiB", "--entrypoint " + opsHelper, platform.WorkspaceImage() + " workspace-helper index"} {
+		for _, flag := range []string{"--name " + platform.WorkspaceName, "--pull never", "--read-only", "--network none", "--cap-drop ALL", "--rm", "--cpus 0.25", "--entrypoint " + opsHelper, platform.WorkspaceImage() + " workspace-helper index"} {
 			if !strings.Contains(cmd, flag) {
 				d.t.Fatalf("missing %s: %s", flag, cmd)
 			}
@@ -136,7 +137,7 @@ func workspacePlatform(t *testing.T) (*testPlatform, *workspaceDocker) {
 	p.Login(true, "administrator", "A-test-password-123")
 
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	d := &workspaceDocker{t: t, memory: "128m", ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
+	d := &workspaceDocker{t: t, memory: 128, ids: []string{a, b}, names: map[string]string{a: "train", b: "dev"}, started: map[string]string{a: "first", b: "first"}}
 	p.api.workspaceNode.run = d.run
 	return p, d
 }
@@ -399,7 +400,7 @@ func checkHostMounts(t *testing.T, ctx context.Context, node *nodeWorkspace, s *
 		t.Fatal("configured file repeated in parent or missing")
 	}
 	for _, r := range s.resources {
-		if r.kind != "宿主路径" || r.alias == "" {
+		if r.kind != resourceHostPath || r.alias == "" {
 			continue
 		}
 		if !strings.HasPrefix(r.alias, "/opt/alpha-usage/") {

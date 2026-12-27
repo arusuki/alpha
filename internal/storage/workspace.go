@@ -18,10 +18,14 @@ import (
 )
 
 type nodeWorkspace struct {
-	run       dockerCommand
+	run     dockerCommand
+	current atomic.Pointer[workspaceSession]
+	indexes workerIndexes
+
 	lifecycle sync.Mutex
-	current   atomic.Pointer[workspaceSession]
-	indexes   workerIndexes
+	busy      chan struct{}
+	opCancel  context.CancelFunc
+	closed    chan struct{}
 	cancel    context.CancelFunc
 	stopped   chan struct{}
 }
@@ -83,7 +87,7 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 	case "recheck":
 		return h.recheck(q)
 	case "poll":
-		return h.configurePoll(q)
+		return h.configurePoll(r.Context(), q)
 	case "usage":
 		return h.usageQuery(r.Context(), q, "")
 	case "list":
@@ -116,13 +120,16 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 }
 
 func (h *Handler) manageWorkspace(ctx context.Context, actor string, q workspaceRequest) (int, *workspaceSession, error) {
+	node := &h.workspaceNode
+	ctx, err := node.acquireLifecycle(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer node.releaseLifecycle()
 	owner, err := h.db.CheckMode("worker")
 	if err != nil {
 		return 0, nil, err
 	}
-	node := &h.workspaceNode
-	node.lifecycle.Lock()
-	defer node.lifecycle.Unlock()
 	if current := node.current.Load(); q.Action == "start" && current != nil && node.indexes.connected(current.Session) {
 		return 200, current, nil
 	}
@@ -190,13 +197,13 @@ func (node *nodeWorkspace) remember(s *workspaceSession, plan workspacePlan) {
 
 func (h *Handler) stopWorkspace(ctx context.Context, actor string, s *workspaceSession) error {
 	node := &h.workspaceNode
+	node.current.Store(nil)
 	if conn := node.indexes.detach(); conn != nil {
 		defer conn.Close()
 	}
 	if _, err := node.docker(ctx, "rm", "-f", s.Session); err != nil && !strings.Contains(err.Error(), "No such container") {
 		return httpapi.NewError(409, "关闭节点采集容器失败："+err.Error())
 	}
-	node.current.Store(nil)
 	return h.db.Audit(actor, "storage.workspace.close", s.Session)
 }
 

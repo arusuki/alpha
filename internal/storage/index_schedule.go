@@ -25,22 +25,20 @@ type scanJob struct {
 	due            time.Time
 	readers        int
 	running, again bool
-	sample         tallySample
 }
 
 type scanLane struct {
-	object                *fileKey
-	issues                [len(scanReasons)]int
-	vanished              int
-	busy                  int
-	files                 map[fileKey]*usageLink
-	dirty, image, browser bool
-	revision              uint64
-	queue                 []*usageDir
+	object         *fileKey
+	issues         [len(scanReasons)]int
+	vanished       int
+	busy           int
+	files          map[fileKey]*usageLink
+	image, browser bool
+	revision       uint64
+	queue          []*usageDir
 }
 
 func (l *scanLane) mark() {
-	l.dirty = true
 	l.revision++
 }
 
@@ -82,7 +80,7 @@ func (a *tallyIndex) path(slot int, j *scanJob) tallyPath {
 		}
 		p.Skip = a.exclude[filepath.Join(a.byAlias[p.Alias], p.Path)]
 	}
-	p.Resume, p.Slot = j.sample.More, slot
+	p.Resume, p.Slot = a.partials[slot].More, slot
 	a.slots[slot] = j
 	a.flight = append(a.flight, slot)
 	return p
@@ -92,11 +90,7 @@ func (a *tallyIndex) path(slot int, j *scanJob) tallyPath {
 // restart its unpublished listing from the beginning on the new connection.
 func (a *tallyIndex) interrupt() {
 	a.flight = nil
-	for _, j := range a.slots {
-		if j != nil {
-			j.sample = tallySample{}
-		}
-	}
+	clear(a.partials[:])
 	for _, idx := range a.views {
 		idx.endSession()
 	}
@@ -180,12 +174,11 @@ func (a *tallyIndex) delay(now time.Time) time.Duration {
 	return max(scanPause, due.Sub(now))
 }
 
-func (j *scanJob) merge(s tallySample) {
-	if !j.sample.More {
-		j.sample = s
+func (prev *tallySample) merge(s tallySample) {
+	if !prev.More {
+		*prev = s
 		return
 	}
-	prev := &j.sample
 	prev.Direct += s.Direct
 	if prev.Issue == scanOK || s.Issue == scanGone {
 		prev.Issue = s.Issue
@@ -235,23 +228,25 @@ func (a *tallyIndex) complete(samples []tallySample) bool {
 		if j.dir != nil && !j.dir.lane.browser {
 			a.cycle.fragments++
 		}
-		j.merge(samples[i])
-		if j.sample.More {
+		partial := &a.partials[slot]
+		partial.merge(samples[i])
+		if partial.More {
 			continue
 		}
+		sample := *partial
+		*partial = tallySample{}
 		a.slots[slot] = nil
 		if j.view != nil {
-			j.view.refresh(j)
+			j.view.refresh(j, sample)
 		} else {
 			lane := j.dir.lane
 			lane.busy--
 			before := lane.revision
-			a.update(j.dir, j.sample)
+			a.update(j.dir, sample)
 			if !lane.browser && lane.revision != before {
 				changed = true
 			}
 		}
-		j.sample = tallySample{}
 	}
 	a.pause = batchPause(time.Since(a.sent), samples)
 	a.flight = nil

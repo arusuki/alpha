@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,16 +82,22 @@ func savePollInterval(dir string, minutes int) error {
 	return os.Rename(f.Name(), filepath.Join(dir, pollConfig))
 }
 
-func (h *Handler) configurePoll(q workspaceRequest) (int, any, error) {
+func (h *Handler) configurePoll(ctx context.Context, q workspaceRequest) (int, any, error) {
 	if !pollMinutes(q.Interval) || q != (workspaceRequest{Action: "poll", Session: q.Session, Interval: q.Interval}) {
 		return 0, nil, httpapi.NewError(400, "同步周期应为 5 到 240 分钟，步长为 5 分钟")
 	}
 	node := &h.workspaceNode
-	node.lifecycle.Lock()
-	defer node.lifecycle.Unlock()
+	ctx, err := node.acquireLifecycle(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer node.releaseLifecycle()
 	pool := &node.indexes
 	if !pool.connected(q.Session) {
 		return 0, nil, httpapi.NewError(409, "节点挂载已更新，请重新连接")
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
 	}
 	if err := savePollInterval(h.db.Directory, q.Interval); err != nil {
 		return 0, nil, err

@@ -66,6 +66,7 @@ type tallyIndex struct {
 	charges  linkCharges
 	lanes    []*scanLane
 	slots    [cursorCount]*scanJob
+	partials [cursorCount]tallySample
 	cursor   int
 	views    []*mountIndex
 	viewTurn int
@@ -145,13 +146,13 @@ func (a *tallyIndex) start(resources []diskResource) {
 		}
 	}
 	for _, r := range resources {
-		if r.kind == "宿主路径" && r.alias == "" && a.roots[r.path] == nil {
+		if r.kind == resourceHostPath && r.alias == "" && a.roots[r.path] == nil {
 			parent := filepath.Dir(r.path)
 			a.exclude[parent] = append(a.exclude[parent], filepath.Base(r.path))
 		}
 		if r.id == "" && r.alias != "" && a.roots[r.path] == nil {
 			a.addRoot(r.path, r.alias)
-			a.roots[r.path].lane.image = r.kind == "镜像层"
+			a.roots[r.path].lane.image = r.kind == resourceImageLayer
 		}
 		if r.alias != "" && r.object != (fileKey{}) {
 			object := r.object

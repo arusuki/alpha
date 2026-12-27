@@ -112,10 +112,10 @@ func (d *usageDisk) unmounted(r diskResource, admin bool) {
 		r.issue = scanMount
 	}
 	d.addReason(scanReasons[r.issue], 1)
-	if r.kind == "宿主路径" {
-		d.Unavailable = append(d.Unavailable, r.kind+" · "+r.charge.name)
+	if r.kind == resourceHostPath {
+		d.Unavailable = append(d.Unavailable, r.kind.label()+" · "+r.charge.name)
 	} else if r.id != "" {
-		d.Unavailable = append(d.Unavailable, r.kind+" · "+r.id[:min(8, len(r.id))])
+		d.Unavailable = append(d.Unavailable, r.kind.label()+" · "+r.id[:min(8, len(r.id))])
 	}
 }
 
@@ -154,7 +154,7 @@ func (b *attribution) references(path string) []diskResource {
 			break
 		}
 		for _, outer := range b.refs[p] {
-			if outer.mount == refs[0].mount && outer.kind != "宿主路径" {
+			if outer.mount == refs[0].mount && outer.kind != resourceHostPath {
 				refs = append(refs, outer)
 			}
 		}
@@ -205,7 +205,7 @@ func (b *attribution) add(refs []diskResource, group sourceGroup, bytes int64, p
 }
 
 func (r diskResource) describe(line usageLine, references int) usageLine {
-	line.Name, line.Source, line.Container = r.kind, r.source, r.id
+	line.Name, line.Source, line.Container = r.kind.label(), r.source, r.id
 	if r.destination != "" {
 		line.Name += " " + r.destination
 	}

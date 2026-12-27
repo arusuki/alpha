@@ -9,12 +9,12 @@ import (
 
 func TestPhysicalAttributionAndPrivacy(t *testing.T) {
 	resources := []diskResource{
-		{path: "/models", alias: "/mnt/one", kind: "挂载", mount: "/", id: "container-a"},
-		{path: "/models", alias: "/mnt/two", kind: "挂载", mount: "/", id: "container-b"},
-		{path: "/models/team", alias: "/mnt/team", kind: "挂载", mount: "/", id: "container-c"},
-		{path: "/image", alias: "/mnt/layer", kind: "镜像层", mount: "/"},
-		{path: "/data/user", alias: "/mnt/user", kind: "挂载", destination: "/private", mount: "/data", id: "container-c"},
-		{path: "/data/other", alias: "/mnt/other", kind: "可写层", mount: "/data", id: "123456789abc"},
+		{path: "/models", alias: "/mnt/one", kind: resourceMount, mount: "/", id: "container-a"},
+		{path: "/models", alias: "/mnt/two", kind: resourceMount, mount: "/", id: "container-b"},
+		{path: "/models/team", alias: "/mnt/team", kind: resourceMount, mount: "/", id: "container-c"},
+		{path: "/image", alias: "/mnt/layer", kind: resourceImageLayer, mount: "/"},
+		{path: "/data/user", alias: "/mnt/user", kind: resourceMount, destination: "/private", mount: "/data", id: "container-c"},
+		{path: "/data/other", alias: "/mnt/other", kind: resourceWritableLayer, mount: "/data", id: "123456789abc"},
 	}
 	a := newTally()
 	a.start(resources)
@@ -92,8 +92,8 @@ func TestNestedMountDoesNotShareAcrossPartitions(t *testing.T) {
 
 func TestTallyRoundsAndHardLinkOwnership(t *testing.T) {
 	r := []diskResource{
-		{path: "/a", alias: "/mnt/a", kind: "可写层", mount: "/", id: "a"},
-		{path: "/b", alias: "/mnt/b", kind: "日志及容器数据", mount: "/", id: "b"},
+		{path: "/a", alias: "/mnt/a", kind: resourceWritableLayer, mount: "/", id: "a"},
+		{path: "/b", alias: "/mnt/b", kind: resourceContainerLog, mount: "/", id: "b"},
 	}
 	a := newTally()
 	a.start(r)
@@ -167,6 +167,32 @@ func TestVisibleLinksAcrossFoldAndPhysicalRoots(t *testing.T) {
 	idx.rollup(root)
 	if idx.tree.root.total != 4096 || idx.tree.find("x").total != 0 {
 		t.Fatal("visible file charged twice")
+	}
+}
+
+func TestRollupUpdatesEachViewOfSharedSource(t *testing.T) {
+	a := newTally()
+	a.addBrowserRoot("/data", "/mnt/data")
+	root := a.roots["/data"]
+	a.update(root, tallySample{Dirs: map[string]uint64{"sub": 7}})
+	views := []*mountIndex{newMountIndex(), newMountIndex()}
+	for _, idx := range views {
+		refreshTestPage(idx, "", diskStat{Name: "sub", Kind: "directory", Inode: 7})
+		idx.rollup(root)
+	}
+	for _, size := range []int64{4096, 512} {
+		a.update(root.children["sub"], tallySample{Direct: size})
+		for i, idx := range views {
+			idx.rollup(root)
+			if got := idx.tree.root.total; got != size {
+				t.Fatalf("view %d has %d bytes, want %d", i, got, size)
+			}
+			revision := idx.tree.revision
+			idx.rollup(root)
+			if idx.tree.revision != revision {
+				t.Fatal("unchanged lane triggered another rollup")
+			}
+		}
 	}
 }
 

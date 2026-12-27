@@ -1,8 +1,10 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"encoding/gob"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +18,47 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestListWorkspaceEntryKinds(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("file", filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	var out bytes.Buffer
+	if err := listWorkspace(dir, "", 0, &out); err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Entries []struct {
+			Name, Kind string
+			Allocated  *int64
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"dir": "directory", "file": "file", "link": "symlink"}
+	for _, row := range page.Entries {
+		if row.Kind != want[row.Name] || (row.Allocated != nil) != (row.Kind == "file") {
+			t.Fatal(row)
+		}
+		delete(want, row.Name)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing entries", want)
+	}
+}
 
 // Drive the real helper one fragment at a time. All mounts, the helper name
 // and its control socket belong exclusively to this fixture.

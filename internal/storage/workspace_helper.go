@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -113,18 +112,12 @@ func listWorkspace(dir *os.File, path string, offset int, out io.Writer) error {
 	for _, name := range names[:min(100, len(names))] {
 		row := object{}
 		kind := "unavailable"
-		var st syscall.Stat_t
-		if err := syscall.Lstat(fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), name), &st); err == nil {
+		var st unix.Stat_t
+		if err := unix.Fstatat(int(dir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
 			row["mtime"] = st.Mtim.Sec
-			switch st.Mode & syscall.S_IFMT {
-			case syscall.S_IFDIR:
-				kind = "directory"
-			case syscall.S_IFREG:
-				kind, row["allocated"] = "file", st.Blocks*512
-			case syscall.S_IFLNK:
-				kind = "symlink"
-			default:
-				kind = "other"
+			kind = entryKind(&st)
+			if kind == "file" {
+				row["allocated"] = st.Blocks * 512
 			}
 		}
 		row["name"], row["kind"] = browserName(path, name, kind)

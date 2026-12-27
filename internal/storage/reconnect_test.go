@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,7 +160,32 @@ func TestInterruptedLinkResumesOnlyMatchingPlan(t *testing.T) {
 	}
 }
 
+var workspaceLimits = map[int]string{
+	128:        "GOMEMLIMIT=80MiB",
+	256:        "GOMEMLIMIT=160MiB",
+	768:        "GOMEMLIMIT=480MiB",
+	1024:       "GOMEMLIMIT=640MiB",
+	1536:       "GOMEMLIMIT=960MiB",
+	2147483647: "GOMEMLIMIT=1342177279MiB",
+}
+
+func checkWorkspaceLimits(t *testing.T, args []string, memoryMiB int) {
+	t.Helper()
+	memory := slices.Index(args, "--memory")
+	limit := slices.Index(args, workspaceLimits[memoryMiB])
+	if memory < 0 || memory+1 >= len(args) || args[memory+1] != fmt.Sprintf("%dm", memoryMiB) || limit < 1 || args[limit-1] != "--env" {
+		t.Fatalf("wrong limits for %d MiB: %q", memoryMiB, args)
+	}
+}
+
 func TestWorkspaceMemorySettings(t *testing.T) {
+	for mib := range workspaceLimits {
+		args, err := (workspacePlan{memoryMiB: mib}).runArgs("worker", "/tmp/worker.sock")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkWorkspaceLimits(t, args, mib)
+	}
 	p, d := workspacePlatform(t)
 	dir := p.api.db.Directory
 	for _, invalid := range []string{"", "0", "127", "-1", "1024m", "1024.5", "2147483648"} {
@@ -173,7 +199,7 @@ func TestWorkspaceMemorySettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, memoryConfig), []byte("1024\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	d.memory = "1024m"
+	d.memory = 1024
 	p.Expect(201, "POST", workspaceRoute, object{"action": "open"}, nil)
 	if err := os.WriteFile(filepath.Join(dir, memoryConfig), []byte("1536"), 0o600); err != nil {
 		t.Fatal(err)
@@ -181,7 +207,7 @@ func TestWorkspaceMemorySettings(t *testing.T) {
 	if changed := p.Expect(200, "POST", workspaceRoute, object{"action": "open"}, nil); changed["changed"] != true {
 		t.Fatal("missing plan change")
 	}
-	d.memory = "1536m"
+	d.memory = 1536
 	p.Expect(201, "POST", workspaceRoute, object{"action": "sync", "session": d.id}, nil)
 }
 

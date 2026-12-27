@@ -24,10 +24,10 @@ func TestExactHostRuleReusesContainerMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	targets := []workspaceTarget{
-		{ID: "old", stopped: true, resources: []diskResource{{path: common, kind: "挂载", destination: "/old"}}},
+		{ID: "old", stopped: true, resources: []diskResource{{path: common, kind: resourceMount, destination: "/old"}}},
 		{
 			ID: "active", Sources: []workspaceSource{{"/workspace", "/mnt/active/workspace", common}},
-			resources: []diskResource{{path: common, kind: "挂载", destination: "/workspace"}},
+			resources: []diskResource{{path: common, kind: resourceMount, destination: "/workspace"}},
 		},
 	}
 	host := sourceGroup{"host", "公共工具"}
@@ -76,7 +76,7 @@ func TestOpenPreservesPhysicalOnlyPass(t *testing.T) {
 		t.Run(fmt.Sprintf("stopped=%t", stopped), func(t *testing.T) {
 			p, d := workspacePlatform(t)
 			root := t.TempDir()
-			d.memory = "768m"
+			d.memory = 768
 			d.ids = nil
 			d.usagePaths = []string{root}
 			id := strings.Repeat("a", 64)
@@ -151,12 +151,15 @@ func TestHostRuleScopeAndUnverifiedMount(t *testing.T) {
 	}
 	disks := []Filesystem{{Mount: root, Used: 1024}}
 	fallback := sourceGroup{"group", "原容器"}
-	for _, rule := range []struct{ kind, path, charge string }{
-		{"挂载", public, "owner"},
-		{"挂载", public, "group"},
-		{"挂载", filepath.Join(public, "child"), "host"},
-		{"可写层", public, "host"},
-		{"日志及容器数据", public, "host"},
+	for _, rule := range []struct {
+		kind         resourceKind
+		path, charge string
+	}{
+		{resourceMount, public, "owner"},
+		{resourceMount, public, "group"},
+		{resourceMount, filepath.Join(public, "child"), "host"},
+		{resourceWritableLayer, public, "host"},
+		{resourceContainerLog, public, "host"},
 	} {
 		plan := workspacePlan{targets: []workspaceTarget{{ID: "id", resources: []diskResource{{kind: rule.kind, path: public}}}}}
 		plan.prepareMounts(disks, attributionRules{"id": fallback, rule.path: {rule.charge, "不生效"}})
@@ -166,7 +169,7 @@ func TestHostRuleScopeAndUnverifiedMount(t *testing.T) {
 	}
 	check := func(path, reason string) {
 		t.Helper()
-		plan := workspacePlan{targets: []workspaceTarget{{ID: "id", resources: []diskResource{{kind: "挂载", path: path}, {kind: "挂载", path: path}}}}}
+		plan := workspacePlan{targets: []workspaceTarget{{ID: "id", resources: []diskResource{{kind: resourceMount, path: path}, {kind: resourceMount, path: path}}}}}
 		plan.prepareMounts(disks, attributionRules{"id": fallback, path: {"host", "公共工具"}})
 		if len(plan.mounts) != 1 || len(plan.resources) != 3 || plan.resources[0].charge != fallback || plan.resources[1].charge != fallback {
 			t.Fatal("unverified host rule displaced a Docker mount", plan)

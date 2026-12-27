@@ -8,7 +8,7 @@ import (
 )
 
 func refreshTestPage(idx *mountIndex, path string, entries ...diskStat) {
-	idx.refresh(&scanJob{view: idx, path: path, sample: tallySample{Entries: entries}})
+	idx.refresh(&scanJob{view: idx, path: path}, tallySample{Entries: entries})
 }
 
 func TestIndexesSharedByWorkerNotSession(t *testing.T) {
@@ -53,13 +53,13 @@ func TestTreeIncrementalHardLinksAndMoves(t *testing.T) {
 	}
 	untouched := idx.version("c")
 	changed := idx.version("a")
-	j := &scanJob{path: "b", view: idx}
-	j.merge(tallySample{More: true, Entries: []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 4096}}})
+	var sample tallySample
+	sample.merge(tallySample{More: true, Entries: []diskStat{{Name: "link", Kind: "file", Inode: 5, Bytes: 4096}}})
 	if tree.root.total != 512 {
 		t.Fatal("partial write")
 	}
-	j.merge(tallySample{})
-	idx.refresh(j)
+	sample.merge(tallySample{})
+	idx.refresh(&scanJob{path: "b", view: idx}, sample)
 	if tree.root.total != 4096 || idx.version("c") != untouched || idx.version("a") == changed {
 		t.Fatal(tree.root)
 	}

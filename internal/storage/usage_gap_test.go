@@ -76,7 +76,7 @@ func TestVanishedQueuedDirectoryReleasesLinksAndGaps(t *testing.T) {
 func TestRootLossIsAGapAndReasonsArePrivate(t *testing.T) {
 	s := &workspaceSession{Changed: true, resources: []diskResource{
 		{path: "/private/root", alias: "/mnt/root", mount: "/", id: "a"},
-		{path: "/private/other", mount: "/", kind: "宿主路径", charge: sourceGroup{"host", "隐私标签"}, issue: scanAccess},
+		{path: "/private/other", mount: "/", kind: resourceHostPath, charge: sourceGroup{"host", "隐私标签"}, issue: scanAccess},
 		{path: "/private/old", mount: "/", missing: true},
 	}}
 	a := newTally()
@@ -135,11 +135,11 @@ func TestVanishedBrowserPagePreservesSurvivingLink(t *testing.T) {
 	for _, name := range []string{"x", "y"} {
 		refreshTestPage(idx, name, diskStat{Name: "copy", Kind: "file", Device: 1, Inode: 4, Bytes: 512})
 	}
-	idx.refresh(&scanJob{path: "x", sample: tallySample{Issue: scanGone}})
+	idx.refresh(&scanJob{path: "x"}, tallySample{Issue: scanGone})
 	if idx.tree.find("x") != nil || idx.tree.find("y").total != 512 || idx.tree.root.total != 512 || idx.tree.root.errors != 0 {
 		t.Fatal("stale browser page or missing credit")
 	}
-	idx.refresh(&scanJob{sample: tallySample{Issue: scanMount}})
+	idx.refresh(&scanJob{}, tallySample{Issue: scanMount})
 	if idx.ready || idx.failure == "" {
 		t.Fatal("missing mount reported as an empty listing")
 	}
@@ -172,10 +172,10 @@ func TestScanIssuesAndPathBoundaries(t *testing.T) {
 	if _, kind := browserName("", "raw-\xff", "directory"); kind != "unavailable" {
 		t.Fatal("invalid UTF-8 name was navigable")
 	}
-	j := scanJob{}
-	j.merge(tallySample{Issue: scanAccess, More: true})
-	j.merge(tallySample{Direct: 123})
-	if j.sample.Issue != scanAccess || batchPause(time.Millisecond, []tallySample{j.sample}) != scanPause {
+	var sample tallySample
+	sample.merge(tallySample{Issue: scanAccess, More: true})
+	sample.merge(tallySample{Direct: 123})
+	if sample.Issue != scanAccess || batchPause(time.Millisecond, []tallySample{sample}) != scanPause {
 		t.Fatal("partial failure was masked")
 	}
 }
