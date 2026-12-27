@@ -120,11 +120,14 @@ func RedactDownload(text, proxy, token string) string {
 		if addr == "" {
 			continue
 		}
-		text = strings.ReplaceAll(text, addr, "[redacted]")
 		u, err := url.Parse(addr)
 		if err != nil || u.User == nil {
+			if err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https") || strings.Contains(addr, "@") {
+				text = strings.ReplaceAll(text, addr, "[redacted]")
+			}
 			continue
 		}
+		text = strings.ReplaceAll(text, addr, "[redacted]")
 		password, _ := u.User.Password()
 		_, encoded, _ := strings.Cut(u.User.String(), ":")
 		for _, value := range []string{u.Redacted(), u.User.String(), u.User.Username() + ":" + password, encoded, password} {

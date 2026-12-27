@@ -81,6 +81,7 @@ $('updateSettingsForm').addEventListener('submit',async e=>{
   if(seq!==epoch)return;
   revision=data.revision;
   if(target()==='control')tokenRevision=data.revision;
+  $('updateProxy').value=data.config.http_proxy||'';
   $('updateSecret').value='';
   $('updateClearSecret').checked=false;
   $('updateSecretState').textContent=data.config.has_webhook_secret?'已保存 Secret；留空保留':'尚未启用 webhook';

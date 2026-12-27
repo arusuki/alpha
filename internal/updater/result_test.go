@@ -174,4 +174,10 @@ func TestDownloadOutputRedactsAcrossWrites(t *testing.T) {
 			}
 		}
 	}
+	if got := RedactDownload("invalid --http-proxy", "invalid", ""); got != "invalid --http-proxy" {
+		t.Fatalf("non-URL proxy corrupted error text: %q", got)
+	}
+	if got := RedactDownload("bad proxy: http://u:p%zz@host:8080", "http://u:p%zz@host:8080", ""); got != "bad proxy: [redacted]" {
+		t.Fatalf("malformed credentialed proxy leaked: %q", got)
+	}
 }

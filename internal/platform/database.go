@@ -40,16 +40,16 @@ func RandomHex(n int) string {
 // OpenDatabase initializes a new database or upgrades a stopped service.
 func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
 	directory = fsutil.Canonical(directory)
-	conn, err := connectDatabase(directory, false)
+	db, err := connectDatabase(directory, false)
 	if err != nil {
 		return nil, err
 	}
-	db := &Database{SQL: conn, Directory: directory}
+	handle := &Database{SQL: db, Directory: directory}
 	var version int
-	if err = conn.QueryRow("PRAGMA user_version").Scan(&version); err == nil {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err == nil {
 		switch version {
 		case 0:
-			err = db.Transaction(func(tx *sql.Tx) error {
+			err = handle.Transaction(func(tx *sql.Tx) error {
 				if err := installPlatform(tx); err != nil || initialize == nil {
 					return err
 				}
@@ -57,38 +57,38 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 			})
 		case DatabaseVersion:
 		default:
-			err = upgradeOnStartup(db)
+			err = upgradeOnStartup(handle)
 		}
 	}
 	if err == nil {
 		err = os.Chmod(filepath.Join(directory, "platform.sqlite3"), 0o600)
 	}
 	if err != nil {
-		conn.Close()
+		db.Close()
 		return nil, err
 	}
-	return db, nil
+	return &Database{db, directory}, nil
 }
 
 // CreateDatabase initializes a new file exclusively, never an existing database.
 func CreateDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
 	directory = fsutil.Canonical(directory)
-	conn, err := connectDatabase(directory, true)
+	db, err := connectDatabase(directory, true)
 	if err != nil {
 		return nil, err
 	}
-	db := &Database{SQL: conn, Directory: directory}
-	err = db.Transaction(func(tx *sql.Tx) error {
+	handle := &Database{SQL: db, Directory: directory}
+	err = handle.Transaction(func(tx *sql.Tx) error {
 		if err := installPlatform(tx); err != nil || initialize == nil {
 			return err
 		}
 		return initialize(tx)
 	})
 	if err != nil {
-		conn.Close()
+		db.Close()
 		return nil, err
 	}
-	return db, nil
+	return handle, nil
 }
 
 func connectDatabase(directory string, createOnly bool) (*sql.DB, error) {
@@ -116,7 +116,7 @@ func connectDatabase(directory string, createOnly bool) (*sql.DB, error) {
 
 func installPlatform(tx *sql.Tx) error {
 	var empty bool
-	if err := tx.QueryRow("SELECT user_version=0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&empty); err != nil {
+	if err := tx.QueryRow("SELECT user_version=0 AND NOT EXISTS (SELECT 1 FROM sqlite_master) FROM pragma_user_version").Scan(&empty); err != nil {
 		return err
 	}
 	if !empty {
