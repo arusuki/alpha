@@ -171,7 +171,11 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             delayed = []
             page.route(url + '/cluster.js', lambda route: delayed.append(route), times=1)
             page.goto(url + '/nodes/' + first['id'] + '/', wait_until='commit')
-            page.wait_for_function('typeof showAuth === "function"')
+            for _ in range(100):
+                if page.evaluate('typeof showAuth === "function"'):
+                    break
+                page.wait_for_timeout(25)
+            assert page.evaluate('typeof showAuth === "function"')
             page.wait_for_timeout(500)
             assert delayed
             delayed[0].continue_()
