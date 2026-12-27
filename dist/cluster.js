@@ -11,8 +11,12 @@ $('platformNav').addEventListener('click',e=>{if(e.target.closest('[data-page]')
 $('platformNav').addEventListener('keydown',e=>{
   if(e.key==='Escape'&&menu.getAttribute('aria-expanded')==='true'){collapseMenu();menu.focus();}
 });
-function configure(){
+function configure(back){
   const central=!platform.nodeID;
+  if(central&&back?.account===platform.user.id&&back?.role===platform.user.role&&window.location.hash==='#allocations'){
+    allocations.reset(back);
+    state.returnToMember=back;
+  }
   document.body.classList.toggle('control-room',central);
   document.querySelectorAll('[data-control-only]').forEach(e=>e.hidden=!central);
   document.querySelectorAll('.platform-nav [data-page]').forEach(e=>{
@@ -77,8 +81,7 @@ function knownDisk(d){
   return Number.isFinite(d.total)&&d.total>0&&Number.isFinite(d.used)&&d.used>=0&&d.used<=d.total;
 }
 function diskPressure(d){
-  const ratio=knownDisk(d)?d.used/d.total:0;
-  return ratio>=.9?2:ratio>=.8?1:0;
+  return knownDisk(d)?DiskCapacity.pressure(d):'normal';
 }
 function availableDisk(d){
   return Number.isFinite(d.available)&&d.available>=0&&d.available<=d.total?`可用 ${fmt(d.available)}`:'';
@@ -90,24 +93,25 @@ function diskUsage(d){
 function nodeDisk(d){
   const mount=esc(d.mount);
   if(!knownDisk(d))return `<span class="node-disk"><code>${mount}</code><small>容量未知</small></span>`;
-  const percent=(100*d.used/d.total).toFixed(1),pressure=diskPressure(d);
+  const percent=DiskCapacity.roundedPercent(d.used,d.total).toFixed(1),pressure=diskPressure(d);
   const available=availableDisk(d);
   const usage=diskUsage(d);
-  return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${['normal','elevated','high'][pressure]}">
+  return `<span class="node-disk" title="${mount} · ${usage}" data-pressure="${pressure}">
     <code>${mount}</code>
     <span class="node-disk-track" role="meter" aria-label="${mount} 磁盘占用"
       aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${usage}">
-      <i style="width:${percent}%"></i>
+      <i style="width:${DiskCapacity.percent(d.used,d.total)}%"></i>
     </span>
-    <b>${pressure===2?'! ':''}${percent}%</b>
-    ${pressure&&available?`<small class="node-free">${available}</small>`:''}
+    <b>${pressure==='high'?'! ':''}${DiskCapacity.percentLabel(d.used,d.total,true)}</b>
+    ${pressure!=='normal'&&available?`<small class="node-free">${available}</small>`:''}
   </span>`;
 }
 function renderNodeDisks(n,disks){
   if(!disks.length)return '<span class="node-missing">分区未知</span>';
-  const primary=disks.filter(d=>!/^\/boot(?:\/|$)/.test(d.mount)||diskPressure(d));
+  const primary=disks.filter(d=>!/^\/boot(?:\/|$)/.test(d.mount)||diskPressure(d)!=='normal');
   const shown=primary.length?primary:[...disks];
-  shown.sort((a,b)=>diskPressure(b)-diskPressure(a));
+  const priority={normal:0,elevated:1,high:2};
+  shown.sort((a,b)=>priority[diskPressure(b)]-priority[diskPressure(a)]);
   const rows=shown.slice(0,3).map(nodeDisk).join('');
   const more=shown.length>3?`<small>另有 ${disks.length-3} 个分区</small>`:'';
   return `<section class="node-disks" aria-label="当前磁盘占用">
@@ -121,16 +125,22 @@ function nodeGpuCard(node,d,unknown){
   const title=esc(`GPU ${d.index} · ${d.name} · ${status}${owners}`);
   const valid=n=>Number.isFinite(n)&&n>=0;
   const used=d.memory_used_mib,total=d.memory_total_mib;
-  const memory=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
+  const known=state!=='unknown'&&valid(used)&&valid(total)&&used<=total&&total>0;
+  const memory=known?`${fmt(used*1048576)} / ${fmt(total*1048576)}`:'未知';
+  const ratio=known?(total-used)/total:0;
+  const left=known?((total-used)/1024).toFixed(1):'—';
   const id=esc(node.id),key=esc(node.id+':'+d.uuid);
   const href=`data-open-node="${id}" href="/nodes/${id}/?gpu=${esc(d.index)}#gpus"`;
   return `<span class="node-gpu-cell">
     <a class="node-gpu-icon gpu-occupancy" data-node-gpu="${key}" data-state="${esc(state)}"
-      ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}">${esc(d.index)}</a>
+      ${href} aria-label="${title}" aria-describedby="gpu-memory-${key}"><span class="port-id">${esc(d.index)}</span>
+      <span class="port-meter" aria-hidden="true" data-unknown="${!known}"><i style="--free:${ratio*100}%"></i></span>
+      <span class="port-value">${left}</span><i class="port-led" aria-hidden="true"></i>
+    </a>
     <span class="node-gpu-info">
       <strong>GPU ${esc(d.index)} · ${esc(d.name)}</strong>
       <span>${esc(status+owners)}</span>
-      <span id="gpu-memory-${key}">显存 ${memory}</span>
+      <span id="gpu-memory-${key}">显存 ${memory}${known?' · 剩余 '+left+' GiB':''}</span>
       <a ${href} data-node-gpu-more="${key}">查看 GPU ${esc(d.index)} ↗</a>
     </span>
   </span>`;
@@ -138,10 +148,12 @@ function nodeGpuCard(node,d,unknown){
 function renderNodeGPUs(n){
   const {devices,unavailable:unknown,note}=GPUUI.view(n.inventory.gpu,state.refreshFailed?'刷新失败，状态待确认':!n.online?'节点离线':'');
   const busy=devices.filter(d=>d.state==='busy').length;
-  const summary=unknown?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU';
+  const summary=unknown||devices.some(d=>d.state==='unknown')?'状态未知':devices.length?`${busy} / ${devices.length} 使用中`:'未检测到 GPU';
   const icons=devices.map(d=>nodeGpuCard(n,d,unknown)).join('');
+  const names=new Set(devices.map(d=>d.name.replace(/^NVIDIA /,'')));
+  const model=names.size===1?[...names][0]:names.size?'多种型号':'';
   return `<section class="node-gpus" aria-label="GPU 使用情况">
-    <span class="node-gpu-total"><span class="node-mobile-label">GPU </span>${summary}</span>
+    <span class="device-model">${esc(model)}</span><span class="node-gpu-total">${summary}</span>
     <span class="node-gpu-icons">${icons}</span>${note?`<small>${esc(note)}</small>`:''}
   </section>`;
 }
@@ -175,7 +187,7 @@ function nodeTools(n){
   const open=state.expandedNodes.has(n.id),id=esc(n.id);
   return `<div class="node-tools">${reconnectButton(n)}
     <button class="node-toggle" data-toggle-node="${id}" aria-expanded="${open}" aria-controls="node-extra-${id}" aria-label="${esc(n.name)} 详情">
-      详情 <span aria-hidden="true">›</span>
+      <span aria-hidden="true">›</span>
     </button>
   </div>`;
 }
@@ -242,15 +254,125 @@ function registryNode(n){
 function nodeDirectory(nodes){
   const workers=nodes.filter(n=>n.kind!=='registry');
   const registries=nodes.filter(n=>n.kind==='registry');
-  const heading=`<div class="node-columns worker-grid" aria-hidden="true">
-    <span>计算节点</span><span>容器与使用者</span>
-    <span class="node-color-key">GPU <small class="gpu-occupancy" data-state="idle">空闲</small><small class="gpu-occupancy" data-state="busy">使用中</small></span>
-    <span>磁盘已用</span><span>节点服务</span>
-  </div>`;
-  return (workers.length?`<section class="node-directory" data-flow-group="worker" aria-label="计算节点">${heading}${workers.map(workerNode).join('')}</section>`:'')+
+  return (workers.length?`<section class="node-directory hardware" data-flow-group="worker" aria-label="计算节点">
+      <svg class="flow-canvas" fill="none" aria-hidden="true"></svg>
+      <div class="flow-targets"></div>${workers.map(workerNode).join('')}</section>`:'')+
     (registries.length?`<section class="node-directory" data-flow-group="registry" aria-label="注册入口">${registries.map(registryNode).join('')}</section>`:'');
 }
-function renderNodes(){
+function connectCards(root){
+  const titles={idle:'空闲',busy:'使用中',unknown:'未知'};
+  let observer,selected='',targets=[],entered=false;
+  const wires=new WeakMap();
+  function trace(){
+    const slot=root.querySelector('.node-gpu-icon:focus-visible')||root.querySelector('.node-gpu-cell:hover .node-gpu-icon')||root.querySelector('.node-gpu-cell:focus-within .node-gpu-icon');
+    root.querySelector('.flow-canvas .linked')?.classList.remove('linked');
+    wires.get(slot)?.classList.add('linked');
+  }
+  function draw(){
+    const canvas=root.querySelector('.flow-canvas');
+    if(!canvas?.clientWidth)return;
+    const {width,top}=canvas.getBoundingClientRect();
+    const mid=el=>{const r=el.getBoundingClientRect();return r.top-top+r.height/2;};
+    const grouped=getComputedStyle(canvas).getPropertyValue('--grouped').trim()==='1';
+    const paths=targets.flatMap(({button,ports,bundles},index)=>{
+      const lanes=grouped?bundles:ports;
+      const gap=Math.min(14,(button.offsetHeight-4)/lanes.length);
+      const center=mid(button),offset=grouped?(index-(targets.length-1)/2)*14:0;
+      return lanes.map(({slot,route,members},i)=>{
+        for(const member of members||[slot])wires.set(member,route);
+        const y=mid(slot)+offset,end=center+(i-(lanes.length-1)/2)*gap;
+        return {route,d:`M0 ${y}C${width*.42} ${y} ${width*.55} ${end} ${width} ${end}`};
+      });
+    });
+    for(const {route,d} of paths)for(const path of route.children)path.setAttribute('d',d);
+    trace();
+  }
+  function signal(){
+    const target=targets.find(t=>t.key===selected);
+    if(!target)selected='';
+    root.dataset.signal=selected;
+    for(const t of targets)t.button.setAttribute('aria-pressed',String(t===target));
+    $('gpuSelection').textContent=target?target.summary:'';
+  }
+  function makeTarget(map,key,ports){
+    const hosts=new Map();
+    for(const {slot,route} of ports){
+      const host=slot.closest('.node-card');
+      if(!hosts.has(host)){
+        route.classList.add('bundle');
+        hosts.set(host,{slot:slot.closest('.node-gpu-icons'),route,members:[],labels:[]});
+      }
+      const group=hosts.get(host);
+      group.members.push(slot);
+      group.labels.push('#'+slot.querySelector('.port-id').textContent);
+    }
+    const bundles=[...hosts.values()];
+    for(const group of bundles)group.route.style.setProperty('--count',group.members.length);
+    const label=titles[key];
+    const summary=label+' · '+[...hosts].map(([host,{labels}])=>host.querySelector('h3').textContent+' '+labels.join(' ')).join(' · ');
+    const button=document.createElement('button');
+    button.className='flow-total gpu-occupancy';
+    button.dataset.state=key;
+    button.dataset.highlight=key;
+    button.style.setProperty('--cards',ports.length);
+    button.setAttribute('aria-label',`高亮${label} GPU，共 ${ports.length} 张，分布在 ${hosts.size} 台节点`);
+    button.setAttribute('aria-controls','gpuSelection');
+    if(key==='idle')button.setAttribute('aria-describedby','gpuIdleRule');
+    button.title=`高亮${label} GPU`;
+    button.innerHTML=`<strong>${ports.length}</strong><span>${label}<span> GPU</span></span><small>${hosts.size} 台节点</small>`;
+    button.addEventListener('click',()=>{
+      selected=selected===key?'':key;
+      signal();
+      if(selected)Motion.arrive($('gpuSelection'));
+    });
+    map.querySelector('.flow-targets').append(button);
+    return {key,ports,button,summary,bundles};
+  }
+  function attach(animated){
+    observer?.disconnect();
+    targets=[];
+    const map=root.querySelector('.hardware');
+    const cards=[...root.querySelectorAll('.node-gpu-icon')];
+    if(!map||!cards.length)return signal();
+    const canvas=map.querySelector('.flow-canvas');
+    canvas.innerHTML=cards.map(a=>`<g data-state="${esc(a.dataset.state)}" class="gpu-occupancy"><path/><path class="wire"/></g>`).join('');
+    const ports=cards.map((slot,i)=>{
+      const route=canvas.children[i];
+      for(const event of ['mouseenter','mouseleave','focusin','focusout'])slot.parentElement.addEventListener(event,trace);
+      return {slot,route};
+    });
+    for(const key of Object.keys(titles)){
+      const group=ports.filter(p=>p.slot.dataset.state===key);
+      if(group.length)targets.push(makeTarget(map,key,group));
+    }
+    signal();
+    observer??=new ResizeObserver(draw);
+    observer.observe(map);
+    for(const node of map.querySelectorAll('.node-card,.worker-grid,.flow-total'))observer.observe(node);
+    draw();
+    if(!entered||animated)map.classList.add('map-arrival');
+    entered=true;
+  }
+  $('gpuClear').addEventListener('click',()=>{
+    targets.find(t=>t.key===selected)?.button.focus({preventScroll:true});
+    selected='';
+    signal();
+  });
+  function reset(){observer?.disconnect();selected='';targets=[];entered=false;signal();}
+  return {attach,reset};
+}
+const gpuMap=connectCards($('clusterNodes'));
+function replaceNodes(container,html){
+  const gpu=container.querySelector('.node-gpu-info:hover [data-node-gpu-more]')?.dataset.nodeGpuMore;
+  container.innerHTML=html;
+  if(!gpu)return;
+  const panel=container.querySelector(`[data-node-gpu-more="${CSS.escape(gpu)}"]`)?.parentElement;
+  if(!panel)return;
+  // Keep the replacement reachable until the browser hit-tests the stationary pointer.
+  panel.setAttribute('data-retain','');
+  requestAnimationFrame(()=>panel.removeAttribute('data-retain'));
+}
+function renderNodes(animated=false){
   const data=state.data;if(!data)return;
   for(const n of data.nodes)if(nodeAvailable(n))state.reconnectErrors.delete(n.id);
   const query=$('clusterSearch').value.trim().toLowerCase();
@@ -264,9 +386,10 @@ function renderNodes(){
   const container=$('clusterNodes');
   if(state.nodesHTML===html)return;
   const active=document.activeElement;
-  const keys=['data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
+  const keys=['data-highlight','data-node-gpu','data-node-gpu-more','data-toggle-node','data-node-update','href','data-share-registry','data-reconnect-node','data-edit-node','data-remove-node','data-clear-nodes','data-add-node'];
   const focus=container.contains(active)&&keys.find(attr=>active.hasAttribute(attr));
-  container.innerHTML=html;
+  replaceNodes(container,html);
+  gpuMap.attach(animated);
   state.nodesHTML=html;
   if(focus){
     const target=[...container.querySelectorAll(`[${focus}]`)].find(el=>el.getAttribute(focus)===active.getAttribute(focus));
@@ -416,17 +539,28 @@ function matchingAllocations(member,query){
   });
   return nodes.length?[{...member,nodes,count:nodes.reduce((sum,n)=>sum+n.containers.length,0)}]:[];
 }
-function allocationNode(node,index,commonName){
+function observedTime(stamp){
+  if(!stamp)return '';
+  const time=new Date(stamp);
+  return Number.isFinite(time.getTime())?
+    `<time datetime="${esc(stamp)}">采集 ${esc(time.toLocaleString('zh-CN'))}</time>`:'';
+}
+function allocationNode(node,index,commonName,current){
   const {items,page,pages}=directoryPage(node.containers,index);
-  const id=esc(node.id),name=esc(node.name);
+  const id=esc(node.id),name=esc(node.name),stamp=items[0]?.observed_at;
+  const multiple=node.containers.length>1;
+  const shared=multiple&&stamp&&node.containers.every(c=>c.observed_at===stamp);
+  const direct=!multiple&&items[0]?.managed;
+  const query=direct?`?container=${encodeURIComponent(items[0].id)}`:'';
+  const hint=direct?'查看此容器':'查看节点全部已接管容器';
   const link=`<th scope="rowgroup" rowspan="${items.length}">
-    <a data-open-node="${id}" href="/nodes/${id}/#containers">${name} <span aria-hidden="true">↗</span></a>
-    <small>${node.containers.length} 个容器</small></th>`;
-  return `<tbody class="allocation-node" data-node="${id}" data-page-index="${page}">
+    <a data-open-node="${id}" href="/nodes/${id}/${query}#containers" title="${hint}">${name} <span aria-hidden="true">↗</span></a>
+    <small>${node.containers.length} 个容器</small>${shared?observedTime(stamp):''}</th>`;
+  return `<tbody class="allocation-node${multiple?' multiple':''}" data-node="${id}" data-page-index="${page}" ${current?'data-current':''}>
     ${items.map((c,i)=>`<tr>${i===0?link:''}
       <td>${commonName?'':`<strong>${esc(c.name)}</strong>`}${containerIdentifier(c.id)}</td>
-      <td>${c.managed?'已接管':'Docker'}</td>
-      <td>${containerStatus(c.state)}<small>${esc(c.observed_at?new Date(c.observed_at).toLocaleString('zh-CN'):'')}</small></td>
+      <td>${c.managed?'已接管':'Docker · 未接管'}</td>
+      <td>${containerStatus(c.state)}${shared?'':observedTime(c.observed_at)}</td>
     </tr>`).join('')}
     ${pages===1?'':`<tr class="allocation-pagination"><td colspan="4">
       <nav class="directory-pager" aria-label="${name} 容器分页">
@@ -436,35 +570,99 @@ function allocationNode(node,index,commonName){
       </nav></td></tr>`}
   </tbody>`;
 }
-function allocationState(member){
-  const records=member.nodes.flatMap(n=>n.containers);
+function siteSelector(nodes,current){
+  if(nodes.length<2||nodes.length<=3&&nodes.every(n=>n.containers.length===1))return '';
+  return `<label class="site-choice">节点
+    <select aria-label="切换明细节点">${nodes.map(n=>`
+      <option value="${esc(n.id)}" ${n.id===current?'selected':''}>${esc(n.name)} · ${n.containers.length} 个容器</option>`).join('')}</select>
+  </label>`;
+}
+function allocationState(records){
   if(!records.length)return state.data.partial?'尚未确认':'无容器';
   const running=records.filter(c=>c.state==='running').length;
   if(records.every(c=>c.state===records[0].state))return containerStatus(records[0].state);
   return `<span class="container-state" data-state="mixed">${running} / ${records.length} 运行中</span>`;
 }
-function allocationRow(member,previous,expand){
+const smallMap=window.matchMedia?.('(max-width:540px)');
+smallMap?.addEventListener('change',renderAllocations);
+function allocationAxes(members){
+  const sites=state.data.nodes.filter(n=>n.kind==='worker');
+  const matches=$('allocationSearch').value.trim()&&new Set(members.flatMap(m=>m.nodes.map(n=>n.id)));
+  const candidates=matches?sites.filter(n=>matches.has(n.id)):sites;
+  const size=smallMap?.matches?3:4;
+  const list=$('allocationRows'),length=candidates.length;
+  const index=Math.min(Number(list.dataset.siteIndex||0),Math.max(length-1,0));
+  const start=index-index%size,end=Math.min(length,start+size);
+  list.dataset.siteIndex=start;
+  const controls=length>size?`<nav class="site-nav" aria-label="切换节点列">
+    <button data-sites="-1" aria-label="上一组节点" ${start?'':'disabled'}>‹</button>
+    <span role="status">节点 ${start+1===end?end:`${start+1}–${end}`} / ${length}</span>
+    <button data-sites="1" aria-label="下一组节点" ${end===length?'disabled':''}>›</button>
+  </nav>`:'';
+  return {sites:candidates.slice(start,end),controls};
+}
+function siteNotice(n){
+  return !nodeAvailable(n)?'不可用':n.inventory.docker_error?'清单不全':'';
+}
+function siteHeading(n){
+  const notice=siteNotice(n);
+  return `<span class="site-title" title="${esc(n.name)}"><b>${esc(n.name)}</b>${notice?`<small>${notice}</small>`:''}</span>`;
+}
+function allocationSlot(member,site){
+  const records=member.nodes.find(n=>n.id===site.id)?.containers;
+  if(!records?.length){
+    const notice=siteNotice(site);
+    const label=`${esc(site.name)} · ${notice}，容器待确认`;
+    return `<span class="site-slot">${notice?`<span class="site-unknown" role="img" aria-label="${label}" title="${label}">?</span>`:''}</span>`;
+  }
+  const mode=records.every(c=>c.state===records[0].state)?records[0].state:'mixed';
+  const label=`${esc(site.name)} · ${records.length} 个容器`;
+  return `<span class="site-slot" data-site="${esc(site.id)}" title="${label}">
+    <span class="sr-only">${label} ${allocationState(records)}</span>
+    <span class="site-pin" aria-hidden="true"><i class="status-mark" data-state="${esc(mode)}"></i>${records.length>1?records.length:''}</span>
+  </span>`;
+}
+function allocationMap(members,previous,expand,visible){
+  if(members.length===1)return allocationRow(members[0],previous.get(members[0].username),expand,null);
+  const {sites,controls}=allocationAxes(visible);
+  return `${controls}<div class="allocation-grid site-axis" aria-hidden="true">
+      <span>使用者<small class="tap-hint">点按展开</small></span><span title="所有节点合计的容器数">总计</span>${sites.map(siteHeading).join('')}
+    </div>
+    ${members.map((m,i)=>allocationRow(m,previous.get(m.username),expand&&i===0,sites)).join('')}
+    ${sites.length?`<div class="site-key">
+      <span><i class="status-mark" data-state="running"></i>运行中</span>
+      <span><i class="status-mark" data-state="exited"></i>已停止</span>
+      <span><i class="status-mark"></i>其他或混合</span>
+      <span>空白无匹配</span>
+    </div>`:''}`;
+}
+function allocationLabel(member,sites,status){
+  if(!member.count)return `<span class="owner-empty">${status}</span>`;
+  const count=`${member.count} 个容器 · ${member.nodes.length} 个节点`;
+  if(!sites)return `<span>${count}</span>${status}`;
+  return `<span class="allocation-counts" aria-hidden="true">${member.count}</span><span class="sr-only">${count}</span>
+    ${sites.map(site=>allocationSlot(member,site)).join('')}`;
+}
+function allocationRow(member,previous,expand,axes){
   const name=member.username||'未关联成员';
-  const nodes=member.nodes.map(n=>n.name).join('、');
   const actions=admin()&&member.registered&&member.id;
   const records=member.nodes.flatMap(n=>n.containers);
   const commonName=records.length>1&&records.every(c=>c.name===records[0].name)?records[0].name:'';
-  return `<details class="allocation-user" data-flow="${esc(member.username)}" data-owner="${esc(member.username)}" ${(previous?.open??expand)?'open':''}>
-    <summary class="allocation-grid">
-      <span class="allocation-identity">
-        <span class="allocation-avatar" aria-hidden="true">${member.username?esc(Array.from(name)[0].toUpperCase()):'<svg class="ui-icon"><use href="#icon-storage"/></svg>'}</span>
-        <strong>${esc(name)}</strong>
-      </span>
-      <span class="allocation-sites" title="${esc(nodes)}">${esc(nodes||'—')}</span>
-      <span class="allocation-counts">${member.count} 个容器 · ${member.nodes.length} 个节点</span>
-      <span class="allocation-run">${allocationState(member)}</span>
-      <span class="directory-chevron" aria-hidden="true">›</span>
+  const status=allocationState(records);
+  const current=member.nodes.find(n=>n.id===previous?.current)?.id||member.nodes[0]?.id;
+  return `<details class="allocation-user" name="allocations" data-owner="${esc(member.username)}"
+    ${previous?.preview?'data-preview':''} ${(previous?.open??expand)?'open':''}>
+    <summary class="allocation-grid" data-flow="${esc(member.username)}">
+      <strong class="record-title" title="${esc(name)}">${esc(name)}</strong>
+      ${allocationLabel(member,axes,status)}
     </summary>
     <div class="fold-clip"><div class="allocation-content">
+      <div class="inspector-name"><strong>${esc(name)}</strong>${status}</div>
+      ${siteSelector(member.nodes,current)}
       ${member.nodes.length?`<table aria-label="${esc(name)}的节点明细">
         ${commonName?`<caption>容器名 <code>${esc(commonName)}</code></caption>`:''}
         <thead><tr><th scope="col">节点</th><th scope="col">${commonName?'容器 ID':'容器名与 ID'}</th><th scope="col">来源</th><th scope="col">状态与采集时间</th></tr></thead>
-        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0,commonName)).join('')}
+        ${member.nodes.map(n=>allocationNode(n,previous?.pages.get(n.id)||0,commonName,n.id===current)).join('')}
       </table>`:`<p class="empty">${state.data.partial?'已读取的节点中暂无该使用者的容器记录，其他节点尚未确认。':'暂无该使用者的容器记录。'}</p>`}
       ${actions?`<div class="allocation-account-actions">
         <button data-reset-member="${esc(member.id)}">重置密码</button>
@@ -476,6 +674,7 @@ function allocationFocus(list){
   const active=document.activeElement;
   if(!list.contains(active))return null;
   const row=active.closest('details');
+  if(!row)return `[data-sites="${active.dataset.sites}"]:not(:disabled)`;
   let target=`details[data-owner="${CSS.escape(row.dataset.owner)}"] `;
   const node=active.closest('[data-node]');
   if(node)target+=`[data-node="${CSS.escape(node.dataset.node)}"] `;
@@ -493,26 +692,54 @@ function allocationResult(visible,filter,query,all){
   $('allocationResultCount').hidden=!query&&filter==='all';
   $('allocationResultCount').textContent=results.join(' · ');
 }
+function allocationDetails(row){
+  const pages=new Map([...row.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
+  return {
+    open:row.open&&!row.lastElementChild.inert,preview:row.hasAttribute('data-preview'),pages,
+    current:row.querySelector('.site-choice select')?.value,scroll:row.lastElementChild.scrollTop
+  };
+}
+function saveAllocationReturn(href){
+  if(platform.page!=='allocations'||!platform.user.id)return;
+  const list=$('allocationRows');
+  const source=[...list.querySelectorAll('details[open] [data-open-node]')].find(link=>link.href===href);
+  if(!source)return;
+  const row=source.closest('details');
+  const alphaAllocation={
+    account:platform.user.id,role:platform.user.role,query:$('allocationSearch').value,
+    filter:allocations.filter,page:allocations.page,siteIndex:list.dataset.siteIndex||0,
+    owner:row.dataset.owner,details:allocationDetails(row)
+  };
+  window.history.replaceState({alphaAllocation,previous:window.history.state},'');
+}
 function renderAllocations(){
   const data=state.data;if(!data)return;
   const query=$('allocationSearch').value.trim().toLowerCase(),filter=allocations.filter;
   const previous=new Map(),container=$('allocationRows');
   const scope=filter+':'+query,focus=allocationFocus(container);
-  if(container.dataset.scope===scope){
-    for(const el of container.querySelectorAll('details[data-owner]')){
-      const pages=new Map([...el.querySelectorAll('[data-page-index]')].map(n=>[n.dataset.node,Number(n.dataset.pageIndex)]));
-      previous.set(el.dataset.owner,{open:el.open&&!el.lastElementChild.inert,pages});
-    }
-  }
+  const back=state.returnToMember;
+  state.returnToMember=null;
+  if(back&&platform.page==='allocations'&&filter===back.filter&&$('allocationSearch').value===back.query){
+    previous.set(back.owner,back.details);
+    container.dataset.siteIndex=back.siteIndex;
+  }else if(container.dataset.scope===scope){
+    for(const row of container.querySelectorAll('details[data-owner]'))previous.set(row.dataset.owner,allocationDetails(row));
+  }else container.dataset.siteIndex=0;
   container.dataset.scope=scope;
   const rows=query?data.members.flatMap(m=>matchingAllocations(m,query)):data.members;
   const regular=rows.filter(m=>m.username),unassigned=rows.filter(m=>!m.username);
   const visible=filter==='members'?regular:filter==='unassigned'?unassigned:[...regular,...unassigned];
   allocationResult(visible,filter,query,data.members);
   const empty=query?'没有匹配的使用者或容器':filter==='unassigned'?'当前没有未关联成员的容器':'暂无使用者容器记录';
-  container.innerHTML=allocations.slice(visible).map(m=>allocationRow(m,previous.get(m.username),!!query||filter==='unassigned')).join('')||
+  const expand=!back&&(!!query||filter==='unassigned');
+  const page=allocations.slice(visible);
+  container.innerHTML=page.length?allocationMap(page,previous,expand,visible):
     `<p class="empty">${empty}</p>`;
-  if(focus)(container.querySelector(focus)||$('allocationSearch')).focus({preventScroll:true});
+  const chosen=container.querySelector('details[open]');
+  const scroll=previous.get(chosen?.dataset.owner)?.scroll;
+  if(scroll)chosen.lastElementChild.scrollTop=scroll;
+  if(back&&chosen?.dataset.owner===back.owner)chosen.querySelector('summary').scrollIntoView({block:'nearest'});
+  if(focus)(container.querySelector(focus)||container.querySelector('[data-sites]:enabled')||$('allocationSearch')).focus({preventScroll:true});
 }
 async function refresh(){
   if(!platform.user||platform.nodeID)return;
@@ -563,7 +790,9 @@ async function connectNode(node,href){
   try{
     // Offline status is only the last observation; always probe again on demand.
     await api(`/api/cluster/nodes/${node.id}/api/state`,{signal:AbortSignal.timeout(12000)});
-    if(epoch===state.epoch)window.location.href=href;
+    if(epoch!==state.epoch)return;
+    saveAllocationReturn(href);
+    window.location.href=href;
   }catch(error){if(epoch===state.epoch&&platform.user)unavailable(error.name==='TimeoutError'?'节点连接超时，请稍后重试。':error.message,node.name,{node,href});}
   finally{if(epoch===state.epoch){state.opening=false;$('nodeUnavailableRetry').disabled=false;}}
 }
@@ -594,7 +823,7 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   state.epoch++;state.opening=false;state.unavailableTarget=null;$('nodeUnavailableRetry').disabled=false;state.data=null;state.refreshFailed=false;state.pending=null;state.editing=null;state.removing=null;state.filter='all';state.nodesHTML='';busy(false);
   state.reconnecting.clear();state.reconnectErrors.clear();state.expandedNodes.clear();
   document.body.classList.remove('control-room');
-  collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
+  gpuMap.reset();collapseMenu();allocations.reset();$('clusterInvite').hidden=true;
   $('clusterSearch').value='';$('clusterError').textContent='';$('clusterPartial').hidden=true;$('clusterNodeCount').textContent='';
   for(const id of ['clusterOnline','clusterContainers','clusterOwners','clusterUnassigned','allocationContainerCount','allocationAssigned','allocationOwnerCount','allocationUnassignedCount','allocationNodeCount'])$(id).textContent='—';
   $('allocationResultCount').textContent='';$('allocationStatus').textContent='';$('allocationStatus').title='';delete $('allocationStatus').dataset.state;
@@ -602,11 +831,47 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   document.querySelectorAll('[data-node-filter]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.nodeFilter==='all')));
   resetShare();
   for(const id of ['nodeDialog','nodeRemoveDialog','nodeUnavailableDialog','registryShareDialog'])if($(id).open)$(id).close();
-  $('nodeToken').value='';$('clusterMemberOptions').innerHTML='';$('allocationRows').innerHTML='';$('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
+  $('nodeToken').value='';$('clusterMemberOptions').innerHTML='';
+  state.returnToMember=null;$('allocationRows').innerHTML='';delete $('allocationRows').dataset.siteIndex;
+  $('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
 }};
 $('nodeUnavailableRetry').addEventListener('click',retryNode);
 $('nodeUnavailableClose').addEventListener('click',()=>$('nodeUnavailableDialog').close());
 $('clusterNodes').addEventListener('click',openNode);
+$('allocationUnassignedJump').addEventListener('click',()=>{
+  $('allocationSearch').value='';
+  const filter=$('allocationFilter').querySelector('[value=unassigned]');
+  if(filter.checked)$('allocationSearch').dispatchEvent(new Event('input'));
+  else filter.click();
+  const row=$('allocationRows').querySelector('details');
+  if(!row)return;
+  row.open=true;
+  row.querySelector('summary').focus({preventScroll:true});
+});
+$('allocationRows').addEventListener('click',event=>{
+  const button=event.target.closest('[data-sites]');
+  if(!button)return;
+  const list=$('allocationRows');
+  list.dataset.siteIndex=Number(list.dataset.siteIndex)+Number(button.dataset.sites)*(smallMap?.matches?3:4);
+  renderAllocations();
+  Motion.arrive(list.querySelector('.site-axis'));
+});
+$('allocationRows').addEventListener('click',event=>{
+  const slot=event.target.closest('[data-site]');
+  const select=slot?.closest('details').querySelector('.site-choice select');
+  if(!select||select.value===slot.dataset.site)return;
+  select.value=slot.dataset.site;
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+});
+$('allocationRows').addEventListener('change',event=>{
+  if(!event.target.matches('.site-choice select'))return;
+  const content=event.target.closest('.allocation-content');
+  for(const node of content.querySelectorAll('[data-node]')){
+    const selected=node.dataset.node===event.target.value;
+    node.toggleAttribute('data-current',selected);
+    if(selected)Motion.arrive(node);
+  }
+});
 $('allocationRows').addEventListener('click',openNode);
 $('allocationRows').addEventListener('click',copyContainerText);
 $('allocationRows').addEventListener('click',event=>{
@@ -629,7 +894,7 @@ $('allocationRows').addEventListener('click',event=>{
 });
 $('clusterRefresh').addEventListener('click',refresh);$('allocationsRefresh').addEventListener('click',refresh);
 function filterNodes(){
-  Motion.reflow($('clusterNodes'),renderNodes);
+  Motion.reflow($('clusterNodes'),()=>renderNodes(true));
   Motion.select($('page-cluster').querySelector('.cluster-filters'));
 }
 Motion.select($('page-cluster').querySelector('.cluster-filters'));

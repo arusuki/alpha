@@ -88,7 +88,7 @@ function renderProcessStatus(groups) {
 function renderProcessEmpty(ready) {
   $('processRetry').hidden=!!processView.data&&!processView.error;
   $('processEmptyTitle').textContent=processView.error?'暂时无法读取进程':processView.query?'没有匹配的进程':!ready?'正在等待进程监控':'暂未观测到活动进程';
-  $('processEmptyHint').textContent=processView.error?`${processView.error}。请检查主机上的 Tetragon 服务与连接配置，页面会自动重试。`:processView.query?'试试进程名称、PID、命令中的关键词、容器名称或 ID。':!ready?'监控连接并完成同步后，进程关系会自动显示。':'新进程出现后会自动更新；也可以开启“包含宿主机”查看主机进程。';
+  $('processEmptyHint').textContent=processView.error?'页面会自动重试，也可手动重新连接。':processView.query?'试试进程名称、PID、命令中的关键词、容器名称或 ID。':!ready?'监控连接并完成同步后，进程关系会自动显示。':'新进程出现后会自动更新；也可以开启“包含宿主机”查看主机进程。';
 }
 function renderProcesses() {
   const groups=processGroups(),ready=renderProcessStatus(groups);

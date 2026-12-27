@@ -6,6 +6,7 @@ from playwright.sync_api import sync_playwright, expect
 node_id = 'e' * 32
 containers = [dict(id=f'{i:064x}', name=f'container-{i:02d}', owner='alice' if i == 0 else '',
                    managed=True, state='running', observed_at='2026-10-07T08:00:00Z') for i in range(19)]
+containers[-1]['managed'] = False
 node = dict(id=node_id, name='GPU 01', kind='worker', url='http://10.0.0.11:8765',
             internal_ip='10.0.0.11', online=True, compatible=True,
             inventory=dict(host='gpu-01', containers=containers, observed_at='2026-10-07T08:00:00Z',
@@ -24,7 +25,7 @@ def check_motion(page, toggle):
     page.emulate_media(reduced_motion='no-preference')
     toggle.focus()
     result = toggle.evaluate("""button => {
-        const row = button.closest('[data-flow]');
+        const row = button.closest('details') || button.closest('[data-flow]');
         const panel = row.querySelector('.fold-clip');
         const height = () => panel.getBoundingClientRect().height;
         function reverse() {
@@ -52,7 +53,230 @@ def check_motion(page, toggle):
     page.emulate_media(reduced_motion='reduce')
     page.wait_for_function("!document.getAnimations().some(a => a.id === 'alpha-fold')")
     toggle.press('Enter')
-    assert toggle.evaluate("e=>!e.closest('[data-flow]').querySelector('.fold-clip').getAnimations().length")
+    assert toggle.evaluate("e=>!(e.closest('details')||e.closest('[data-flow]')).querySelector('.fold-clip').getAnimations().length")
+
+
+def check_columns(page):
+    next_sites = page.get_by_role('button', name='下一组节点')
+    titles = page.locator('#allocationRows .site-title')
+    for count in (1, 4, 8, 16):
+        workers = [dict(node, id=f'{index:032x}', name=f'节点 {index:02d} ' + 'long-label-' * 8) for index in range(count)]
+        workers[0]['name'] = '计算节点 · 北京'
+        if count > 1:
+            workers[1].update(online=False, inventory=None)
+        slots = [dict(id=n['id'], name=n['name'], containers=containers[:1]) for n in workers if n['online']]
+        if count == 4:
+            workers[2]['inventory'] = dict(node['inventory'], docker_error='清单不全')
+            slots = slots[:1]
+        data.update(nodes=workers, partial=count > 1, members=[
+            dict(username='alice', registered=True, count=len(slots), nodes=slots),
+            dict(username='bob', registered=True, count=0, nodes=[])])
+        for width, size in ((1440, 4), (320, 3)):
+            page.set_viewport_size(dict(width=width, height=880))
+            page.locator('#allocationSearch').fill('no matches')
+            page.locator('#allocationSearch').fill('')
+            page.evaluate('ClusterUI.refresh()')
+            expect(titles).to_have_count(min(count, size))
+            if count == 4:
+                key = page.locator('.site-key')
+                expect(key).to_contain_text('空白无匹配')
+                assert key.evaluate("el => el.lastElementChild.offsetTop === el.firstElementChild.offsetTop")
+                row = page.locator('details[data-owner="alice"]')
+                unknown = row.locator('.site-unknown')
+                expect(unknown).to_have_count(2)
+                for i, reason in enumerate(('不可用', '清单不全')):
+                    expect(unknown.nth(i)).to_have_attribute('aria-label', workers[i+1]['name']+' · '+reason+'，容器待确认')
+                expect(row.locator('.site-slot:empty')).to_have_count(1 if width == 1440 else 0)
+            if width == 320:
+                expect(page.locator('.site-axis .tap-hint')).to_be_visible()
+                assert titles.first.locator('b').evaluate('''el => {
+                    const word = document.createRange();
+                    word.setStart(el.firstChild, 0);
+                    word.setEnd(el.firstChild, 4);
+                    return word.getClientRects().length === 1;
+                }'''), '计算节点 should fit on one line'
+            if count > 1:
+                expect(titles.nth(1)).to_contain_text('不可用')
+                expect(page.locator('details[data-owner="bob"] summary')).to_contain_text('尚未确认')
+            for start in range(0, count, size):
+                if start:
+                    next_sites.click()
+                expect(titles.first).to_have_attribute('title', workers[start]['name'])
+                assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            if count > size:
+                expect(next_sites).to_be_disabled()
+                page.evaluate('ClusterUI.refresh()')
+                expect(titles.last).to_have_attribute('title', workers[-1]['name'])
+                expect(page.get_by_role('button', name='上一组节点')).to_be_focused()
+            else:
+                expect(next_sites).to_have_count(0)
+            expect(page.locator('#allocationRows [data-delete-member]')).to_have_count(0)
+            if count >= 8:
+                row = page.locator('details[data-owner="alice"]')
+                slot = row.locator('.site-pin').last
+                slot.click()
+                selector = row.get_by_label('切换明细节点')
+                expect(selector).to_have_value(workers[-1]['id'])
+                selector.select_option(workers[0]['id'])
+                page.evaluate('ClusterUI.refresh()')
+                expect(selector).to_have_value(workers[0]['id'])
+                expect(row.locator('tbody:visible')).to_have_count(1)
+                expect(row.locator('tbody:visible')).to_have_attribute('data-node', workers[0]['id'])
+
+
+def follow_gpu_link(page, index):
+    slot = page.locator('.node-gpu-icon').nth(index)
+    link = page.locator('.node-gpu-info').nth(index).locator('a')
+    slot.hover()
+    expect(link).to_be_visible()
+    box = link.bounding_box()
+    page.mouse.move(box['x'] + box['width']/2, box['y'] + box['height']/2, steps=18)
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute('href', slot.get_attribute('href'))
+    assert link.evaluate("a=>a.matches(':hover')"), 'moving from the slot changed the GPU target'
+    return link
+
+
+def check_gpu_hover_poll(page, service):
+    search = page.locator('#clusterSearch')
+    search.focus()
+    link = follow_gpu_link(page, 0)
+    panel = page.locator('.node-gpu-info').first
+    gpu = node['inventory']['gpu']
+    original = gpu['devices'][0]
+
+    def poll():
+        page.evaluate('ClusterUI.refresh()')
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        expect(link).to_be_visible()
+        expect(link).to_have_attribute('href', f'/nodes/{node_id}/?gpu=0#gpus')
+        assert link.evaluate("a=>a.matches(':hover')")
+        expect(page.locator('.flow-canvas g:first-child.linked')).to_have_count(1)
+        expect(search).to_be_focused()
+
+    poll()
+    service['checked_at'] += 60
+    poll()
+    gpu['devices'][0] = dict(original, memory_used_mib=1024, memory_total_mib=4096)
+    poll()
+    expect(panel).to_contain_text('剩余 3.0 GiB')
+    gpu['devices'][0].update(state='busy', process_count=1, owners=['alice'], memory_used_mib=2048)
+    poll()
+    expect(panel).to_contain_text('1 个进程 · alice')
+    expect(panel).to_contain_text('剩余 2.0 GiB')
+    gpu['stale'] = True
+    poll()
+    expect(panel).to_contain_text('显存 未知')
+    expect(panel).not_to_contain_text('alice')
+    gpu['stale'] = False
+    gpu['devices'][0] = original
+    poll()
+    gpu['devices'][0] = dict(original, uuid='replacement')
+    page.evaluate('ClusterUI.refresh()')
+    expect(page.locator('.node-gpu-info:visible')).to_have_count(0)
+    expect(page.locator('.flow-canvas .linked')).to_have_count(0)
+    expect(search).to_be_focused()
+    gpu['devices'][0] = original
+    page.evaluate('ClusterUI.refresh()')
+    link = follow_gpu_link(page, 0)
+    page.mouse.move(0, 0)
+    expect(link).to_be_hidden()
+    expect(page.locator('.flow-canvas .linked')).to_have_count(0)
+
+
+def check_phone_routes(page):
+    slots = page.locator('.node-gpu-icon')
+    wires = page.locator('.flow-canvas .bundle .wire')
+    expect(slots).to_have_count(10)
+    expect(wires).to_have_count(4)
+    assert slots.evaluate_all("""cards => cards.every(card => {
+        const box = card.getBoundingClientRect();
+        return box.width >= 40 && box.height >= 44 &&
+            parseFloat(getComputedStyle(card.querySelector('.port-value')).fontSize) >= 14;
+    })""")
+    page.wait_for_function("""() => {
+        const racks = document.querySelectorAll('.node-gpu-icons');
+        const shown = [...document.querySelectorAll('.flow-canvas g')].filter(g=>getComputedStyle(g).display!=='none');
+        return shown.length===4 && shown.every((g,i)=>{
+            const path=g.querySelector('.wire'), rack=racks[Math.floor(i/2)].getBoundingClientRect();
+            const target=document.querySelector('[data-highlight="'+g.dataset.state+'"]').getBoundingClientRect();
+            const point=s=>path.getPointAtLength(s).matrixTransform(path.getScreenCTM());
+            const a=point(0), b=point(path.getTotalLength());
+            return Math.abs(a.x-rack.right)<1 && a.y>rack.top && a.y<rack.bottom &&
+                   Math.abs(b.x-target.left)<1 && b.y>target.top && b.y<target.bottom;
+        });
+    }""", timeout=3000)
+    widths = page.locator('.flow-canvas .bundle[data-state="busy"] .wire').evaluate_all(
+        "lines => lines.map(line=>parseFloat(getComputedStyle(line).strokeWidth))")
+    assert widths[0] > widths[1] > 0, widths
+    slots.nth(7).focus()
+    expect(page.locator('.flow-canvas .linked:visible')).to_have_attribute('data-state', 'busy')
+    device = data['nodes'][1]['inventory']['gpu']['devices'][0]
+    device['memory_used_mib'] = 4096 - device['memory_used_mib']
+    page.evaluate('ClusterUI.refresh()')
+    expect(slots.nth(8).locator('.port-value')).to_have_text('0.0' if device['memory_used_mib'] else '4.0')
+    expect(slots.nth(7)).to_be_focused()
+    expect(page.locator('.node-gpu-info:visible a')).to_have_attribute('href', slots.nth(7).get_attribute('href'))
+    page.locator('#clusterSearch').fill('GPU 02')
+    expect(wires).to_have_count(2)
+    expect(page.locator('[data-highlight="idle"] strong')).to_have_text('1')
+    page.locator('#clusterSearch').fill('')
+    expect(wires).to_have_count(4)
+
+
+def check_gpu_map(page):
+    toggle = page.locator('.node-toggle')
+    summary = page.locator('.flow-total').first
+    top = summary.bounding_box()['y']
+    toggle.click()
+    assert abs(summary.bounding_box()['y'] - top) < 1, 'GPU totals shifted into the expanded details'
+    follow_gpu_link(page, 5)
+    page.mouse.move(0, 0)
+    toggle.click()
+
+    extra = copy.deepcopy(node)
+    extra.update(id='f'*32, name='GPU 02')
+    extra['inventory'].update(containers=[], filesystems=[])
+    extra['inventory']['gpu']['devices'] = extra['inventory']['gpu']['devices'][:2]
+    service = dict(name='tetragon', state='running', checked_at=1791360000)
+    extra['inventory']['services'] = [service]
+    data['nodes'].append(extra)
+    data['online'] = 2
+    page.evaluate('ClusterUI.refresh()')
+    check_gpu_hover_poll(page, service)
+    idle = page.locator('[data-highlight="idle"]')
+    expect(idle.locator('strong')).to_have_text('2')
+    expect(page.locator('[data-highlight="busy"] strong')).to_have_text('8')
+    idle.press('Enter')
+    expect(idle).to_have_attribute('aria-pressed', 'true')
+    expect(page.locator('#gpuSelection')).to_have_text('空闲 · GPU 01 #0 · GPU 02 #0')
+    extra['inventory']['gpu']['devices'][0].update(memory_used_mib=4096, memory_total_mib=4096)
+    page.evaluate('ClusterUI.refresh()')
+    expect(idle).to_be_focused()
+    expect(page.locator('.port-value').nth(8)).to_have_text('0.0')
+    expect(page.locator('.port-value').first).to_have_text('—')
+    expect(page.locator('.port-value').nth(1)).to_have_text('3.0')
+    page.locator('#gpuClear').click()
+    expect(idle).to_have_attribute('aria-pressed', 'false')
+    expect(page.locator('#gpuSelection')).to_be_empty()
+    expect(page.locator('#gpuClear')).to_be_hidden()
+    for width in (1280, 390, 860, 320, 1440):
+        page.set_viewport_size(dict(width=width, height=844))
+        if width <= 390:
+            check_phone_routes(page)
+            continue
+        page.wait_for_function("""() => {
+            const slots = document.querySelectorAll('.node-gpu-icon');
+            const wires = document.querySelectorAll('.flow-canvas .wire');
+            return slots.length === wires.length && [...wires].every((wire,i) => {
+                const slot = slots[i].getBoundingClientRect();
+                const point = wire.getPointAtLength(0).matrixTransform(wire.getScreenCTM());
+                return Math.abs(point.y - slot.top - slot.height / 2) < 1;
+            });
+        }""", timeout=3000)
+    data['nodes'].pop()
+    data['online'] = 1
+    page.evaluate('ClusterUI.refresh()')
 
 
 class Handler(BrowserHandler):
@@ -113,6 +337,7 @@ try:
         expect(page.locator('.node-gpu-icon').first).to_have_attribute('href', f'/nodes/{node_id}/?gpu=0#gpus')
         expect(page.locator('.node-gpus img')).to_have_count(0)
         assert page.locator('.node-card').bounding_box()['height'] < 160
+        check_gpu_map(page)
         page.screenshot(path='/tmp/project-alpha-node-resources-desktop.png', full_page=True)
         page.locator('.node-gpu-icon').nth(1).hover()
         card = page.locator('.node-gpu-info').nth(1)
@@ -140,6 +365,8 @@ try:
             device['state'] = 'unknown'
         page.evaluate('ClusterUI.refresh()')
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)
+        expect(page.locator('[data-highlight="idle"]')).to_have_count(0)
+        expect(page.locator('[data-highlight="unknown"] strong')).to_have_text('8')
         expect(page.locator('.node-gpus')).to_contain_text('GPU 数据已过期')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('/almost-full')
         expect(page.locator('.node-disk[data-pressure=high]')).to_contain_text('95.0%')
@@ -149,6 +376,14 @@ try:
         expect(page.locator('.node-gpu-icon').nth(1)).to_be_focused()
         expect(card).to_contain_text('显存 未知')
         expect(card).not_to_contain_text('alice')
+        node['inventory']['filesystems'][0].update(used=8995,total=10000,available=905)
+        page.evaluate('ClusterUI.refresh()')
+        near_full=page.locator('.node-disk[data-pressure=high]').filter(has_text='可用 905 B')
+        expect(near_full).to_contain_text('90.0%')
+        assert near_full.locator('i').evaluate('e=>Math.abs(parseFloat(e.style.width)-89.95)<.001')
+        node['inventory']['filesystems'][0].update(used=9999,available=1)
+        page.evaluate('ClusterUI.refresh()')
+        expect(page.locator('.node-disk[data-pressure=high]').filter(has_text='可用 1 B')).to_contain_text('>99.9%')
         gpu.update(stale=True, error='采集失败')
         page.locator('#clusterRefresh').click()
         expect(page.locator('.node-gpu-icon[data-state="unknown"]')).to_have_count(8)
@@ -183,9 +418,20 @@ try:
         expect(alice.locator('summary')).to_contain_text('运行中')
         expect(alice.locator('summary')).to_contain_text('GPU 01')
         expect(alice.locator('summary button')).to_have_count(0)
+        expect(alice).to_have_attribute('open', '')
+        expect(alice.locator('.site-pin [data-state="running"]')).to_be_visible()
+        page.emulate_media(reduced_motion='no-preference')
+        alice.locator('summary').press('ArrowDown')
+        expect(page.locator('details[data-owner=""] summary')).to_be_focused()
+        expect(page.locator('details[data-owner=""][open]')).to_have_count(1)
+        assert alice.evaluate('el=>!el.open')
+        page.set_viewport_size(dict(width=390, height=844))
         check_motion(page, alice.locator('summary'))
         alice.locator('summary').press('Enter')
+        page.set_viewport_size(dict(width=1440, height=1080))
         expect(alice.locator('[data-delete-member]')).to_be_visible()
+        node_url = f'/nodes/{node_id}/'
+        expect(alice.locator('[data-open-node]')).to_have_attribute('href', node_url + '?container=' + containers[0]['id'] + '#containers')
         page.evaluate('AlphaClipboard.writeText = async text => {window.lastCopy=text}')
         alice.locator('[data-copy-id]').click()
         assert page.evaluate('window.lastCopy') == containers[0]['id']
@@ -198,12 +444,15 @@ try:
         expect(alice.locator('[data-reset-member]')).to_be_focused()
         unassigned = page.locator('details[data-owner=""]')
         expect(unassigned.locator('summary')).to_contain_text('18 个容器 · 1 个节点')
-        page.get_by_label('按归属筛选').get_by_text('未关联成员', exact=True).click()
+        page.locator('#allocationUnassignedJump').click()
+        expect(page.locator('#allocationFilter [value=unassigned]')).to_be_checked()
         expect(page.locator('#allocationRows > details')).to_have_count(1)
         expect(unassigned).to_have_attribute('open', '')
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)')).to_have_count(10)
         expect(unassigned).not_to_contain_text('Invalid Date')
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').first).to_contain_text('2026')
+        expect(unassigned.locator('tbody time')).to_have_count(1)
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('href', node_url + '#containers')
         unassigned.get_by_role('button', name='下一页').click()
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)')).to_have_count(8)
         expect(unassigned.locator('tbody tr:not(.allocation-pagination)').last).to_contain_text('container-18')
@@ -217,6 +466,9 @@ try:
         page.locator('#allocationSearch').fill('container-18')
         expect(page.locator('#allocationRows > details')).to_have_count(1)
         expect(unassigned.locator('td strong')).to_have_text('container-18')
+        expect(unassigned.locator('tbody')).to_contain_text('未接管')
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('href', node_url + '#containers')
+        expect(unassigned.locator('[data-open-node]')).to_have_attribute('title', '查看节点全部已接管容器')
         expect(unassigned.locator('.directory-pager')).to_be_hidden()
         expect(page.locator('#allocationResultCount')).to_have_text('1 个容器')
         page.locator('#allocationSearch').fill('')
@@ -388,6 +640,7 @@ try:
         expect(alice.locator('caption')).to_contain_text('dev-2-16')
         assert alice.inner_text().count('dev-2-16') == 1
         expect(alice.locator('[data-copy-id]')).to_have_count(2)
+        check_columns(page)
         assert not errors, errors
         browser.close()
     print('Cluster statistics browser checks passed: 19 containers / 1 member / 18 unassigned, both roles, search, dates, failed details, stale results and mobile layouts.')

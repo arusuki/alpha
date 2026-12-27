@@ -49,6 +49,16 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 page.locator('.platform-nav [data-page="members"]').click()
                 expect(page.locator('#memberSchemaEditor')).to_be_enabled()
                 expect(page.locator('#membersBody')).to_contain_text('暂无使用者')
+                invitations = '**/admin/member-invitations'
+                page.route(invitations, lambda route: route.fulfill(
+                    status=502, content_type='text/html', body='<!DOCTYPE html>gateway'))
+                page.reload()
+                expect(page.locator('#membersError')).to_have_text('服务返回的数据格式不正确（HTTP 502）')
+                page.unroute(invitations)
+                page.locator('#membersRefresh').click()
+                expect(page.locator('#membersError')).to_be_empty()
+                expect(page.locator('#memberSchemaEditor')).to_be_enabled()
+                expect(page.locator('#membersBody')).to_contain_text('暂无使用者')
                 page.locator('#memberExampleFields').click()
                 assert page.locator('[data-member-field]').count() == 3
                 page.locator('#memberAddField').click()

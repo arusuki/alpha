@@ -226,12 +226,7 @@ async function invitationPage(form=null,path='/admin/member-invitations'){
     form.elements.node_permissions.value=JSON.stringify(readPermissions(prefix));
   }
   const response=await fetch(form?form.action:path,{credentials:'same-origin',cache:'no-store',method:form?'POST':'GET',headers:{'X-CSRF-Token':platform.csrf},...(form?{body:new URLSearchParams(new FormData(form))}:{})});
-  if(!response.ok){
-    const error=await response.json();
-    if(response.status===401&&platform.user)showAuth(false,'会话已过期，请重新登录。');
-    throw Error(error.error||'邀请码操作失败');
-  }
-  return response.text();
+  return response.ok?response.text():readAPIResponse(response,'邀请码操作失败');
 }
 function submitInvitation(event){
   const form=event.target;event.preventDefault();

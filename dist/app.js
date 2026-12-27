@@ -28,10 +28,14 @@ function directoryPager(prefix,render,list) {
     Motion.select(filter);
   }
   return {
-    reset(){
-      search.value='';page=0;pager.hidden=true;
-      if(filter){filter.querySelector('input').checked=true;Motion.select(filter);}
+    reset(saved){
+      search.value=saved?.query||'';page=saved?.page||0;pager.hidden=true;
+      if(!filter)return;
+      const choice=saved&&[...filter.querySelectorAll('input')].find(el=>el.value===saved.filter);
+      (choice||filter.querySelector('input')).checked=true;
+      Motion.select(filter);
     },
+    get page(){return page;},
     get filter(){return filter?.querySelector(':checked')?.value||'all';},
     slice(rows){
       const result=directoryPage(rows,page);

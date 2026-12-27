@@ -12,7 +12,7 @@
 
 ## 阅读关系图
 
-搜索 `db:owners` 查看直接访问该表的函数。展开 `trigger:sync_overlay_update` 可看到对 `managed_containers` 的更新。触发器写入单独计数，是否执行取决于操作、列和 `WHEN` 条件。
+搜索 `db:owners` 查看归属读写。`managed_containers` 是关联 `owners` 和 `container_records` 的只读视图。展开 `trigger:service_mount_release` 可查看解除接管前对 `node_service_mounts` 的读取。触发器写入单独计数，是否执行取决于操作、列和 `WHEN` 条件。
 
 `report.json` 的 `read` 和 `write` 边在 SQLite 提供字段时带 `columns`。筛选、子查询和读取旧值也会产生读边。插入和删除通常只记录表名。边表示可能访问的对象，无法推断实际行数、提交结果或执行顺序。
 
