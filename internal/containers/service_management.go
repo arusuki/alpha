@@ -324,6 +324,18 @@ func (h *nodeServices) runService(ctx context.Context, endpoint, name, action st
 	return nil
 }
 
+func (h *nodeServices) saveService(ctx context.Context, name, actor string, current, next ServiceConfig) error {
+	if mountService(name) {
+		if err := checkServicePaths(h.db, name, next); err != nil {
+			return err
+		}
+		if err := h.revokeServiceMounts(ctx, current, next, false); err != nil {
+			return err
+		}
+	}
+	return next.save(h.db, name, actor)
+}
+
 func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if user.Role != "admin" {
 		return 0, nil, httpapi.NewError(403, "节点服务管理需要管理员权限")
@@ -331,10 +343,6 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(6 * time.Minute))
-	cfg, err := loadConfig(h.db)
-	if err != nil {
-		return containerConflict(err)
-	}
 	if r.URL.Path == servicesPath && r.Method == "GET" {
 		v, err := h.servicesView(ctx)
 		if err != nil {
@@ -358,25 +366,31 @@ func (h *nodeServices) dispatchServices(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return containerConflict(err)
 	}
+	next := current
 	if saving {
-		var next ServiceConfig
+		next = ServiceConfig{}
 		if err := httpapi.DecodeBody(w, r, &next); err != nil {
 			return 0, nil, err
 		}
 		if err := next.validate(name); err != nil {
 			return containerConflict(err)
 		}
-		if mountService(name) {
-			if err := h.revokeServiceMounts(ctx, current, next, false); err != nil {
-				return containerConflict(err)
-			}
-		}
-		if err := next.save(h.db, name, user.Username); err != nil {
+	}
+	op, err := h.reserveService(name, current, next, "")
+	if err != nil {
+		return containerConflict(err)
+	}
+	defer h.ops.done(op)
+	cfg, err := loadConfig(h.db)
+	if err != nil {
+		return containerConflict(err)
+	}
+	if saving {
+		if err := h.saveService(ctx, name, user.Username, current, next); err != nil {
 			return containerConflict(err)
 		}
-		current = next
 	}
-	if err := h.runService(ctx, cfg.Endpoint, name, action, current); err != nil {
+	if err := h.runService(ctx, cfg.Endpoint, name, action, next); err != nil {
 		if saving {
 			err = fmt.Errorf("配置已保存，应用未完成：%w", err)
 		}

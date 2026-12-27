@@ -94,6 +94,9 @@ func (h *nodeServices) revokeServiceMounts(ctx context.Context, current, next Se
 	var revoked []ServiceMount
 	for _, m := range mounts {
 		if m.Service != current.mountService() {
+			if !all && m.SocketPath == next.SocketPath && slices.Contains(next.Users, m.Owner) {
+				return errors.New("目标路径已被其他服务使用，请选择不同的 socket 路径")
+			}
 			continue
 		}
 		if current.ControlSocket != next.ControlSocket {
@@ -112,25 +115,40 @@ func (h *nodeServices) revokeServiceMounts(ctx context.Context, current, next Se
 	}
 	var errs []error
 	for _, m := range revoked {
-		present := slices.ContainsFunc(bindings, func(b rootlessBinding) bool { return sameBinding(b, m) })
-		if present {
-			daemon, e := h.docker.daemon(ctx, m.Endpoint)
-			if e == nil && daemon != m.Daemon {
-				e = errors.New("Docker daemon 身份改变，拒绝卸载")
-			}
-			if e == nil {
-				_, e = h.writeControl(ctx, current, []string{"remove", "--host", m.Endpoint, m.ContainerID, "--socket-path", m.SocketPath})
-			}
-			if e != nil {
-				errs = append(errs, h.rememberMountError(m, e))
-				continue
-			}
-		}
-		if _, e := h.db.SQL.Exec("DELETE FROM node_service_mounts WHERE service=? AND endpoint=? AND container_id=? AND socket_path=?", m.Service, m.Endpoint, m.ContainerID, m.SocketPath); e != nil {
-			errs = append(errs, e)
+		if err := h.removeMount(ctx, current, m, bindings); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (h *nodeServices) removeMount(ctx context.Context, current ServiceConfig, m ServiceMount, bindings []rootlessBinding) error {
+	op := &operation{containers: []string{m.ContainerID}}
+	if !h.ops.try(op) {
+		return errBusy
+	}
+	defer h.ops.done(op)
+	if slices.ContainsFunc(bindings, func(b rootlessBinding) bool { return sameBinding(b, m) }) {
+		daemon, err := h.docker.daemon(ctx, m.Endpoint)
+		if err == nil && daemon != m.Daemon {
+			err = errors.New("Docker daemon 身份改变，拒绝卸载")
+		}
+		if err == nil {
+			_, err = h.writeControl(ctx, current, []string{"remove", "--host", m.Endpoint, m.ContainerID, "--socket-path", m.SocketPath})
+		}
+		if err != nil {
+			return h.rememberMountError(m, err)
+		}
+	}
+	result, err := h.db.SQL.Exec("DELETE FROM node_service_mounts WHERE service=? AND endpoint=? AND container_id=? AND socket_path=? AND daemon=? AND owner=?", m.Service, m.Endpoint, m.ContainerID, m.SocketPath, m.Daemon, m.Owner)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n != 1 {
+		return errBusy
+	}
+	return err
 }
 
 func (h *nodeServices) reconcileServiceMounts(ctx context.Context, c ServiceConfig) error {
@@ -141,60 +159,68 @@ func (h *nodeServices) reconcileServiceMounts(ctx context.Context, c ServiceConf
 	if err != nil {
 		return err
 	}
-	return h.attachServiceMounts(ctx, c, records)
-}
-
-func (h *nodeServices) attachServiceMounts(ctx context.Context, c ServiceConfig, records []Record) error {
 	var errs []error
 	for _, r := range records {
 		if !slices.Contains(c.Users, r.Owner) || !r.Initialized {
 			continue
 		}
-		m := ServiceMount{Service: c.mountService(), ContainerID: r.ID, Endpoint: r.Endpoint, Daemon: r.Daemon, Owner: r.Owner, Name: r.Name, SocketPath: c.SocketPath}
-		// Check ownership and journal the mount together. Triggers protect it thereafter.
-		err := h.db.Transaction(func(tx *sql.Tx) error {
-			owner, e := platform.ManagedOwner(tx, r)
-			if e != nil {
-				return e
-			}
-			if owner != r.Owner {
-				return errors.New("容器使用者已改变，请刷新后重试")
-			}
-			_, e = tx.Exec("INSERT INTO node_service_mounts(service,container_id,endpoint,daemon,owner,name,socket_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint,container_id,socket_path) DO NOTHING", c.mountService(), r.ID, r.Endpoint, r.Daemon, r.Owner, r.Name, c.SocketPath)
-			if e != nil {
-				return e
-			}
-			var service string
-			if e = tx.QueryRow("SELECT service FROM node_service_mounts WHERE endpoint=? AND container_id=? AND socket_path=?", r.Endpoint, r.ID, c.SocketPath).Scan(&service); e != nil {
-				return e
-			}
-			if service != c.mountService() {
-				return errors.New("目标路径已被其他服务使用，请选择不同的 socket 路径")
-			}
-			return nil
-		})
-		if err != nil {
-			errs = append(errs, err)
+		op := &operation{containers: []string{r.ID}}
+		if !h.ops.try(op) {
+			errs = append(errs, fmt.Errorf("%s: %w", r.Name, errBusy))
 			continue
 		}
-		_, err = h.docker.verify(ctx, r)
-		if err == nil {
-			_, err = h.writeControl(ctx, c, []string{"add", "--host", r.Endpoint, r.ID, "--socket-path", c.SocketPath})
-		}
-		if err = h.rememberMountError(m, err); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", r.Name, err))
+		err = h.attachMount(ctx, c, r)
+		h.ops.done(op)
+		if err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
+// The caller owns this container, either for a service operation or as
+// part of a successful restart, owner change or member assignment.
+func (h *nodeServices) attachMount(ctx context.Context, c ServiceConfig, r Record) error {
+	m := ServiceMount{Service: c.mountService(), ContainerID: r.ID, Endpoint: r.Endpoint, Daemon: r.Daemon, Owner: r.Owner, Name: r.Name, SocketPath: c.SocketPath}
+	// Check ownership and journal the mount together. Triggers protect it thereafter.
+	err := h.db.Transaction(func(tx *sql.Tx) error {
+		owner, e := platform.ManagedOwner(tx, r)
+		if e != nil {
+			return e
+		}
+		if owner != r.Owner {
+			return errors.New("容器使用者已改变，请刷新后重试")
+		}
+		_, e = tx.Exec("INSERT INTO node_service_mounts(service,container_id,endpoint,daemon,owner,name,socket_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(endpoint,container_id,socket_path) DO NOTHING", c.mountService(), r.ID, r.Endpoint, r.Daemon, r.Owner, r.Name, c.SocketPath)
+		if e != nil {
+			return e
+		}
+		var service, daemon, journalOwner string
+		if e = tx.QueryRow("SELECT service,daemon,owner FROM node_service_mounts WHERE endpoint=? AND container_id=? AND socket_path=?", r.Endpoint, r.ID, c.SocketPath).Scan(&service, &daemon, &journalOwner); e != nil {
+			return e
+		}
+		if daemon != r.Daemon || journalOwner != r.Owner {
+			return errors.New("挂载记录与容器身份不一致，请核对后重试")
+		}
+		if service != c.mountService() {
+			return errors.New("目标路径已被其他服务使用，请选择不同的 socket 路径")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if _, err = h.docker.verify(ctx, r); err == nil {
+		_, err = h.writeControl(ctx, c, []string{"add", "--host", r.Endpoint, r.ID, "--socket-path", c.SocketPath})
+	}
+	if err = h.rememberMountError(m, err); err != nil {
+		return fmt.Errorf("%s: %w", r.Name, err)
+	}
+	return nil
+}
+
 // ReconcileServices restores saved selections on worker startup.
 func (h *Handler) ReconcileServices(ctx context.Context) error {
-	op := &operation{node: true}
-	if !h.ops.try(op) {
-		return errors.New("容器或服务管理正在执行其他操作，请稍后重试应用挂载")
-	}
-	defer h.ops.done(op)
 	return h.services.reconcileRunningService(ctx, "")
 }
 
@@ -229,7 +255,7 @@ func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id strin
 	if len(c.Users) == 0 && !slices.ContainsFunc(mounts, func(m ServiceMount) bool { return m.Service == name }) {
 		return nil
 	}
-	var selected []Record
+	var selected Record
 	if id != "" {
 		records, err := platform.ManagedContainers(h.db.SQL)
 		if err != nil {
@@ -237,13 +263,19 @@ func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id strin
 		}
 		for _, r := range records {
 			if r.ID == id && r.Initialized && slices.Contains(c.Users, r.Owner) {
-				selected = append(selected, r)
+				selected = r
+				break
 			}
 		}
-		if len(selected) == 0 {
+		if selected.ID == "" {
 			return nil
 		}
 	}
+	op, err := h.reserveService(name, c, c, id)
+	if err != nil {
+		return err
+	}
+	defer h.ops.done(op)
 	cfg, err := loadConfig(h.db)
 	if err != nil {
 		return err
@@ -259,7 +291,7 @@ func (h *nodeServices) reconcileNamedService(ctx context.Context, name, id strin
 		return nil
 	}
 	if id != "" {
-		return h.attachServiceMounts(ctx, c, selected)
+		return h.attachMount(ctx, c, selected)
 	}
 	return h.reconcileServiceMounts(ctx, c)
 }

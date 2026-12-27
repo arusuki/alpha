@@ -29,7 +29,7 @@ type Handler struct {
 func NewHandler(db *platform.Database) *Handler {
 	docker := &dockerClient{run: runDocker}
 	ops := &operations{active: make(map[*operation]bool), waiting: make(map[*operation]bool), changed: make(chan struct{})}
-	services := &nodeServices{db: db, docker: docker, serviceRun: runServiceDocker, readControl: readServiceControl, writeControl: writeServiceControl}
+	services := &nodeServices{db: db, docker: docker, ops: ops, serviceRun: runServiceDocker, readControl: readServiceControl, writeControl: writeServiceControl}
 	lifecycle := &containerLifecycle{db: db, docker: docker, ops: ops, services: services}
 	return &Handler{
 		db: db, docker: docker, ops: ops, services: services, lifecycle: lifecycle,
@@ -75,15 +75,15 @@ func (h *Handler) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 	if len(parts) == 2 && fullID.MatchString(parts[0]) && r.Method == "POST" {
 		return h.lifecycle.action(w, bounded, user, parts[0], parts[1])
 	}
+	if path == servicesPath || strings.HasPrefix(path, servicesPath+"/") {
+		return h.services.dispatchServices(w, r, user)
+	}
 	if r.Method != "GET" {
-		op := &operation{node: true}
+		op := &operation{node: true, settings: path == "/api/containers/settings"}
 		if !h.ops.try(op) {
 			return containerConflict(errBusy)
 		}
 		defer h.ops.done(op)
-	}
-	if path == servicesPath || strings.HasPrefix(path, servicesPath+"/") {
-		return h.services.dispatchServices(w, r, user)
 	}
 	cfg, err := loadConfig(h.db)
 	if err != nil {

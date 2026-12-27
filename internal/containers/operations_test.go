@@ -234,3 +234,215 @@ func TestWaitingRecoveryReservesOnlyItsEndpoints(t *testing.T) {
 		h.ops.done(node)
 	})
 }
+
+func TestTetragonStopOnlyReservesItsService(t *testing.T) {
+	for _, job := range []string{"create", "member", "restart", "link", "other-service"} {
+		t.Run(job, func(t *testing.T) {
+			s := newServiceFixture(t)
+			h := s.handler
+			s.service.Config.Labels["project-alpha.service"] = "tetragon"
+			if job == "create" || job == "member" {
+				if _, err := h.db.SQL.Exec("DELETE FROM container_records;DELETE FROM owners"); err != nil {
+					t.Fatal(err)
+				}
+				s.docker.absent = true
+			}
+			run := h.services.serviceRun
+			code, body := whileBlocked(t, func(block func()) (int, string) {
+				h.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+					block()
+					return run(ctx, endpoint, args, input)
+				}
+				return call(h, "POST", servicesPath+"/tetragon/stop", "{}", admin)
+			}, func() {
+				expectBusy(t, h, "POST", servicesPath+"/tetragon/restart", "{}")
+				cfg := serviceConfigDefault("tetragon")
+				expectBusy(t, h, "PUT", servicesPath+"/tetragon/settings", httpapi.JSONText(cfg))
+				switch job {
+				case "create":
+					if code, body := call(h, "POST", httpapi.ContainersPath, `{"name":"training"}`, admin); code != 201 {
+						t.Fatal(code, body)
+					}
+				case "member":
+					if code, body := memberCall(h, "PUT", strings.Repeat("b", 32)); code != 200 {
+						t.Fatal(code, body)
+					}
+				case "restart":
+					if code, body := call(h, "POST", httpapi.ContainersPath+"/"+s.docker.c.ID+"/restart", "{}", admin); code != 200 {
+						t.Fatal(code, body)
+					}
+				case "link":
+					op := &operation{containers: []string{s.docker.c.ID}}
+					if !h.ops.try(op) {
+						t.Fatal("link endpoint was blocked")
+					}
+					h.ops.done(op)
+				case "other-service":
+					c := serviceConfigDefault(rootlessService)
+					op, err := h.services.reserveService(rootlessService, c, c, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					h.ops.done(op)
+				}
+			})
+			if code != 200 {
+				t.Fatal(code, body)
+			}
+		})
+	}
+}
+
+func TestMountMutationHoldsOnlyItsTarget(t *testing.T) {
+	for _, action := range []string{"add", "remove"} {
+		t.Run(action, func(t *testing.T) {
+			s := newServiceFixture(t)
+			h := s.handler
+			bob, _ := addSecondContainer(t, h, s.docker)
+			users := []string{"alice"}
+			if action == "remove" {
+				if code, body := s.configure(t, "alice"); code != 200 {
+					t.Fatal(code, body)
+				}
+				users = nil
+			}
+			write := h.services.writeControl
+			code, body := whileBlocked(t, func(block func()) (int, string) {
+				h.services.writeControl = func(ctx context.Context, c ServiceConfig, args []string) (string, error) {
+					if args[0] == action {
+						block()
+					}
+					return write(ctx, c, args)
+				}
+				return s.configure(t, users...)
+			}, func() {
+				expectBusy(t, h, "POST", httpapi.ContainersPath+"/"+s.docker.c.ID+"/restart", "{}")
+				expectBusy(t, h, "PUT", httpapi.OwnersPath, `{"container_id":"`+s.docker.c.ID+`","owner":"carol"}`)
+				expectBusy(t, h, "POST", servicesPath+"/rootless-docker/stop", "{}")
+				if code, body := call(h, "POST", httpapi.ContainersPath+"/"+bob.c.ID+"/stop", "{}", admin); code != 200 {
+					t.Fatal(code, body)
+				}
+			})
+			if code != 200 {
+				t.Fatal(code, body)
+			}
+		})
+	}
+}
+
+func TestMountServiceWaitAllowsLifecycleAndDefersReverseReconcile(t *testing.T) {
+	s := newServiceFixture(t)
+	h := s.handler
+	if code, body := s.configure(t, "alice"); code != 200 {
+		t.Fatal(code, body)
+	}
+	run := h.services.serviceRun
+	code, body := whileBlocked(t, func(block func()) (int, string) {
+		h.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+			if args[0] == "restart" {
+				block()
+			}
+			return run(ctx, endpoint, args, input)
+		}
+		return call(h, "POST", servicesPath+"/rootless-docker/restart", "{}", admin)
+	}, func() {
+		if len(s.bindings) != 0 {
+			t.Fatal("old mounts were not removed before restart")
+		}
+		path := httpapi.ContainersPath + "/" + s.docker.c.ID + "/restart"
+		if code, body := call(h, "POST", path, "{}", admin); code != 200 || !strings.Contains(body, "warning") || !strings.Contains(body, errBusy.Error()) {
+			t.Fatal("lost successful restart or failed to defer attachment", code, body)
+		}
+		overlap := serviceConfigDefault("dram-bw")
+		overlap.SocketPath = "/var/run/docker.sock"
+		overlap.Users = []string{"alice"}
+		expectBusy(t, h, "PUT", servicesPath+"/dram-bw/settings", httpapi.JSONText(overlap))
+		overlap.SocketPath = "/run/another.sock"
+		overlap.ControlSocket = serviceConfigDefault(rootlessService).ControlSocket
+		expectBusy(t, h, "PUT", servicesPath+"/dram-bw/settings", httpapi.JSONText(overlap))
+		if len(s.bindings) != 0 {
+			t.Fatal("reverse path modified mounts while service was restarting")
+		}
+	})
+	if code != 200 || len(s.bindings) != 1 {
+		t.Fatal(code, body, s.bindings)
+	}
+}
+
+func TestMountServiceRechecksNewOwnersAfterLongCommand(t *testing.T) {
+	s := newServiceFixture(t)
+	h := s.handler
+	run := h.services.serviceRun
+	code, body := whileBlocked(t, func(block func()) (int, string) {
+		h.services.serviceRun = func(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+			if args[0] == "update" {
+				block()
+			}
+			return run(ctx, endpoint, args, input)
+		}
+		return s.configure(t, "alice")
+	}, func() {
+		if code, body := call(h, "PUT", httpapi.OwnersPath, `{"container_id":"`+s.docker.c.ID+`","owner":"carol"}`, admin); code != 200 {
+			t.Fatal(code, body)
+		}
+	})
+	if code != 200 || len(s.bindings) != 0 {
+		t.Fatal("mount applied to a stale owner", code, body)
+	}
+}
+
+func TestMountAdmissionChecksOldNewAndJournalTargets(t *testing.T) {
+	s := newServiceFixture(t)
+	h := s.handler
+	bob, _ := addSecondContainer(t, h, s.docker)
+	if code, body := s.configure(t, "alice"); code != 200 {
+		t.Fatal(code, body)
+	}
+	cfg := serviceConfigDefault(rootlessService)
+	cfg.Users = []string{"bob"}
+	for _, id := range []string{s.docker.c.ID, bob.c.ID} {
+		op := &operation{containers: []string{id}}
+		if !h.ops.try(op) {
+			t.Fatal("stale lock")
+		}
+		expectBusy(t, h, "PUT", servicesPath+"/rootless-docker/settings", httpapi.JSONText(cfg))
+		h.ops.done(op)
+	}
+	saved, err := serviceConfig(h.db, rootlessService)
+	if err != nil || len(saved.Users) != 1 || saved.Users[0] != "alice" || len(s.bindings) != 1 {
+		t.Fatal(saved, err, s.bindings)
+	}
+	// Journal entries survive interrupted revocations and can differ from Users.
+	if err := cfg.save(h.db, rootlessService, "test"); err != nil {
+		t.Fatal(err)
+	}
+	op := &operation{containers: []string{s.docker.c.ID}}
+	if !h.ops.try(op) {
+		t.Fatal("target busy")
+	}
+	expectBusy(t, h, "POST", servicesPath+"/rootless-docker/apply", "{}")
+	h.ops.done(op)
+	if _, err := h.services.reserveService(rootlessService, saved, saved, ""); err == nil {
+		t.Fatal("accepted stale settings")
+	}
+}
+
+func TestMountSettingsRespectStoppedServiceDestinations(t *testing.T) {
+	s := newServiceFixture(t)
+	root := serviceConfigDefault(rootlessService)
+	root.Users = []string{"alice"}
+	if err := root.save(s.handler.db, rootlessService, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	next := serviceConfigDefault("dram-bw")
+	next.SocketPath = root.SocketPath
+	next.Users = []string{"alice"}
+	code, body := call(s.handler, "PUT", servicesPath+"/dram-bw/settings", httpapi.JSONText(next), admin)
+	if code != 409 || !strings.Contains(body, "目标路径已被其他服务使用") {
+		t.Fatal(code, body)
+	}
+	saved, err := serviceConfig(s.handler.db, "dram-bw")
+	if err != nil || len(saved.Users) != 0 || len(s.calls) != 0 {
+		t.Fatal("conflicting configuration was applied", err)
+	}
+}

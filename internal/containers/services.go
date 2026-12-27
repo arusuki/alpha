@@ -11,6 +11,7 @@ import (
 )
 
 type nodeServices struct {
+	ops          *operations
 	db           *platform.Database
 	docker       *dockerClient
 	serviceRun   command

@@ -24,7 +24,7 @@ func (h *Handler) Import(ctx context.Context, opts ImportOptions, out io.Writer)
 }
 
 func (h *containerLifecycle) importContainers(ctx context.Context, opts ImportOptions, out io.Writer) error {
-	op := &operation{node: true}
+	op := &operation{node: true, settings: true}
 	if err := h.ops.wait(ctx, op); err != nil {
 		return err
 	}
