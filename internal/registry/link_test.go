@@ -20,7 +20,8 @@ func startLink(t *testing.T, address, token, id, registryID string, dispatch Dis
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		Connect(ctx, LinkConfig{Address: address, Token: token, ControlID: id, RegistryID: registryID}, dispatch, nil)
+		link := Link{Address: address, Token: token, ControlID: id, RegistryID: registryID}
+		link.Connect(ctx, dispatch, nil)
 	}()
 	stop := func() {
 		cancel()
@@ -162,10 +163,19 @@ func TestStableLinkRejectsOnlyIncompatibleBusinessRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serveControl(context.Background(), conn, func(_ context.Context, r Request) (any, error) {
+	var link Link
+	var heartbeats int
+	var firstSeen float64
+	link.serveControl(context.Background(), conn, func(_ context.Context, r Request) (any, error) {
 		calls <- r.Action
 		return map[string]bool{"accepted": true}, nil
-	}, func() {})
+	}, func() {
+		heartbeats++
+		firstSeen = link.Status().LastSeen
+	})
+	if heartbeats != 1 || firstSeen == 0 || link.Status().LastSeen <= firstSeen {
+		t.Fatalf("ordinary RPCs must only advance LastSeen: heartbeats=%d, first=%v status=%+v", heartbeats, firstSeen, link.Status())
+	}
 	for _, want := range []string{"release.v1", "done"} {
 		select {
 		case got := <-calls:

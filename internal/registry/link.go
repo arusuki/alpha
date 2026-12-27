@@ -49,8 +49,10 @@ type Response struct {
 }
 type Dispatch func(context.Context, Request) (any, error)
 
-type LinkConfig struct {
+type Link struct {
 	Address, Token, ControlID, RegistryID string
+	mu                                    sync.Mutex
+	status                                LinkStatus
 }
 type LinkStatus struct {
 	State       string  `json:"state"`
@@ -98,15 +100,17 @@ func Endpoint(address string) (string, error) {
 	return u.String(), nil
 }
 
-// Connect runs on control. Every registry gets its own outbound, reconnecting link.
-func Connect(ctx context.Context, link LinkConfig, dispatch Dispatch, observe func(LinkStatus)) {
-	status := LinkStatus{State: "connecting"}
-	publish := func() {
-		if observe != nil {
-			observe(status)
-		}
+func (link *Link) Status() LinkStatus {
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	if link.status.State == "" {
+		return LinkStatus{State: "connecting"}
 	}
-	publish()
+	return link.status
+}
+
+// Connect runs on control. Every registry gets its own outbound, reconnecting link.
+func (link *Link) Connect(ctx context.Context, dispatch Dispatch, heartbeat func()) {
 	endpoint, err := Endpoint(link.Address)
 	if err != nil {
 		log.Printf("registry: %v", err)
@@ -125,18 +129,15 @@ func Connect(ctx context.Context, link LinkConfig, dispatch Dispatch, observe fu
 		cancel()
 		if err == nil {
 			log.Printf("registry connected: %s", link.Address)
-			status = LinkStatus{State: "connected", ConnectedAt: platform.Now()}
-			err = serveControl(ctx, conn, dispatch, func() {
-				status.LastSeen = platform.Now()
-				publish()
-			})
+			err = link.serveControl(ctx, conn, dispatch, heartbeat)
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		status.State = "reconnecting"
-		status.Error = "连接中断或认证失败，请检查地址、令牌与 registry 绑定；正在自动重连"
-		publish()
+		link.mu.Lock()
+		link.status.State = "reconnecting"
+		link.status.Error = "连接中断或认证失败，请检查地址、令牌与 registry 绑定；正在自动重连"
+		link.mu.Unlock()
 		log.Printf("registry disconnected: %s (%v); reconnecting", link.Address, err)
 		if time.Since(started) > time.Minute {
 			delay = time.Second
@@ -152,7 +153,8 @@ func Connect(ctx context.Context, link LinkConfig, dispatch Dispatch, observe fu
 	}
 }
 
-func serveControl(ctx context.Context, conn *websocket.Conn, dispatch Dispatch, heartbeat func()) error {
+func (link *Link) serveControl(ctx context.Context, conn *websocket.Conn, dispatch Dispatch, heartbeat func()) error {
+	connectedAt := platform.Now()
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
@@ -181,7 +183,13 @@ func serveControl(ctx context.Context, conn *websocket.Conn, dispatch Dispatch, 
 		if err := websocket.JSON.Send(conn, response(req, body, err)); err != nil {
 			return err
 		}
-		heartbeat()
+		link.mu.Lock()
+		newConnection := link.status.State != "connected"
+		link.status = LinkStatus{State: "connected", ConnectedAt: connectedAt, LastSeen: platform.Now()}
+		link.mu.Unlock()
+		if heartbeat != nil && (newConnection || req.Action == "ping") {
+			heartbeat()
+		}
 	}
 }
 

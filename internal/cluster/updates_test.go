@@ -444,3 +444,126 @@ func checkTokenRotation(t *testing.T, cancelled bool) {
 		t.Fatal("stale delivery", first, second)
 	}
 }
+
+func TestRegistryHeartbeatRetriesOnlyFailedTokens(t *testing.T) {
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("GITHUB_TOKEN", "")
+	f := setup(t)
+	db, err := platform.OpenDatabase(t.TempDir(), registry.Initialize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	id, err := db.CheckMode("registry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := registry.NewServer(db, "Abcd1234", platform.RandomHex(32), nil, false)
+	gateway.Hub.Updates, err = updates.New(db.Directory, "registry", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gateway.Hub.Updates.Close()
+	var registryPuts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" {
+			registryPuts.Add(1)
+		}
+		gateway.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	defer gateway.Hub.Close()
+	requireStatus(t, f.request(t, "POST", "/api/cluster/nodes", map[string]string{"kind": "registry", "name": "gateway", "url": server.URL, "token": gateway.Hub.Token}), 201)
+	awaitRegistryState(t, f.control, id, "connected")
+	waitForSync := func(node string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			_, failed := f.control.failedTokens.Load(node)
+			_, busy := f.control.tokenFlights.Load(node)
+			if !failed && !busy {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("token not synchronized", node)
+	}
+	waitForSync(id)
+	var offline atomic.Bool
+	var workerPuts atomic.Int32
+	workerID := strings.Repeat("b", 32)
+	manager, err := updates.New(t.TempDir(), "worker", workerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close()
+	node := &Worker{ID: workerID, Token: platform.RandomHex(32), Updates: manager}
+	workerHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" {
+			workerPuts.Add(1)
+			if offline.Load() {
+				w.WriteHeader(503)
+				return
+			}
+		}
+		node.ServeHTTP(w, r)
+	}))
+	defer workerHTTP.Close()
+	add(t, f, node, workerHTTP, "worker")
+	f.control.syncUpdateDeliveries(t.Context())
+	if workerPuts.Load() != 1 || registryPuts.Load() != 1 {
+		t.Fatalf("idle sync repeated initial PUTs: worker %d registry %d", workerPuts.Load(), registryPuts.Load())
+	}
+	offline.Store(true)
+	requireStatus(t, f.request(t, "PUT", "/api/updates/github-token", map[string]any{"revision": 1, "token": "new-token"}), 200)
+	if _, failed := f.control.failedTokens.Load(workerID); !failed {
+		t.Fatal("no retry marker")
+	}
+	offline.Store(false)
+	if _, err := gateway.Hub.Call(t.Context(), registry.Request{Action: "ping"}); err != nil {
+		t.Fatal(err)
+	}
+	waitForSync(workerID)
+	if manager.GitHubToken() != "new-token" || gateway.Hub.Updates.GitHubToken() != "new-token" {
+		t.Fatal("missed rotation")
+	}
+	f.control.syncUpdateDeliveries(t.Context())
+	if workerPuts.Load() != 3 || registryPuts.Load() != 2 {
+		t.Fatalf("retry should only update worker: worker %d registry %d", workerPuts.Load(), registryPuts.Load())
+	}
+}
+
+func TestStartupReconcilesTokenOnce(t *testing.T) {
+	f := setup(t)
+	id := strings.Repeat("b", 32)
+	m, err := updates.New(t.TempDir(), "worker", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	node := &Worker{ID: id, Token: platform.RandomHex(32), Updates: m}
+	var puts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PUT" {
+			puts.Add(1)
+		}
+		node.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	add(t, f, node, server, "worker")
+	if err := f.control.Updates.SaveGitHubToken(1, "rotation-before-restart", false); err != nil {
+		t.Fatal(err)
+	}
+	f.control.Close()
+	f.control, err = NewControl(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.control.Close()
+	for deadline := time.Now().Add(5 * time.Second); m.GitHubToken() != "rotation-before-restart" && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.control.syncUpdateDeliveries(t.Context())
+	if m.GitHubToken() != "rotation-before-restart" || puts.Load() != 2 {
+		t.Fatal("expected one initial send and one startup reconciliation", puts.Load())
+	}
+}

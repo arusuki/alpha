@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -104,11 +105,19 @@ func (h *nodeFleet) syncGitHubToken(ctx context.Context, n Node) error {
 		h.tokenFlights.Delete(n.ID)
 		close(done)
 	}()
+	// Claim the retry before sending. A concurrent rebind or rotation may
+	// schedule another one while this PUT is still in flight.
+	h.failedTokens.Delete(n.ID)
 	current, err := h.node(n.ID)
 	if err != nil {
+		var api *httpapi.Error
+		if !errors.As(err, &api) || api.Status != http.StatusNotFound {
+			h.failedTokens.Store(n.ID, struct{}{})
+		}
 		return err
 	}
 	if current != n {
+		h.failedTokens.Store(n.ID, struct{}{})
 		return httpapi.NewError(409, "节点已变更，请重试")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -120,7 +129,6 @@ func (h *nodeFleet) syncGitHubToken(ctx context.Context, n Node) error {
 		h.failedTokens.Store(n.ID, struct{}{})
 		return httpapi.NewError(502, "GitHub Token 下发失败，请检查节点连接与服务版本")
 	}
-	h.failedTokens.Delete(n.ID)
 	// A rotation may have timed out waiting for this send. Keep its retry
 	// visible even when the older credential arrived successfully.
 	if token != h.Updates.GitHubToken() {
@@ -244,18 +252,26 @@ func (h *nodeFleet) syncUpdateDeliveries(ctx context.Context) {
 		log.Printf("read release delivery targets: %v", err)
 		return
 	}
-	h.syncUpdateNodes(ctx, nodes)
+	pending := nodes[:0]
+	for _, n := range nodes {
+		if _, failed := h.failedTokens.Load(n.ID); failed || len(h.Updates.PendingForNode(n.ID)) > 0 {
+			pending = append(pending, n)
+		}
+	}
+	h.syncUpdateNodes(ctx, pending)
 }
 
 // Delivery work is woken by durable receipts and the existing registry
 // heartbeat. It has no independent polling or health-check timer.
-func (h *nodeFleet) initReleaseDelivery() {
+func (h *nodeFleet) initReleaseDelivery(startup []Node) {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.releaseCancel = cancel
 	h.releaseWake = make(chan struct{}, 1)
 	h.releaseDone = make(chan struct{})
 	go func() {
 		defer close(h.releaseDone)
+		// Retry markers are in memory. Reconcile the startup roster once.
+		h.syncUpdateNodes(ctx, startup)
 		for {
 			select {
 			case <-ctx.Done():
@@ -265,7 +281,6 @@ func (h *nodeFleet) initReleaseDelivery() {
 			}
 		}
 	}()
-	h.wakeReleaseDelivery()
 }
 
 func (h *nodeFleet) wakeReleaseDelivery() {

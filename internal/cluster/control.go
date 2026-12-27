@@ -70,11 +70,13 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	h.initReleaseDelivery()
-	if err := h.initRegistryLinks(); err != nil {
+	nodes, err := h.nodes("")
+	if err != nil {
 		h.Close()
 		return nil, err
 	}
+	h.initReleaseDelivery(nodes)
+	h.initRegistryLinks(nodes)
 	h.mihomoLocal, err = mihomo.New(db)
 	if err != nil {
 		h.Close()
@@ -412,8 +414,13 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 		return Node{}, err
 	}
 	n, err = h.node(n.ID)
-	if err == nil && n.Kind == "registry" && (id == "" || n.URL != previous.URL || n.Token != previous.Token) {
-		h.startRegistry(n)
+	if err == nil && n.Kind == "registry" {
+		if id == "" || n.URL != previous.URL || n.Token != previous.Token {
+			h.startRegistry(n)
+		} else {
+			h.failedTokens.Store(n.ID, struct{}{})
+			h.wakeReleaseDelivery()
+		}
 	}
 	return n, err
 }
