@@ -84,3 +84,24 @@ func TestRootlessOwnerDoesNotConsumePrimarySlot(t *testing.T) {
 		t.Fatal("child entered primary owners", count, err)
 	}
 }
+
+func TestRootlessOwnersChecksDatabaseState(t *testing.T) {
+	db, err := platform.OpenDatabase(t.TempDir(), Initialize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	for _, tc := range []struct{ sql, want string }{
+		{"UPDATE service_identity SET mode='control'", "worker"},
+		{"DELETE FROM service_identity", sql.ErrNoRows.Error()},
+		{"INSERT INTO service_identity VALUES(1,'worker','worker-id'); PRAGMA user_version=53", "--database-only"},
+	} {
+		if _, err := db.SQL.Exec(tc.sql); err != nil {
+			t.Fatal(err)
+		}
+		err := rootlessOwnersCLI(t.Context(), []string{"--data-dir", db.Directory, "--list"})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("want %s, got %v", tc.want, err)
+		}
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"project-alpha/internal/fsutil"
 )
 
 const Prefix = "v1:"
@@ -32,6 +34,7 @@ func readKey(directory, filename string) ([]byte, error) {
 		return nil, err
 	}
 	if len(key) != 32 {
+		clear(key)
 		return nil, fmt.Errorf("invalid credential encryption key in %s; restore it or use a new data directory", path)
 	}
 	return key, nil
@@ -42,41 +45,24 @@ func createKey(directory, filename string) ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	temp, err := os.CreateTemp(directory, "."+filename+"-*")
+	err := fsutil.CreatePrivateExclusive(filepath.Join(directory, filename), key)
 	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(temp.Name())
-	if err = temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return nil, err
-	}
-	if _, err = temp.Write(key); err != nil {
-		temp.Close()
-		return nil, err
-	}
-	if err = temp.Sync(); err != nil {
-		temp.Close()
-		return nil, err
-	}
-	if err = temp.Close(); err != nil {
-		return nil, err
-	}
-	if err = os.Link(temp.Name(), filepath.Join(directory, filename)); err != nil {
+		clear(key)
 		if errors.Is(err, os.ErrExist) {
 			return readKey(directory, filename)
 		}
 		return nil, err
 	}
-	dir, err := os.Open(directory)
+	return key, nil
+}
+
+func credentialCipher(key []byte) (cipher.AEAD, error) {
+	defer clear(key)
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
-	if err = dir.Sync(); err != nil {
-		return nil, err
-	}
-	return key, nil
+	return cipher.NewGCM(block)
 }
 
 // Encrypt can create a missing key only before the first ciphertext is stored.
@@ -88,11 +74,7 @@ func Encrypt(directory, filename, purpose, plaintext string, hasCiphertext bool)
 	if err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := credentialCipher(key)
 	if err != nil {
 		return "", err
 	}
@@ -117,11 +99,7 @@ func Decrypt(directory, filename, purpose, encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
+	gcm, err := credentialCipher(key)
 	if err != nil {
 		return "", err
 	}
@@ -132,5 +110,6 @@ func Decrypt(directory, filename, purpose, encoded string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot decrypt credential; restore %s or use a new data directory", filename)
 	}
+	defer clear(plaintext)
 	return string(plaintext), nil
 }

@@ -21,28 +21,35 @@ func (e *Error) Error() string                  { return e.Message }
 func NewError(status int, message string) error { return &Error{status, message} }
 
 func RequestBody(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
-	return requestBody(w, r, 65536)
+	raw, err := readJSONObject(w, r, 65536)
+	defer clear(raw)
+	if err != nil {
+		return nil, err
+	}
+	var value map[string]json.RawMessage
+	if json.Unmarshal(raw, &value) != nil {
+		return nil, NewError(400, "请求体必须是有效的 JSON 对象")
+	}
+	return value, nil
 }
 
-func requestBody(w http.ResponseWriter, r *http.Request, limit int64) (map[string]json.RawMessage, error) {
+func readJSONObject(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
 	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || typ != "application/json" {
 		return nil, NewError(415, "请使用 application/json 请求")
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
-	defer clear(raw)
 	var max *http.MaxBytesError
 	if errors.As(err, &max) || len(raw) == 0 {
-		return nil, NewError(413, fmt.Sprintf("请求体需在 1–%d 字节之间", limit))
+		return raw, NewError(413, fmt.Sprintf("请求体需在 1–%d 字节之间", limit))
 	}
 	if err != nil {
-		return nil, NewError(400, "无法读取请求体")
+		return raw, NewError(400, "无法读取请求体")
 	}
-	var value map[string]json.RawMessage
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &value) != nil || value == nil {
-		return nil, NewError(400, "请求体必须是有效的 JSON 对象")
+	if trimmed := bytes.TrimSpace(raw); !utf8.Valid(raw) || len(trimmed) == 0 || trimmed[0] != '{' {
+		return raw, NewError(400, "请求体必须是有效的 JSON 对象")
 	}
-	return value, nil
+	return raw, nil
 }
 
 // DecodeBody applies the shared JSON request checks and rejects unknown fields.
@@ -52,11 +59,8 @@ func DecodeBody(w http.ResponseWriter, r *http.Request, target any) error {
 
 // DecodeBodyLimit also accepts larger, bounded internal worker snapshots.
 func DecodeBodyLimit(w http.ResponseWriter, r *http.Request, target any, limit int64) error {
-	value, err := requestBody(w, r, limit)
-	if err != nil {
-		return err
-	}
-	raw, err := json.Marshal(value)
+	raw, err := readJSONObject(w, r, limit)
+	defer clear(raw)
 	if err != nil {
 		return err
 	}
@@ -64,6 +68,9 @@ func DecodeBodyLimit(w http.ResponseWriter, r *http.Request, target any, limit i
 	d.DisallowUnknownFields()
 	if err = d.Decode(target); err != nil {
 		return NewError(400, "请求字段无效："+err.Error())
+	}
+	if d.Decode(&struct{}{}) != io.EOF {
+		return NewError(400, "请求体必须是有效的 JSON 对象")
 	}
 	return nil
 }

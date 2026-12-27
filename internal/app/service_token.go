@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"project-alpha/internal/cluster"
+	"project-alpha/internal/fsutil"
 	"project-alpha/internal/platform"
 )
 
@@ -24,6 +25,7 @@ func readServiceToken(directory, mode string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer clear(raw)
 	token := strings.TrimSpace(string(raw))
 	if !cluster.ValidToken(token) {
 		return "", fmt.Errorf("invalid saved %s token in %s; restore the token file", mode, path)
@@ -39,36 +41,13 @@ func ensureServiceToken(directory, mode string) (string, error) {
 		return token, err
 	}
 	token = platform.RandomHex(32)
-	temp, err := os.CreateTemp(directory, "."+mode+"-token-*")
+	data := []byte(token + "\n")
+	defer clear(data)
+	err = fsutil.CreatePrivateExclusive(filepath.Join(directory, mode+"-token"), data)
+	if errors.Is(err, os.ErrExist) {
+		return readServiceToken(directory, mode)
+	}
 	if err != nil {
-		return "", err
-	}
-	defer os.Remove(temp.Name())
-	defer temp.Close()
-	if err = temp.Chmod(0o600); err != nil {
-		return "", err
-	}
-	if _, err = temp.WriteString(token + "\n"); err != nil {
-		return "", err
-	}
-	if err = temp.Sync(); err != nil {
-		return "", err
-	}
-	if err = temp.Close(); err != nil {
-		return "", err
-	}
-	if err = os.Link(temp.Name(), filepath.Join(directory, mode+"-token")); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return readServiceToken(directory, mode)
-		}
-		return "", err
-	}
-	dir, err := os.Open(directory)
-	if err != nil {
-		return "", err
-	}
-	defer dir.Close()
-	if err = dir.Sync(); err != nil {
 		return "", err
 	}
 	return token, nil

@@ -217,7 +217,9 @@ func runConfigured(ctx context.Context, o options, out io.Writer) error {
 }
 
 type updateRun struct {
-	options
+	opts             options
+	role             string
+	servicesOnly     bool
 	db               *platform.Database
 	lock, binLock    *os.File
 	schema           int
@@ -226,6 +228,13 @@ type updateRun struct {
 	files            []binary
 	configured       *configuredUpdater
 	containers       *containerPlan
+}
+
+func (u *updateRun) effectiveOptions() options {
+	o := u.opts
+	o.role = u.role
+	o.servicesOnly = u.servicesOnly
+	return o
 }
 
 func (u *updateRun) close() {
@@ -247,9 +256,9 @@ func (u *updateRun) openDatabase() error {
 	if u.role == "share-node" {
 		return nil
 	}
-	readOnly := u.check || u.prepare != nil || u.bootstrap
+	readOnly := u.opts.check || u.opts.prepare != nil || u.opts.bootstrap
 	var err error
-	u.db, err = platform.OpenExistingDatabase(u.directory, readOnly)
+	u.db, err = platform.OpenExistingDatabase(u.opts.directory, readOnly)
 	if err != nil {
 		return fmt.Errorf("open existing database: %w", err)
 	}
@@ -260,7 +269,7 @@ func (u *updateRun) openDatabase() error {
 		}
 	}
 	var role string
-	if u.bootstrap {
+	if u.opts.bootstrap {
 		u.schema, role, err = u.db.DatabaseIdentity()
 	} else {
 		u.schema, role, err = u.db.DatabaseState()
@@ -285,7 +294,7 @@ func (u *updateRun) migrateOnly(out io.Writer) error {
 	if _, err := backupDatabase(u.db, out); err != nil {
 		return err
 	}
-	if err := platform.UpgradeDatabase(u.directory, u.role, u.lock, nil); err != nil {
+	if err := platform.UpgradeDatabase(u.opts.directory, u.role, u.lock, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "数据库已原地升级：%d → %d\n", u.schema, platform.DatabaseVersion)
@@ -293,7 +302,7 @@ func (u *updateRun) migrateOnly(out io.Writer) error {
 }
 
 func (u *updateRun) checkInstallation(ctx context.Context) error {
-	o := u.options
+	o := u.effectiveOptions()
 	if o.role == "worker" {
 		dir, e := filepath.EvalSymlinks(o.binDir)
 		if e == nil && dir == filepath.Dir(link.Helper) {
@@ -327,7 +336,7 @@ func (u *updateRun) checkInstallation(ctx context.Context) error {
 }
 
 func (u *updateRun) selectRelease(ctx context.Context, g github) error {
-	o := u.options
+	o := u.effectiveOptions()
 	var err error
 	var r Release
 	if o.prepared != nil {
@@ -384,7 +393,7 @@ func (u *updateRun) plan(ctx context.Context, g github, out io.Writer) (bool, er
 	if next.compare(old) == 0 && !u.servicesOnly {
 		if u.role != "worker" {
 			// Even a no-op must let the target validate its database window.
-			if !u.bootstrap {
+			if !u.opts.bootstrap {
 				fmt.Fprintln(out, "已是最新版本。仅升级数据库用 --database-only。")
 				return false, nil
 			}
@@ -397,16 +406,16 @@ func (u *updateRun) plan(ctx context.Context, g github, out io.Writer) (bool, er
 		u.files = nil
 	}
 	for _, f := range u.files {
-		fmt.Fprintf(out, "更新：%s\n", filepath.Join(u.binDir, f.destination))
+		fmt.Fprintf(out, "更新：%s\n", filepath.Join(u.opts.binDir, f.destination))
 	}
 	if u.role == "worker" {
 		fmt.Fprintf(out, "准备节点运维镜像 %s，更新已部署的 Tetragon、DRAM、Rootless Docker，保留部署参数和启停状态。\n", platform.WorkspaceImage())
 	}
-	return !u.check, nil
+	return !u.opts.check, nil
 }
 
 func (u *updateRun) stageRelease(ctx context.Context, g github) error {
-	o, r := u.options, u.release
+	o, r := u.effectiveOptions(), u.release
 	var err error
 	if o.prepared != nil {
 		if err := o.prepared.verify(append(releaseFiles(o.role), binary{source: "release.tar.gz"})); err != nil {
@@ -444,7 +453,7 @@ func (u *updateRun) stageRelease(ctx context.Context, g github) error {
 }
 
 func (u *updateRun) checkUpdater() error {
-	o := u.options
+	o := u.effectiveOptions()
 	if o.servicesOnly {
 		return nil
 	}
@@ -466,7 +475,7 @@ func (u *updateRun) checkUpdater() error {
 }
 
 func (u *updateRun) planServices(ctx context.Context, out io.Writer) error {
-	o := u.options
+	o := u.effectiveOptions()
 	if o.role != "worker" {
 		return nil
 	}
@@ -497,7 +506,7 @@ func (u *updateRun) planServices(ctx context.Context, out io.Writer) error {
 }
 
 func (u *updateRun) savePreparation(out io.Writer) error {
-	o, r, stage := u.options, u.release, u.stage
+	o, r, stage := u.effectiveOptions(), u.release, u.stage
 	raw, err := json.Marshal(u.containers)
 	if err != nil {
 		return err
@@ -522,23 +531,74 @@ func (u *updateRun) savePreparation(out io.Writer) error {
 	return nil
 }
 
-func run(ctx context.Context, opts options, g github, out io.Writer) error {
-	u := updateRun{options: opts}
-	defer u.close()
-	if u.docker == nil {
-		u.docker = runDocker
+func (u *updateRun) runMigration(ctx context.Context, out io.Writer) error {
+	o := u.effectiveOptions()
+	if u.db == nil || o.servicesOnly {
+		return nil
 	}
+	cmd := exec.CommandContext(ctx, filepath.Join(o.binDir, "alpha-updater"), "_migrate", o.role, o.directory)
+	cmd.ExtraFiles = []*os.File{u.lock}
+	// Do not kill the migration process on Ctrl-C: wait for its atomic transaction
+	// to finish so the parent can reliably decide whether to restore binaries.
+	cmd.Cancel = func() error { return os.ErrProcessDone }
+	b, e := cmd.CombinedOutput()
+	if e != nil {
+		var after int
+		queryErr := u.db.SQL.QueryRow("PRAGMA user_version").Scan(&after)
+		if queryErr != nil || after != u.schema {
+			return fmt.Errorf("%w: process error %v, schema %d -> %d, query error %v: %s", errMigrationUncertain, e, u.schema, after, queryErr, b)
+		}
+		return fmt.Errorf("release migration failed: %w: %s", e, b)
+	}
+	fmt.Fprint(out, string(b))
+	return nil
+}
+
+func (u *updateRun) commitContainersAndDatabase(ctx context.Context, out io.Writer) error {
+	if u.containers == nil {
+		return u.runMigration(ctx, out)
+	}
+	prior, err := u.containers.apply(ctx, u.opts.binDir, u.opts.docker, out)
+	if err != nil {
+		return err
+	}
+	if err = u.runMigration(ctx, out); err != nil {
+		if errors.Is(err, errMigrationUncertain) {
+			return err
+		}
+		return errors.Join(err, prior.restore())
+	}
+	return nil
+}
+
+func (u *updateRun) commitInstall(ctx context.Context, out io.Writer) error {
+	prior, err := u.configured.apply(u.opts.binDir, out)
+	if err != nil {
+		return err
+	}
+	if err = u.commitContainersAndDatabase(ctx, out); err != nil && !errors.Is(err, errMigrationUncertain) && !errors.Is(err, errContainerUncertain) {
+		return errors.Join(err, prior.restore())
+	}
+	return err
+}
+
+func run(ctx context.Context, opts options, g github, out io.Writer) error {
+	if opts.docker == nil {
+		opts.docker = runDocker
+	}
+	u := updateRun{opts: opts, role: opts.role, servicesOnly: opts.servicesOnly}
+	defer u.close()
 	if err := u.openDatabase(); err != nil {
 		return err
 	}
-	if u.databaseOnly {
+	if u.opts.databaseOnly {
 		return u.migrateOnly(out)
 	}
 	proceed, err := u.plan(ctx, g, out)
 	if err != nil || !proceed {
 		return err
 	}
-	o, r := u.options, u.release
+	o, r := u.effectiveOptions(), u.release
 	if o.bootstrap {
 		return bootstrapRelease(ctx, o, r, g, out)
 	}
@@ -548,8 +608,7 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 	if err := u.checkUpdater(); err != nil {
 		return err
 	}
-	configured := u.configured
-	updaterLock, err := configured.lock(o.binDir)
+	updaterLock, err := u.configured.lock(o.binDir)
 	if err != nil {
 		return err
 	}
@@ -559,8 +618,7 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 	if err := u.planServices(ctx, out); err != nil {
 		return err
 	}
-	containers := u.containers
-	if o.servicesOnly && len(containers.Updates) == 0 {
+	if o.servicesOnly && len(u.containers.Updates) == 0 {
 		fmt.Fprintln(out, "服务容器无需重建，等待运行中的 worker 验收运维容器。若已停服，请按原配置启动 worker。")
 		if err := writeServiceSync(o.directory, r.Tag, "completed"); err != nil {
 			return err
@@ -574,62 +632,14 @@ func run(ctx context.Context, opts options, g github, out io.Writer) error {
 	if o.prepare != nil {
 		return u.savePreparation(out)
 	}
-	db, lock, schema := u.db, u.lock, u.schema
 	backup := ""
-	if db != nil && !o.servicesOnly {
-		backup, err = backupDatabase(db, out)
+	if u.db != nil && !o.servicesOnly {
+		backup, err = backupDatabase(u.db, out)
 		if err != nil {
 			return err
 		}
 	}
-	migrate := func() error {
-		if db == nil || o.servicesOnly {
-			return nil
-		}
-		cmd := exec.CommandContext(ctx, filepath.Join(o.binDir, "alpha-updater"), "_migrate", o.role, o.directory)
-		cmd.ExtraFiles = []*os.File{lock}
-		// Do not kill the migration process on Ctrl-C: wait for its atomic transaction
-		// to finish so the parent can reliably decide whether to restore binaries.
-		cmd.Cancel = func() error { return os.ErrProcessDone }
-		b, e := cmd.CombinedOutput()
-		if e != nil {
-			var after int
-			queryErr := db.SQL.QueryRow("PRAGMA user_version").Scan(&after)
-			if queryErr != nil || after != schema {
-				return fmt.Errorf("%w: process error %v, schema %d -> %d, query error %v: %s", errMigrationUncertain, e, schema, after, queryErr, b)
-			}
-			return fmt.Errorf("release migration failed: %w: %s", e, b)
-		}
-		fmt.Fprint(out, string(b))
-		return nil
-	}
-	commit := func() error {
-		if containers == nil {
-			return migrate()
-		}
-		prior, err := containers.apply(ctx, o.binDir, o.docker, out)
-		if err != nil {
-			return err
-		}
-		if err = migrate(); err != nil {
-			if errors.Is(err, errMigrationUncertain) {
-				return err
-			}
-			return errors.Join(err, prior.restore())
-		}
-		return nil
-	}
-	installCommit := func() error {
-		prior, err := configured.apply(o.binDir, out)
-		if err != nil {
-			return err
-		}
-		if err = commit(); err != nil && !errors.Is(err, errMigrationUncertain) && !errors.Is(err, errContainerUncertain) {
-			return errors.Join(err, prior.restore())
-		}
-		return err
-	}
-	if err = install(o.binDir, u.stage, u.files, backup, installCommit, out); err != nil {
+	if err = install(o.binDir, u.stage, u.files, backup, func() error { return u.commitInstall(ctx, out) }, out); err != nil {
 		return err
 	}
 	if o.role == "worker" {

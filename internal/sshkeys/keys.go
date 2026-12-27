@@ -3,6 +3,7 @@ package sshkeys
 
 import (
 	"crypto/elliptic"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -81,6 +82,21 @@ func Normalize(value string) (string, error) {
 		return "", bad
 	}
 	return parts[0] + " " + parts[1], nil
+}
+
+// Fingerprint returns the OpenSSH SHA256 fingerprint of a validated public key.
+func Fingerprint(key string) (string, error) {
+	normalized, err := Normalize(key)
+	if err != nil {
+		return "", err
+	}
+	_, encoded, _ := strings.Cut(normalized, " ")
+	blob, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(blob)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:]), nil
 }
 
 // SSH mpints are signed and must use the shortest representation. Reject

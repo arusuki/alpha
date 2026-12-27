@@ -478,3 +478,26 @@ func TestPartialInstallFailureRestoresPriorFiles(t *testing.T) {
 		t.Fatal("partial binary update not rolled back")
 	}
 }
+
+func TestResolvedWorkerUpdateOptions(t *testing.T) {
+	db := oldDatabase(t, "worker")
+	dir := t.TempDir()
+	const tag = "v0.6.0"
+	writeFile(t, filepath.Join(dir, "project-alpha"), script("project-alpha", tag))
+	opts := options{role: "auto", directory: db.Directory, binDir: dir, tag: tag, check: true, downloaded: dir}
+	u := updateRun{opts: opts, role: opts.role}
+	defer u.close()
+	if err := u.openDatabase(); err != nil {
+		t.Fatal(err)
+	}
+	if proceed, err := u.plan(t.Context(), github{}, io.Discard); err != nil || proceed {
+		t.Fatal(proceed, err)
+	}
+	resolved := u.effectiveOptions()
+	if resolved.role != "worker" || !resolved.servicesOnly || !resolved.check || resolved.tag != tag || len(u.files) != 0 {
+		t.Fatal("same-version worker should only sync services")
+	}
+	if u.opts.role != "auto" || u.opts.servicesOnly {
+		t.Fatal("plan mutated original options")
+	}
+}

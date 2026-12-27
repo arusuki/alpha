@@ -2,9 +2,7 @@ package bastion
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -90,11 +88,9 @@ func inspectIdentity(ctx context.Context, path string) (sshIdentity, error) {
 	if err != nil {
 		return identity, err
 	}
-	blob, _ := base64.StdEncoding.DecodeString(strings.Fields(key)[1])
-	digest := sha256.Sum256(blob)
 	identity.PublicKey = key
-	identity.Fingerprint = "SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
-	return identity, nil
+	identity.Fingerprint, err = sshkeys.Fingerprint(key)
+	return identity, err
 }
 
 func (h *sshStore) identityDirectory() string {

@@ -282,7 +282,7 @@ func TestMissingGPUCommands(t *testing.T) {
 	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "PATH") || strings.Count(err.Error(), "nvidia-smi") != 1 || strings.Contains(err.Error(), "exec:") {
 		t.Error("GPU sample", err)
 	}
-	_, err = RootlessContainers(t.Context(), m.db, containers.RootlessControlSocket)
+	_, err = containers.RootlessContainers(t.Context(), m.db)
 	if !errors.Is(err, exec.ErrNotFound) || !strings.Contains(err.Error(), "Docker CLI") || strings.Contains(err.Error(), "exec:") {
 		t.Error("rootless Docker", err)
 	}

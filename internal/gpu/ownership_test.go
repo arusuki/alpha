@@ -34,14 +34,14 @@ func TestRootlessManualOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", true); err != nil {
+	if err := containers.SetRootlessOwners(ctx, m.db, []string{a, b}, "alice", "admin", true); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
 	for range 2 {
-		if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", false); err != nil {
+		if err := containers.SetRootlessOwners(ctx, m.db, []string{a, b}, "alice", "admin", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -88,7 +88,7 @@ func TestRootlessManualOwnership(t *testing.T) {
 	}
 	// Removal works for containers already deleted or while Docker is unavailable.
 	t.Setenv("PATH", t.TempDir())
-	if err := SetRootlessOwners(ctx, m.db, containers.RootlessControlSocket, []string{a}, "", "admin", false); err != nil {
+	if err := containers.SetRootlessOwners(ctx, m.db, []string{a}, "", "admin", false); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 1 {
@@ -109,14 +109,14 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 	}{
 		{nil, "alice"}, {[]string{"short"}, "alice"}, {[]string{a}, "missing"}, {[]string{parent}, "alice"}, {[]string{a, strings.Repeat("d", 64)}, "alice"},
 	} {
-		if err := SetRootlessOwners(context.Background(), m.db, containers.RootlessControlSocket, tc.ids, tc.owner, "admin", false); err == nil {
+		if err := containers.SetRootlessOwners(context.Background(), m.db, tc.ids, tc.owner, "admin", false); err == nil {
 			t.Fatal("invalid accepted", tc)
 		}
 	}
 	if _, err := m.db.SQL.Exec("CREATE TRIGGER reject_owner_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT,'failure'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetRootlessOwners(context.Background(), m.db, containers.RootlessControlSocket, []string{a, b}, "alice", "admin", false); err == nil {
+	if err := containers.SetRootlessOwners(context.Background(), m.db, []string{a, b}, "alice", "admin", false); err == nil {
 		t.Fatal("expected rollback")
 	}
 	if rows, err := m.db.RootlessOwnerships(); err != nil || len(rows) != 0 {
@@ -127,7 +127,7 @@ func TestRootlessOwnershipRejectsInvalidTargetsAndRollsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	if _, err := RootlessContainers(context.Background(), m.db, containers.RootlessControlSocket); err == nil {
+	if _, err := containers.RootlessContainers(context.Background(), m.db); err == nil {
 		t.Fatal("rootful engine accepted")
 	}
 }

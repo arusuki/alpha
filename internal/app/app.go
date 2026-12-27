@@ -204,7 +204,9 @@ func (cfg serviceConfig) run(ctx context.Context) error {
 			return err
 		}
 		defer control.Close()
-		return cfg.listen(ctx, platform.NewServer(db, control, web.Assets, cfg.hosts, cfg.secure), control.Updates)
+		server := platform.NewServer(db, control, web.Assets, cfg.hosts, cfg.secure)
+		server.ShareEntrance = control.ShareEntrance
+		return cfg.listen(ctx, server, control.Updates)
 	}
 	lock, err := db.LockService()
 	if err != nil {

@@ -144,3 +144,17 @@ func TestMultipleKeysNormalizeAndRewrite(t *testing.T) {
 		t.Fatalf("remove: %s %v", removed, err)
 	}
 }
+
+func TestFingerprint(t *testing.T) {
+	const want = "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
+	for _, key := range []string{testKey, testKey + " comment"} {
+		if got, err := Fingerprint(key); err != nil || got != want {
+			t.Fatalf("got %q, %v, want %q", got, err, want)
+		}
+	}
+	for _, key := range []string{"", "ssh-ed25519 AAAA", "ssh-rsa " + strings.Fields(testKey)[1], testKey + "\n" + testKey} {
+		if got, err := Fingerprint(key); err == nil || got != "" {
+			t.Fatal("fingerprint returned for invalid key")
+		}
+	}
+}

@@ -2,9 +2,7 @@ package bastion
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"fmt"
 	"slices"
 	"sort"
@@ -106,15 +104,17 @@ func keyReferenced(members []poolMember, key string) bool {
 	return false
 }
 
-func indexPool(s ShareNode, v keySnapshot, members []poolMember) []poolKey {
+func indexPool(s ShareNode, v keySnapshot, members []poolMember) ([]poolKey, error) {
 	index := map[string][]poolMember{}
 	for _, member := range members {
 		index[member.PublicKey] = append(index[member.PublicKey], member)
 	}
 	out := make([]poolKey, 0, len(v.Keys))
 	for id, key := range v.Keys {
-		blob, _ := base64.StdEncoding.DecodeString(strings.Fields(key)[1])
-		digest := sha256.Sum256(blob)
+		fingerprint, err := sshkeys.Fingerprint(key)
+		if err != nil {
+			return nil, fmt.Errorf("公钥池条目 %s 无效: %w", id, err)
+		}
 		refs := index[key]
 		if refs == nil {
 			refs = []poolMember{}
@@ -123,10 +123,10 @@ func indexPool(s ShareNode, v keySnapshot, members []poolMember) []poolKey {
 		if len(refs) > 0 {
 			state = "used"
 		}
-		out = append(out, poolKey{id, s.ID, s.Name, key, "SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:]), state, refs})
+		out = append(out, poolKey{id, s.ID, s.Name, key, fingerprint, state, refs})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return out, nil
 }
 
 func ensurePoolKeys(v *keySnapshot, keys ...string) {
@@ -175,11 +175,12 @@ func (h *keyPool) inspectAll(ctx context.Context, remote remoteCommand) ([]poolK
 				return
 			}
 			members, e := h.poolMembers(s.ID)
+			if e == nil {
+				keys[i], e = indexPool(s, keySnapshot{Version: reply.Version, Keys: reply.Keys}, members)
+			}
 			if e != nil {
 				problems[i] = s.Name + ": " + e.Error()
-				return
 			}
-			keys[i] = indexPool(s, keySnapshot{Version: reply.Version, Keys: reply.Keys}, members)
 		})
 	}
 	wg.Wait()

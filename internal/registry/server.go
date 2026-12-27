@@ -326,48 +326,59 @@ func registrationStorageError() error {
 	return httpapi.NewError(500, "注册内容密钥或密文不可用；请恢复数据目录中的 registry-registration.key（权限须为 0600）及原密文，或使用新数据目录")
 }
 
-func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, invitation string) error {
-	input, err := httpapi.RequestBody(w, r)
+func (s *Server) saveRegistration(w http.ResponseWriter, r *http.Request, v *session) error {
+	var req httpapi.Registration
+	err := httpapi.DecodeBody(w, r, &req)
+	var api *httpapi.Error
+	if err != nil && (!errors.As(err, &api) || api.Status != 400) {
+		return err
+	}
+	if err != nil || req.InvitationCode != "" {
+		return httpapi.NewError(400, "注册字段无效；邀请码由入口提供")
+	}
+	if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
+		return err
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
+		return err
+	}
+	defer clear(body)
+	var loaded string
+	var registered bool
+	// Persist the encrypted request atomically; never replace a missing key
+	// while another registration still needs it for recovery.
+	err = s.DB.Transaction(func(tx *sql.Tx) error {
+		var pending bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM registry_sessions WHERE registered=0 AND registration<>'')").Scan(&pending); err != nil {
+			return err
+		}
+		encrypted, err := credentials.Encrypt(s.DB.Directory, "registry-registration.key", "registry.registration/"+v.Hash, string(body), pending)
+		if err != nil {
+			return registrationStorageError()
+		}
+		if _, err = tx.Exec("UPDATE registry_sessions SET registration=? WHERE token_hash=? AND registration='' AND registered=0", encrypted, v.Hash); err != nil {
+			return err
+		}
+		return tx.QueryRow("SELECT registration,registered FROM registry_sessions WHERE token_hash=?", v.Hash).Scan(&loaded, &registered)
+	})
+	if err != nil {
+		return err
+	}
+	v.Registration, v.Registered = loaded, registered
+	return nil
+}
+
+func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, invitation string) error {
+	if v.Registered || v.Registration != "" {
+		if _, err := httpapi.RequestBody(w, r); err != nil {
+			return err
+		}
+	} else if err := s.saveRegistration(w, r, v); err != nil {
 		return err
 	}
 	if v.Registered {
 		return nil
-	}
-	if v.Registration == "" {
-		raw, _ := json.Marshal(input)
-		var req httpapi.Registration
-		d := json.NewDecoder(bytes.NewReader(raw))
-		d.DisallowUnknownFields()
-		if err = d.Decode(&req); err != nil || req.InvitationCode != "" {
-			return httpapi.NewError(400, "注册字段无效；邀请码由入口提供")
-		}
-		if err := httpapi.ValidateMemberPassword(req.Password); err != nil {
-			return err
-		}
-		body, _ := json.Marshal(req)
-		// Persist the encrypted request atomically; never replace a missing key
-		// while another registration still needs it for recovery.
-		err = s.DB.Transaction(func(tx *sql.Tx) error {
-			var pending bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM registry_sessions WHERE registered=0 AND registration<>'')").Scan(&pending); err != nil {
-				return err
-			}
-			encrypted, err := credentials.Encrypt(s.DB.Directory, "registry-registration.key", "registry.registration/"+v.Hash, string(body), pending)
-			if err != nil {
-				return registrationStorageError()
-			}
-			if _, err = tx.Exec("UPDATE registry_sessions SET registration=? WHERE token_hash=? AND registration='' AND registered=0", encrypted, v.Hash); err != nil {
-				return err
-			}
-			return tx.QueryRow("SELECT registration,registered FROM registry_sessions WHERE token_hash=?", v.Hash).Scan(&v.Registration, &v.Registered)
-		})
-		if err != nil {
-			return err
-		}
-		if v.Registered {
-			return nil
-		}
 	}
 	// The invitation stays in the entry URL; only its digest is persisted here.
 	var registration httpapi.Registration
@@ -375,7 +386,9 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 	if err != nil {
 		return registrationStorageError()
 	}
-	if err = json.Unmarshal([]byte(plaintext), &registration); err != nil {
+	saved := []byte(plaintext)
+	defer clear(saved)
+	if err = json.Unmarshal(saved, &registration); err != nil {
 		return err
 	}
 	registration.InvitationCode = invitation
@@ -383,6 +396,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 	if err != nil {
 		return err
 	}
+	defer clear(body)
 	_, err = s.Hub.Call(r.Context(), Request{Action: "register", Invitation: invitation, Token: v.Token, Body: body})
 	if err != nil {
 		var api *httpapi.Error

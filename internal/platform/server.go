@@ -14,24 +14,20 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"project-alpha/internal/httpapi"
 )
 
-type loginAttempt struct {
-	Count int
-	At    time.Time
-}
 type Server struct {
-	DB           *Database
-	Module       Module
-	Assets       fs.ReadFileFS
-	AllowedHosts map[string]bool
-	SecureCookie bool
-	mu           sync.Mutex
-	attempts     map[string]loginAttempt
+	DB            *Database
+	Module        Module
+	Assets        fs.ReadFileFS
+	AllowedHosts  map[string]bool
+	SecureCookie  bool
+	ShareEntrance func(string, string) (bool, error)
+	attempts      *httpapi.AttemptLimit
+	assetPaths    map[string]string
+	hasStatusPage bool
 }
 
 // Module handles authenticated requests after the platform's host and CSRF checks.
@@ -48,11 +44,53 @@ type PublicModule interface {
 }
 
 func NewServer(db *Database, module Module, assets fs.ReadFileFS, hosts []string, secure bool) *Server {
-	s := &Server{DB: db, Module: module, Assets: assets, AllowedHosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, SecureCookie: secure, attempts: map[string]loginAttempt{}}
+	s := &Server{
+		DB: db, Module: module, Assets: assets, SecureCookie: secure,
+		AllowedHosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true},
+		attempts:     httpapi.NewSlidingAttemptLimit(10, 1024),
+	}
 	for _, h := range hosts {
 		s.AllowedHosts[strings.ToLower(h)] = true
 	}
+	if assets != nil {
+		s.indexAssets()
+	}
 	return s
+}
+
+func (s *Server) indexAssets() {
+	entries, err := fs.ReadDir(s.Assets, ".")
+	if err != nil {
+		log.Printf("无法列出静态资源: %v", err)
+		return
+	}
+	s.assetPaths = make(map[string]string, len(entries))
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		name := entry.Name()
+		switch name {
+		case "index.html":
+			s.assetPaths["/"] = name
+		case "status.html":
+			s.hasStatusPage = true
+		default:
+			if ext := filepath.Ext(name); ext == ".js" || ext == ".css" {
+				s.assetPaths["/"+name] = name
+			}
+		}
+	}
+}
+
+func (s *Server) assetName(path string) string {
+	if nodePageRoute.MatchString(path) {
+		return s.assetPaths["/"]
+	}
+	if s.hasStatusPage && statusPageRoute.MatchString(path) {
+		return "status.html"
+	}
+	return s.assetPaths[path]
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -70,31 +108,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	assets := map[string]string{
-		"/storage-live.js": "storage-live.js", "/storage-live.css": "storage-live.css",
-		"/disk-capacity.js": "disk-capacity.js", "/disk-capacity.css": "disk-capacity.css",
-		"/gpu.js": "gpu.js", "/gpu.css": "gpu.css",
-		"/": "index.html", "/usage.js": "usage.js",
-		"/motion.js": "motion.js", "/motion.css": "motion.css",
-		"/navigation.js": "navigation.js",
-		"/clipboard.js":  "clipboard.js",
-		"/app.js":        "app.js", "/platform.js": "platform.js", "/settings.js": "settings.js", "/updates.js": "updates.js", "/mihomo.js": "mihomo.js",
-		"/interconnect.js": "interconnect.js", "/interconnect.css": "interconnect.css",
-		"/dashboard.js": "dashboard.js", "/process.js": "process.js", "/services.js": "services.js", "/containers.js": "containers.js",
-		"/style.css": "style.css", "/workspace.css": "workspace.css",
-		"/cluster.js": "cluster.js", "/cluster.css": "cluster.css", "/auth.css": "auth.css", "/auth.js": "auth.js", "/members.js": "members.js", "/bastion.js": "bastion.js",
-	}
-	assetPath := r.URL.Path
-	if nodePageRoute.MatchString(assetPath) {
-		assetPath = "/"
-	}
-	assets["/status.js"] = "status.js"
-	assets["/member-disk.js"] = "member-disk.js"
-	assets["/status.css"] = "status.css"
-	if statusPageRoute.MatchString(assetPath) {
-		assets[assetPath] = "status.html"
-	}
-	if filename, ok := assets[assetPath]; r.Method == "GET" && ok {
+	if filename := s.assetName(r.URL.Path); r.Method == http.MethodGet && filename != "" {
 		body, err := s.Assets.ReadFile(filename)
 		if err != nil {
 			s.writeError(w, err)
@@ -133,11 +147,9 @@ func (s *Server) guard(r *http.Request) error {
 		return httpapi.NewError(400, "无效的 Host")
 	}
 	shareEntrance := false
-	if shares, ok := s.Module.(interface {
-		ShareEntrance(string, string) (bool, error)
-	}); ok {
+	if check := s.ShareEntrance; check != nil {
 		if address, e := netip.ParseAddr(host.Hostname()); e == nil {
-			shareEntrance, err = shares.ShareEntrance(address.Unmap().String(), host.Port())
+			shareEntrance, err = check(address.Unmap().String(), host.Port())
 			if err != nil {
 				return err
 			}
@@ -161,24 +173,6 @@ func (s *Server) guard(r *http.Request) error {
 			}
 		}
 	}
-	return nil
-}
-
-func (s *Server) checkAttempts(r *http.Request) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	for ip, a := range s.attempts {
-		if now.Sub(a.At) > 5*time.Minute {
-			delete(s.attempts, ip)
-		}
-	}
-	ip := httpapi.ClientIP(r)
-	a, exists := s.attempts[ip]
-	if a.Count >= 10 || !exists && len(s.attempts) >= 1024 {
-		return httpapi.NewError(429, "登录尝试过多，请在 5 分钟后重试")
-	}
-	s.attempts[ip] = loginAttempt{a.Count + 1, now}
 	return nil
 }
 
@@ -278,8 +272,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, setup bool) (int,
 	if err != nil {
 		return 0, nil, err
 	}
-	if err = s.checkAttempts(r); err != nil {
-		return 0, nil, err
+	if !s.attempts.Allow(r) {
+		return 0, nil, httpapi.NewError(429, "登录尝试过多，请在 5 分钟后重试")
 	}
 	if setup {
 		if _, err = db.CreateUser(value, "setup", true); err != nil {
@@ -294,10 +288,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, setup bool) (int,
 	if err != nil {
 		return 0, nil, err
 	}
-	s.mu.Lock()
-	ip := httpapi.ClientIP(r)
-	delete(s.attempts, ip)
-	s.mu.Unlock()
+	s.attempts.Reset(r)
 	s.cookie(w, token)
 	return 200, object{"user": session.User, "csrf": session.CSRF}, nil
 }

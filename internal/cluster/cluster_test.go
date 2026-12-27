@@ -62,6 +62,7 @@ func setup(t *testing.T) *fixture {
 	}
 	t.Cleanup(control.Close)
 	server := platform.NewServer(db, control, web.Assets, nil, false)
+	server.ShareEntrance = control.ShareEntrance
 
 	return &fixture{db, control, server, session.User, token, session.CSRF}
 }

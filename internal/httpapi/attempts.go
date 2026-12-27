@@ -16,10 +16,24 @@ type AttemptLimit struct {
 	mu                      sync.Mutex
 	clients                 map[string]attempt
 	maxAttempts, maxClients int
+	sliding                 bool
 }
 
 func NewAttemptLimit(attempts, clients int) *AttemptLimit {
 	return &AttemptLimit{clients: map[string]attempt{}, maxAttempts: attempts, maxClients: clients}
+}
+
+func NewSlidingAttemptLimit(attempts, clients int) *AttemptLimit {
+	l := NewAttemptLimit(attempts, clients)
+	l.sliding = true
+	return l
+}
+
+func (l *AttemptLimit) Reset(r *http.Request) {
+	ip := ClientIP(r)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.clients, ip)
 }
 
 func ClientIP(r *http.Request) string {
@@ -38,7 +52,8 @@ func (l *AttemptLimit) allow(ip string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for key, a := range l.clients {
-		if now.Sub(a.since) >= 5*time.Minute {
+		age := now.Sub(a.since)
+		if age > 5*time.Minute || !l.sliding && age == 5*time.Minute {
 			delete(l.clients, key)
 		}
 	}
@@ -46,7 +61,7 @@ func (l *AttemptLimit) allow(ip string, now time.Time) bool {
 	if a.count >= l.maxAttempts || !exists && len(l.clients) >= l.maxClients {
 		return false
 	}
-	if !exists {
+	if !exists || l.sliding {
 		a.since = now
 	}
 	a.count++
