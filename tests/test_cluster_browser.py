@@ -18,10 +18,10 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
     subprocess.run(['go', 'build', '-o', str(binary), './cmd/project-alpha'], cwd=repo, check=True)
     processes, logs = [], []
 
-    def start(name, mode, port=0):
+    def start(name, mode, port=0, override=''):
         log = (root / (name + '.log')).open('w+')
         logs.append(log)
-        env = dict(os.environ, PROJECT_ALPHA_WORKER_TOKEN='')
+        env = dict(os.environ, PROJECT_ALPHA_WORKER_TOKEN=override)
         # Keep fixture workers isolated from the host Docker daemon.
         (root/'docker').write_text('#!/bin/sh\nif [ "$3" = ps ]; then exit 0; fi\nexit 1\n')
         (root/'docker').chmod(0o700)
@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             token_path = root / name / 'worker-token'
             if match and mode == '--control':
                 return process, match[1], ''
+            if match and override:
+                assert override not in output
+                return process, match[1], override
             if match and f'worker token file: {token_path}' in output:
                 token = token_path.read_text().strip()
                 assert re.fullmatch('[a-f0-9]{64}', token) and token not in output
@@ -194,8 +197,10 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             page.locator('#nodeContext a').click()
             expect(page.locator('#page-cluster')).to_be_visible()
             # A worker becoming unavailable after the overview loaded cannot log us out.
-            with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
-                db.execute('UPDATE cluster_nodes SET token=? WHERE id=?', ('invalid-token-' * 5, second['id']))
+            node2.terminate()
+            node2.wait(timeout=10)
+            node2, restarted_url, _ = start('node-two', '--worker', urlsplit(url2).port, override='invalid-token-' * 5)
+            assert restarted_url == url2
             page.locator(f'a.node-open[href="/nodes/{second["id"]}/"]').click()
             expect(page.locator('#nodeUnavailableDialog')).to_be_visible()
             expect(page.locator('#page-cluster')).to_be_visible()
@@ -207,8 +212,6 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#authPanel')).not_to_be_visible()
             page.locator('#nodeUnavailableHome').click()
             expect(page.locator('#page-cluster')).to_be_visible()
-            with sqlite3.connect(root / 'control' / 'platform.sqlite3') as db:
-                db.execute('UPDATE cluster_nodes SET token=? WHERE id=?', (token2, second['id']))
             node2.terminate()
             node2.wait(timeout=10)
             page.locator('#clusterRefresh').click()

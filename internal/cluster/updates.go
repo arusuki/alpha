@@ -47,7 +47,7 @@ func (h *nodeFleet) updateDispatch(w http.ResponseWriter, r *http.Request, user 
 		}
 	}
 	if rest == "targets" && r.Method == "GET" {
-		nodes, err := h.nodes("")
+		nodes, err := h.catalog.ListMeta("")
 		return 200, map[string]any{"nodes": nodes}, err
 	}
 	parts := strings.Split(rest, "/")
@@ -59,7 +59,7 @@ func (h *nodeFleet) updateDispatch(w http.ResponseWriter, r *http.Request, user 
 	if parts[0] == "control" {
 		return h.Updates.Dispatch(w, clone)
 	}
-	n, err := h.node(parts[0])
+	n, err := h.catalog.Get(parts[0])
 	if err != nil {
 		return 0, nil, err
 	}
@@ -108,7 +108,7 @@ func (h *nodeFleet) syncGitHubToken(ctx context.Context, n Node) error {
 	// Claim the retry before sending. A concurrent rebind or rotation may
 	// schedule another one while this PUT is still in flight.
 	h.failedTokens.Delete(n.ID)
-	current, err := h.node(n.ID)
+	current, err := h.catalog.Get(n.ID)
 	if err != nil {
 		var api *httpapi.Error
 		if !errors.As(err, &api) || api.Status != http.StatusNotFound {
@@ -139,7 +139,7 @@ func (h *nodeFleet) syncGitHubToken(ctx context.Context, n Node) error {
 }
 
 func (h *nodeFleet) pushGitHubTokens(ctx context.Context) []string {
-	nodes, err := h.nodes("")
+	nodes, err := h.catalog.List("")
 	if err != nil {
 		return []string{"无法读取节点列表"}
 	}
@@ -182,7 +182,7 @@ func (h *nodeFleet) releaseNotice(ctx context.Context, raw json.RawMessage) (any
 	if err := h.Updates.Receive(notice); err != nil {
 		return nil, err
 	}
-	nodes, err := h.nodes("worker")
+	nodes, err := h.catalog.ListMeta("worker")
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +247,7 @@ func (h *nodeFleet) syncUpdateDeliveries(ctx context.Context) {
 	if h.Updates == nil {
 		return
 	}
-	nodes, err := h.nodes("")
+	nodes, err := h.catalog.ListMeta("")
 	if err != nil {
 		log.Printf("read release delivery targets: %v", err)
 		return
@@ -255,7 +255,12 @@ func (h *nodeFleet) syncUpdateDeliveries(ctx context.Context) {
 	pending := nodes[:0]
 	for _, n := range nodes {
 		if _, failed := h.failedTokens.Load(n.ID); failed || len(h.Updates.PendingForNode(n.ID)) > 0 {
-			pending = append(pending, n)
+			target, err := h.catalog.Get(n.ID)
+			if err != nil {
+				log.Printf("read delivery target %s: %v", n.ID, err)
+				continue
+			}
+			pending = append(pending, target)
 		}
 	}
 	h.syncUpdateNodes(ctx, pending)

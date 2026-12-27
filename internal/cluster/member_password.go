@@ -31,7 +31,7 @@ func (h *memberPortal) resetMemberPassword(w http.ResponseWriter, r *http.Reques
 		return 0, nil, err
 	}
 	defer h.provision.endMember(id)
-	nodes, err := runner.nodes("worker")
+	nodes, err := runner.catalog.List("worker")
 	if err != nil {
 		return 0, nil, err
 	}

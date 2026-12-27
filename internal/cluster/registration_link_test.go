@@ -40,9 +40,7 @@ func TestRegistrationLinkRejectsChangedRegistryIdentityAndInvalidEntry(t *testin
 		json.NewEncoder(w).Encode(response.Load())
 	}))
 	defer s.Close()
-	if _, err = f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,?,?,?,?)", id, "Gateway", s.URL, strings.Repeat("s", 64), platform.Now(), "registry", ""); err != nil {
-		t.Fatal(err)
-	}
+	f.insertNode(t, Node{ID: id, Name: "Gateway", URL: s.URL, Token: strings.Repeat("s", 64), CreatedAt: platform.Now(), Kind: "registry"})
 	path := "/api/cluster/nodes/" + id + "/registration-link"
 	body := map[string]string{"invitation_id": i.ID}
 	for _, invalid := range []string{"", "/registry/short/", "https://other.example/registry/Abcd1234/", "/registry/Abcd1234/../"} {

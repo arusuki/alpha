@@ -41,6 +41,11 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
         with sqlite3.connect(root / directory / 'platform.sqlite3', timeout=10) as db:
             return db.execute(statement, values).fetchall()
 
+    def encrypted_token(plaintext):
+        kind, stored = sql('control', 'SELECT kind,token FROM cluster_nodes')[0]
+        assert kind == 'registry' and stored.startswith('v1:') and plaintext not in stored
+        return stored
+
     try:
         registry, registry_url = start('registry', ['--registry', '--data-dir', str(root / 'registry'), '--port', '0'])
         registry_token = (root / 'registry' / 'registry-token').read_text().strip()
@@ -87,7 +92,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             assert card.locator('[data-open-node]').count() == 0
             expect(admin.locator('#clusterOnline')).to_have_text('1 / 1')
             expect(admin.locator('#clusterContainers')).to_have_text('0')
-            assert sql('control', 'SELECT kind,token FROM cluster_nodes')[0] == ('registry', registry_token)
+            encrypted_token(registry_token)
             expect(card.locator('[data-share-registry]')).to_contain_text('邀请链接')
             admin.locator('#clusterInvite').click()
             expect(admin.locator('#registryShareHint')).to_contain_text('暂无可用邀请码')
@@ -129,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             admin.locator('#nodeSave').click()
             expect(admin.locator('#nodeDialog')).not_to_be_visible()
             expect(card.locator('h3')).to_have_text('Registration gateway')
-            assert sql('control', 'SELECT token FROM cluster_nodes')[0][0] == registry_token
+            before_rotation = encrypted_token(registry_token)
 
             # Remote token rotation is applied through the control's edit dialog.
             registry.terminate()
@@ -151,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-registry-') as temporary:
             admin.locator('#nodeSave').click()
             expect(admin.locator('#nodeDialog')).not_to_be_visible()
             expect(card.locator('.node-status')).to_have_text('已连接', timeout=15000)
-            assert sql('control', 'SELECT token FROM cluster_nodes')[0][0] == environment['PROJECT_ALPHA_REGISTRY_TOKEN']
+            assert encrypted_token(environment['PROJECT_ALPHA_REGISTRY_TOKEN']) != before_rotation
 
             # Persisted registry links reconnect without control startup flags.
             control.terminate()

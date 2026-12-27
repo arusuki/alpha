@@ -59,10 +59,9 @@ func TestMemberGPUOverviewAndAccessBoundary(t *testing.T) {
 	add(t, f, offline, offlineServer, "Offline")
 	offlineServer.Close()
 	requireStatus(t, selfCall(f, "GET", path+"?node_id="+offline.ID, token, nil), 502)
-	if _, err := f.db.SQL.Exec("UPDATE cluster_nodes SET kind='registry',internal_ip='' WHERE id=?", w.ID); err != nil {
-		t.Fatal(err)
-	}
-	requireStatus(t, selfCall(f, "GET", path+query, token, nil), 400)
+	registryID := strings.Repeat("3", 32)
+	f.insertNode(t, Node{ID: registryID, Name: "registry", URL: "http://127.0.0.1:1", Token: strings.Repeat("r", 64), Kind: "registry"})
+	requireStatus(t, selfCall(f, "GET", path+"?node_id="+registryID, token, nil), 400)
 	requireStatus(t, selfCall(f, "POST", "/api/status/alice/logout", token, nil), 200)
 	requireStatus(t, selfCall(f, "GET", path+query, token, nil), 401)
 }

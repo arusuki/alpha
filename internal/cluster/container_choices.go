@@ -57,7 +57,7 @@ func (h *memberRunner) containerCandidates(ctx context.Context, node Node, usern
 }
 
 func (h *memberRunner) registrationOptions(ctx context.Context, username string, permissions members.NodePermissions) (any, error) {
-	nodes, err := h.nodes("worker")
+	nodes, err := h.catalog.List("worker")
 	if err != nil {
 		return nil, err
 	}

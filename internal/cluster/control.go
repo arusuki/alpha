@@ -17,6 +17,7 @@ import (
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/updates"
 
@@ -58,7 +59,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	fleet := &nodeFleet{identity: identity, Updates: updateManager, DB: db, transport: transport, client: &http.Client{
+	fleet := &nodeFleet{catalog: nodecatalog.Catalog{DB: db.SQL, Directory: db.Directory, InstanceID: identity}, identity: identity, Updates: updateManager, DB: db, transport: transport, client: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -70,7 +71,7 @@ func NewControl(db *platform.Database) (*Control, error) {
 		lock.Close()
 		return nil, err
 	}
-	nodes, err := h.nodes("")
+	nodes, err := h.catalog.List("")
 	if err != nil {
 		h.Close()
 		return nil, err
@@ -83,14 +84,14 @@ func NewControl(db *platform.Database) (*Control, error) {
 		return nil, err
 	}
 	h.Mihomo = mihomo.NewControl(db, h.mihomoLocal, func() ([]mihomo.Target, error) {
-		nodes, err := h.nodes("")
+		nodes, err := h.catalog.ListMeta("")
 		targets := []mihomo.Target{{ID: "control", Name: "本机总控", Role: "control"}}
 		for _, n := range nodes {
 			targets = append(targets, mihomo.Target{ID: n.ID, Name: n.Name, Role: n.Kind})
 		}
 		return targets, err
 	}, func(ctx context.Context, target mihomo.Target, method, path string, body, out any) error {
-		n, err := h.node(target.ID)
+		n, err := h.catalog.Get(target.ID)
 		if err != nil {
 			return err
 		}
@@ -183,7 +184,7 @@ func (h *Control) Dispatch(w http.ResponseWriter, r *http.Request, user platform
 func dispatchNodes(h *Control, w http.ResponseWriter, r *http.Request, user platform.User) (int, any, error) {
 	if r.URL.Path == "/api/cluster/nodes" {
 		if r.Method == "GET" {
-			nodes, err := h.nodes("")
+			nodes, err := h.catalog.ListMeta("")
 			return 200, map[string]any{"nodes": nodes}, err
 		}
 		if r.Method == "POST" {
@@ -192,25 +193,31 @@ func dispatchNodes(h *Control, w http.ResponseWriter, r *http.Request, user plat
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/cluster/nodes/"), "/")
 	if strings.HasPrefix(r.URL.Path, "/api/cluster/nodes/") && len(parts) > 0 && identifier.MatchString(parts[0]) {
-		n, err := h.node(parts[0])
-		if err != nil {
-			return 0, nil, err
-		}
+		id := parts[0]
 		if len(parts) == 1 {
 			switch r.Method {
 			case "GET":
-				return 200, n, nil
+				n, err := h.catalog.GetMeta(id)
+				return 200, n, err
 			case "PUT":
-				return h.saveNode(w, r, user, n.ID)
+				return h.saveNode(w, r, user, id)
 			case "DELETE":
+				n, err := h.catalog.GetMeta(id)
+				if err != nil {
+					return 0, nil, err
+				}
 				return removeNode(h, n, user)
 			}
 		}
+		if len(parts) == 2 && parts[1] == "reconnect" && r.Method == "POST" {
+			return h.reconnectNode(r, user, id)
+		}
+		n, err := h.catalog.Get(id)
+		if err != nil {
+			return 0, nil, err
+		}
 		if len(parts) == 2 && parts[1] == "registration-link" && r.Method == "POST" {
 			return h.registrationLink(w, r, n)
-		}
-		if len(parts) == 2 && parts[1] == "reconnect" && r.Method == "POST" {
-			return h.reconnectNode(r, user, n.ID)
 		}
 		if len(parts) > 2 && parts[1] == "api" {
 			return 0, nil, proxyOperation(h, w, r, user, n, parts)
@@ -242,7 +249,7 @@ func removeNode(h *Control, n Node, user platform.User) (int, any, error) {
 		if err := mihomo.RemoveTarget(tx, n.ID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM cluster_nodes WHERE id=?", n.ID); err != nil {
+		if err := h.catalog.Delete(tx, n.ID); err != nil {
 			return err
 		}
 		return platform.Audit(tx, user.Username, "cluster.node.remove", n.Name+" / "+n.ID)
@@ -314,7 +321,7 @@ func (h *Control) saveNode(w http.ResponseWriter, r *http.Request, user platform
 		return 0, nil, err
 	}
 	if id != "" {
-		n, err := h.node(id)
+		n, err := h.catalog.Get(id)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -359,7 +366,7 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 	}
 	id := previous.ID
 	if id != "" {
-		current, err := h.node(id)
+		current, err := h.catalog.Get(id)
 		if err != nil {
 			return Node{}, err
 		}
@@ -371,14 +378,7 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 		var err error
 		action := "cluster.node.update"
 		if id == "" {
-			var count int
-			if err = tx.QueryRow("SELECT count(*) FROM cluster_nodes").Scan(&count); err != nil {
-				return err
-			}
-			if count >= 128 {
-				return httpapi.NewError(409, "最多可添加 128 个节点")
-			}
-			_, err = tx.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,?,?,?,?)", n.ID, n.Name, n.URL, n.Token, n.CreatedAt, n.Kind, n.InternalIP)
+			err = h.catalog.Insert(tx, n)
 			action = "cluster.node.add"
 		} else {
 			if previous.InternalIP != n.InternalIP {
@@ -390,17 +390,7 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 					return err
 				}
 			}
-			result, e := tx.Exec("UPDATE cluster_nodes SET name=?,url=?,token=?,internal_ip=? WHERE id=?", n.Name, n.URL, n.Token, n.InternalIP, id)
-			err = e
-			if err == nil {
-				count, e := result.RowsAffected()
-				if e != nil {
-					return e
-				}
-				if count != 1 {
-					return httpapi.NewError(404, "节点已移除")
-				}
-			}
+			err = h.catalog.Update(tx, n)
 		}
 		if platform.IsConstraint(err) {
 			return httpapi.NewError(409, "该节点或地址已经添加")
@@ -413,7 +403,7 @@ func (h *Control) commitNode(n, previous Node, user platform.User) (Node, error)
 	if err != nil {
 		return Node{}, err
 	}
-	n, err = h.node(n.ID)
+	n, err = h.catalog.Get(n.ID)
 	if err == nil && n.Kind == "registry" {
 		if id == "" || n.URL != previous.URL || n.Token != previous.Token {
 			h.startRegistry(n)

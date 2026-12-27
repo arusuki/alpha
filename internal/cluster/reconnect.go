@@ -41,7 +41,7 @@ func beginReconnect(h *Control, user platform.User, id string) (Node, error) {
 	}
 	// Re-read under the mutation lock so a removed or edited registry cannot be
 	// restarted with stale configuration.
-	n, err := h.node(id)
+	n, err := h.catalog.Get(id)
 	if err != nil {
 		return Node{}, err
 	}

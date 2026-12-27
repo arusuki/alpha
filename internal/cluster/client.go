@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 	"project-alpha/internal/updates"
@@ -23,6 +24,7 @@ import (
 // Node calls and release delivery share identity, transport and per-node
 // retry state. Individual services do not own the shared HTTP client.
 type nodeFleet struct {
+	catalog   nodecatalog.Catalog
 	DB        *platform.Database
 	identity  string
 	client    *http.Client
@@ -150,7 +152,7 @@ func (h *nodeFleet) proxy(w http.ResponseWriter, r *http.Request, n Node, path s
 				return
 			case <-ticker.C:
 				session, err := h.DB.Session(httpapi.SessionToken(r))
-				current, nodeErr := h.node(n.ID)
+				current, nodeErr := h.catalog.Get(n.ID)
 				if err != nil || session.User != user || nodeErr != nil || current.URL != n.URL || current.Token != n.Token {
 					cancel()
 					return

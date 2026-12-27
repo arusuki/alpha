@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"project-alpha/internal/nodecatalog"
 )
 
 func TestAuditUsesCallersTransaction(t *testing.T) {
@@ -74,7 +77,12 @@ func TestContainerInventoryIncludesUnmanagedOwnersAndClosesRows(t *testing.T) {
 
 func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
 	dir := t.TempDir()
-	db, err := CreateDatabase(dir, func(tx *sql.Tx) error { return InitializeIdentity(tx, "control") })
+	db, err := CreateDatabase(dir, func(tx *sql.Tx) error {
+		if err := nodecatalog.Initialize(tx); err != nil {
+			return err
+		}
+		return InitializeIdentity(tx, "control")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +138,9 @@ func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
 	defer upgraded.SQL.Close()
 	if v, role, err := upgraded.DatabaseState(); err != nil || v != DatabaseVersion || role != "control" {
 		t.Fatal(v, role, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "cluster-nodes.key")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("empty control created a node key", err)
 	}
 	running, err := upgraded.LockService()
 	if err != nil {

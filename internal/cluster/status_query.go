@@ -49,7 +49,7 @@ func (h *memberPortal) memberQuery(r *http.Request, user platform.User, token, e
 	if !identifier.MatchString(id) {
 		return 0, nil, httpapi.NewError(400, "请选择有效的计算节点")
 	}
-	node, err := runner.node(id)
+	node, err := runner.catalog.Get(id)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -87,7 +87,7 @@ func (h *memberPortal) memberQuery(r *http.Request, user platform.User, token, e
 	if current.ID != user.ID || current.Username != user.Username {
 		return 0, nil, httpapi.NewError(401, "登录已失效，请重新输入密码")
 	}
-	active, err := runner.node(node.ID)
+	active, err := runner.catalog.Get(node.ID)
 	if err != nil {
 		return 0, nil, err
 	}

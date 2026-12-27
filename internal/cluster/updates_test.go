@@ -155,7 +155,7 @@ func TestSharedGitHubTokenRotationAndOfflineDelivery(t *testing.T) {
 		t.Fatal("offline delivery was not reported correctly")
 	}
 	offline.Store(false)
-	n, err := f.control.node(id)
+	n, err := f.control.catalog.Get(id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,7 @@ func TestOfflineWorkerDoesNotBlockReleaseAcknowledgement(t *testing.T) {
 		defer server.Close()
 		add(t, f, w, server, "worker")
 		if id == strings.Repeat("d", 32) {
-			offlineNode, err = f.control.node(id)
+			offlineNode, err = f.control.catalog.Get(id)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -376,10 +376,8 @@ func checkTokenRotation(t *testing.T, cancelled bool) {
 	fast := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { httpapi.WriteJSON(w, 200, map[string]bool{"ok": true}) }))
 	defer fast.Close()
 	node := func(id, url string) Node {
-		if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,'token',0,'worker','10.0.0.1')", id, id, url); err != nil {
-			t.Fatal(err)
-		}
-		n, err := h.node(id)
+		f.insertNode(t, Node{ID: id, Name: id, URL: url, Token: strings.Repeat("w", 64), Kind: "worker", InternalIP: "10.0.0.1"})
+		n, err := h.catalog.Get(id)
 		if err != nil {
 			t.Fatal(err)
 		}

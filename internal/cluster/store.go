@@ -9,6 +9,7 @@ import (
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
 	"project-alpha/internal/mihomo"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 	"project-alpha/internal/registry"
 )
@@ -20,32 +21,20 @@ func Initialize(tx *sql.Tx) error {
 	if err := members.Initialize(tx); err != nil {
 		return err
 	}
-	_, err := tx.Exec(`CREATE TABLE cluster_nodes (
- id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL UNIQUE,
- token TEXT NOT NULL, created_at REAL NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('worker','registry')),
- internal_ip TEXT NOT NULL, CHECK((kind='worker' AND length(internal_ip)>0) OR (kind='registry' AND internal_ip=''))
- )`)
-	if err != nil {
+	if err := nodecatalog.Initialize(tx); err != nil {
 		return err
 	}
-	if err = platform.InstallInterconnect(tx, "control"); err != nil {
+	if err := platform.InstallInterconnect(tx, "control"); err != nil {
 		return err
 	}
-	if err = initializeProvision(tx); err != nil {
+	if err := initializeProvision(tx); err != nil {
 		return err
 	}
 	return platform.InitializeIdentity(tx, "control")
 }
 
-type Node struct {
-	Kind       string  `json:"kind"`
-	ID         string  `json:"id"`
-	Name       string  `json:"name"`
-	URL        string  `json:"url"`
-	InternalIP string  `json:"internal_ip"`
-	Token      string  `json:"-"`
-	CreatedAt  float64 `json:"created_at"`
-}
+type Node = nodecatalog.Node
+
 type nodeInput struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
@@ -85,30 +74,4 @@ func (v *nodeInput) validate() error {
 		return httpapi.NewError(400, "节点令牌需为 32–256 位无空白 ASCII 字符")
 	}
 	return nil
-}
-
-func (h *nodeFleet) nodes(kind string) ([]Node, error) {
-	rows, err := h.DB.SQL.Query("SELECT id,name,url,token,created_at,kind,internal_ip FROM cluster_nodes WHERE (?='' OR kind=?) ORDER BY created_at,id", kind, kind)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Node{}
-	for rows.Next() {
-		var n Node
-		if err = rows.Scan(&n.ID, &n.Name, &n.URL, &n.Token, &n.CreatedAt, &n.Kind, &n.InternalIP); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, rows.Err()
-}
-
-func (h *nodeFleet) node(id string) (Node, error) {
-	var n Node
-	err := h.DB.SQL.QueryRow("SELECT id,name,url,token,created_at,kind,internal_ip FROM cluster_nodes WHERE id=?", id).Scan(&n.ID, &n.Name, &n.URL, &n.Token, &n.CreatedAt, &n.Kind, &n.InternalIP)
-	if err == sql.ErrNoRows {
-		return n, httpapi.NewError(404, "节点不存在")
-	}
-	return n, err
 }

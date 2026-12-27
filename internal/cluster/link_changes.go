@@ -87,7 +87,7 @@ func (h *linkController) linkChange(ctx context.Context, op linkChange, u platfo
 		}
 		// A worker edit or a confirmed removal can change allocations without
 		// incrementing the settings revision. Recheck both under the transaction.
-		current, err := readLinkView(tx)
+		current, err := readLinkView(tx, h.catalog)
 		if err != nil {
 			return err
 		}

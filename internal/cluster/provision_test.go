@@ -300,7 +300,7 @@ func TestMemberTokenRotationAndCrossSiteGuards(t *testing.T) {
 
 func registrationChoices(t *testing.T, f *fixture) []members.ContainerChoice {
 	t.Helper()
-	nodes, err := f.control.nodes("worker")
+	nodes, err := f.control.catalog.List("worker")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,8 @@ func TestRestartRequeuesInterruptedMemberWorkAtomically(t *testing.T) {
 	id, _ := registerResource(t, f, "alice")
 	awaitIdle(t, f, id)
 	f.control.accounts.provision.stopProvision()
-	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES('node','node','http://localhost','token',0,'worker','10.0.0.1'); INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
+	f.insertNode(t, Node{ID: "node", Name: "node", URL: "http://localhost", Token: strings.Repeat("w", 64), Kind: "worker", InternalIP: "10.0.0.1"})
+	if _, err := f.db.SQL.Exec("INSERT INTO member_node_resources(member_id,node_id,state,updated_at) VALUES(?,'node','running',0); UPDATE member_access SET invite_state='creating'; CREATE TRIGGER stop_queue BEFORE UPDATE ON member_work BEGIN SELECT RAISE(ABORT,'interrupted'); END", id); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.db.Transaction(resumeProvision); err == nil {

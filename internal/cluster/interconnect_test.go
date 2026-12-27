@@ -150,7 +150,7 @@ func TestInterconnectIPv6WorkerCanCorrectAddress(t *testing.T) {
 	if len(v.Endpoints) != 0 || v.Nodes[0].Applied != v.Revision {
 		t.Fatal(v)
 	}
-	n, err := f.control.node(d.ref.Node)
+	n, err := f.control.catalog.Get(d.ref.Node)
 	if err != nil {
 		t.Fatal(err)
 	}

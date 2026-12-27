@@ -1,7 +1,7 @@
 {
   "groups": {
     "shared": ["buildinfo", "containerorigin", "credentials", "fsutil", "httpapi", "interconnect", "procfs", "sshkeys", "sudoutil"],
-    "foundation": ["platform"],
+    "foundation": ["platform", "nodecatalog"],
     "worker": ["containers", "gpu", "process", "storage"],
     "control": ["bastion", "members", "tailscale"],
     "service": ["mihomo", "updates", "updater"],
@@ -26,6 +26,7 @@
     "command": []
   },
   "contracts": {
+    "internal/platform": ["internal/nodecatalog"],
     "cmd/project-alpha": ["internal/app", "internal/updater"],
     "cmd/alpha-interconnect-helper": ["internal/linkhost"],
     "cmd/alpha-updater": ["internal/updater"],
@@ -34,6 +35,7 @@
     "internal/bastion": ["internal/members", "internal/tailscale"]
   },
   "surface": {
+    "internal/platform": {"internal/nodecatalog": ["UpgradeTokens"]},
     "internal/cluster": {
       "internal/containers": ["LinkCandidate", "PasswordResetResult", "ServiceStatus"],
       "internal/gpu": ["Summary"],

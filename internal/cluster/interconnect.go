@@ -12,6 +12,7 @@ import (
 
 	"project-alpha/internal/containers"
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 
 	link "project-alpha/internal/interconnect"
@@ -47,10 +48,10 @@ func (h *linkController) linkView() (linkView, error) {
 		return linkView{}, err
 	}
 	defer tx.Rollback()
-	return readLinkView(tx)
+	return readLinkView(tx, h.catalog)
 }
 
-func readLinkView(tx *sql.Tx) (linkView, error) {
+func readLinkView(tx *sql.Tx, catalog nodecatalog.Catalog) (linkView, error) {
 	v := linkView{Nodes: []linkDelivery{}, Endpoints: []link.Endpoint{}, Connections: []linkConnection{}}
 	var pool string
 	if err := tx.QueryRow("SELECT pool,revision FROM link_settings").Scan(&pool, &v.Revision); err != nil {
@@ -61,50 +62,14 @@ func readLinkView(tx *sql.Tx) (linkView, error) {
 	if err != nil {
 		return v, err
 	}
-	rows, err := tx.Query(`SELECT n.id,n.name,n.url,n.token,n.created_at,n.kind,n.internal_ip,
- COALESCE(l.subnet,''),COALESCE(l.desired,0),COALESCE(l.applied,0),COALESCE(l.error,'')
- FROM cluster_nodes n LEFT JOIN link_nodes l ON l.node=n.id WHERE n.kind='worker' ORDER BY n.created_at,n.id`)
+	nodes, err := catalog.ListTx(tx)
 	if err != nil {
 		return v, err
 	}
-	for rows.Next() {
-		var n linkDelivery
-		if err = rows.Scan(&n.ID, &n.Name, &n.URL, &n.Token, &n.CreatedAt, &n.Kind, &n.InternalIP, &n.Subnet, &n.Desired, &n.Applied, &n.Error); err != nil {
-			rows.Close()
-			return v, err
-		}
-		v.Nodes = append(v.Nodes, n)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
+	if err := v.loadWorkers(tx, nodes); err != nil {
 		return v, err
 	}
-	rows.Close()
-	rows, err = tx.Query("SELECT e.node,e.container,e.ip,e.name,e.owner,e.removing,n.internal_ip FROM link_endpoints e JOIN cluster_nodes n ON n.id=e.node ORDER BY e.node,e.container")
-	if err != nil {
-		return v, err
-	}
-	for rows.Next() {
-		var e link.Endpoint
-		var ip, internal string
-		if err = rows.Scan(&e.Node, &e.Container, &ip, &e.Name, &e.Owner, &e.Removing, &internal); err == nil {
-			e.IP, err = netip.ParseAddr(ip)
-		}
-		if err == nil {
-			e.Internal, err = netip.ParseAddr(internal)
-		}
-		if err != nil {
-			rows.Close()
-			return v, err
-		}
-		v.Endpoints = append(v.Endpoints, e)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return v, err
-	}
-	rows, err = tx.Query("SELECT config,revision,removing FROM link_connections ORDER BY id")
+	rows, err := tx.Query("SELECT config,revision,removing FROM link_connections ORDER BY id")
 	if err != nil {
 		return v, err
 	}
@@ -121,6 +86,61 @@ func readLinkView(tx *sql.Tx) (linkView, error) {
 		v.Connections = append(v.Connections, l)
 	}
 	return v, rows.Err()
+}
+
+func (v *linkView) loadWorkers(tx *sql.Tx, nodes []Node) error {
+	v.Nodes = make([]linkDelivery, len(nodes))
+	workers := make(map[string]*linkDelivery, len(nodes))
+	for i, n := range nodes {
+		v.Nodes[i].Node = n
+		workers[n.ID] = &v.Nodes[i]
+	}
+	rows, err := tx.Query("SELECT node,subnet,desired,applied,error FROM link_nodes")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l linkDelivery
+		if err := rows.Scan(&l.ID, &l.Subnet, &l.Desired, &l.Applied, &l.Error); err != nil {
+			return err
+		}
+		n := workers[l.ID]
+		if n == nil {
+			return fmt.Errorf("互联节点 %s 缺少计算节点记录", l.ID)
+		}
+		l.Node = n.Node
+		*n = l
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	endpoints, err := tx.Query("SELECT node,container,ip,name,owner,removing FROM link_endpoints ORDER BY node,container")
+	if err != nil {
+		return err
+	}
+	defer endpoints.Close()
+	for endpoints.Next() {
+		var e link.Endpoint
+		var ip string
+		if err := endpoints.Scan(&e.Node, &e.Container, &ip, &e.Name, &e.Owner, &e.Removing); err != nil {
+			return err
+		}
+		n := workers[e.Node]
+		if n == nil {
+			return fmt.Errorf("互联端点 %s 缺少计算节点记录", e.Node)
+		}
+		e.IP, err = netip.ParseAddr(ip)
+		if err != nil {
+			return err
+		}
+		e.Internal, err = netip.ParseAddr(n.InternalIP)
+		if err != nil {
+			return err
+		}
+		v.Endpoints = append(v.Endpoints, e)
+	}
+	return endpoints.Err()
 }
 
 func (v linkView) config(n linkDelivery) link.Config {

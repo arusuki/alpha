@@ -95,7 +95,7 @@ func TestRegistryNodeLifecycleCredentialsAndRestart(t *testing.T) {
 	}
 	body["token"], body["name"] = "", "Renamed"
 	requireStatus(t, f.request(t, "PUT", path, body), 200)
-	stored, err := f.control.node(saved.ID)
+	stored, err := f.control.catalog.Get(saved.ID)
 	if err != nil || stored.Token != token || stored.Name != "Renamed" {
 		t.Fatalf("preserve token: %+v %v", stored, err)
 	}
@@ -149,7 +149,7 @@ func TestRegistryNodeLifecycleCredentialsAndRestart(t *testing.T) {
 	if _, err = h.Hub.Call(context.Background(), registry.Request{Action: "ping"}); err == nil {
 		t.Fatal("removed registry still connected")
 	}
-	if nodes, err := f.control.nodes(""); err != nil || len(nodes) != 0 {
+	if nodes, err := f.control.catalog.List(""); err != nil || len(nodes) != 0 {
 		t.Fatalf("removed node persisted: %v %v", nodes, err)
 	}
 	var binding string

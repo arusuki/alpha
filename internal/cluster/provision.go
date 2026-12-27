@@ -295,7 +295,7 @@ func (h *memberRunner) requestMemberNode(ctx context.Context, id, nodeID, name, 
 		method = "DELETE"
 	}
 	var out memberNodeResult
-	node, e := h.node(nodeID)
+	node, e := h.catalog.Get(nodeID)
 	payload := map[string]string{"username": name, "ssh_public_key": key}
 	if e == nil && !removing {
 		var mode, target string
@@ -452,7 +452,7 @@ func (p *memberProvision) checkContainerChoice(ctx context.Context, id string, r
 	if err := req.Validate(); err != nil {
 		return false, err
 	}
-	n, e := h.node(req.NodeID)
+	n, e := h.catalog.Get(req.NodeID)
 	if e != nil {
 		return false, e
 	}

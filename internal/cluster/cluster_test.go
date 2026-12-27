@@ -3,10 +3,13 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +70,13 @@ func setup(t *testing.T) *fixture {
 	return &fixture{db, control, server, session.User, token, session.CSRF}
 }
 
+func (f *fixture) insertNode(t *testing.T, n Node) {
+	t.Helper()
+	if err := f.db.Transaction(func(tx *sql.Tx) error { return f.control.catalog.Insert(tx, n) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *fixture) request(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	var raw []byte
@@ -103,6 +113,46 @@ func add(t *testing.T, f *fixture, w *Worker, s *httptest.Server, name string) {
 	requireStatus(t, response, 201)
 	if strings.Contains(response.Body.String(), w.Token) {
 		t.Fatal("node credential leaked")
+	}
+}
+
+func TestControlNodeKeyRequiredAfterRegistration(t *testing.T) {
+	f := setup(t)
+	w, s := worker(t, strings.Repeat("a", 32), Inventory{}, nil)
+	add(t, f, w, s, "stored-worker")
+	var stored string
+	if err := f.db.SQL.QueryRow("SELECT token FROM cluster_nodes WHERE id=?", w.ID).Scan(&stored); err != nil || !strings.HasPrefix(stored, "v1:") || strings.Contains(stored, w.Token) {
+		t.Fatal("unencrypted node credential", err)
+	}
+	path := filepath.Join(f.db.Directory, "cluster-nodes.key")
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/api/cluster/nodes", "/api/cluster/nodes/" + w.ID} {
+		r := f.request(t, "GET", route, nil)
+		requireStatus(t, r, 200)
+		if !strings.Contains(r.Body.String(), "stored-worker") || strings.Contains(r.Body.String(), stored) || strings.Contains(r.Body.String(), w.Token) {
+			t.Fatal("unsafe metadata response")
+		}
+	}
+	f.control.Close()
+	if other, err := NewControl(f.db); err == nil {
+		other.Close()
+		t.Fatal("control accepted a missing key")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("replaced missing key", err)
+	}
+	if err := os.Rename(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewControl(f.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if node, err := restored.catalog.Get(w.ID); err != nil || node.Token != w.Token {
+		t.Fatal("credential not restored", err)
 	}
 }
 

@@ -125,7 +125,7 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 		}
 	}
 	return db.Transaction(func(tx *sql.Tx) error {
-		if err := upgradeDatabase(tx, role); err != nil {
+		if err := upgradeDatabase(tx, db.Directory, role); err != nil {
 			return err
 		}
 		if beforeCommit != nil {
@@ -135,7 +135,7 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 	})
 }
 
-func upgradeDatabase(tx *sql.Tx, role string) error {
+func upgradeDatabase(tx *sql.Tx, directory, role string) error {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
@@ -144,7 +144,7 @@ func upgradeDatabase(tx *sql.Tx, role string) error {
 	if err != nil {
 		return err
 	}
-	current, _, err := scanIdentity(tx.QueryRow("SELECT mode,instance_id FROM service_identity"))
+	current, instanceID, err := scanIdentity(tx.QueryRow("SELECT mode,instance_id FROM service_identity"))
 	if err != nil {
 		return err
 	}
@@ -155,7 +155,7 @@ func upgradeDatabase(tx *sql.Tx, role string) error {
 		return nil
 	}
 	for _, step := range plan {
-		if err = step.apply(tx); err != nil {
+		if err = step.apply(tx, directory, role, instanceID); err != nil {
 			return fmt.Errorf("database upgrade %d → %d failed; existing data preserved: %w", step.From, step.To, err)
 		}
 	}

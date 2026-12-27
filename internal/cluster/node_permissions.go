@@ -7,6 +7,7 @@ import (
 
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
+	"project-alpha/internal/nodecatalog"
 )
 
 func (h *memberRunner) requireMemberNode(memberID, nodeID string) error {
@@ -38,20 +39,15 @@ func (h *memberPortal) memberNodePermissions(w http.ResponseWriter, r *http.Requ
 }
 
 func workerNames(tx *sql.Tx) (map[string]string, error) {
-	rows, err := tx.Query("SELECT id,name FROM cluster_nodes WHERE kind='worker'")
+	nodes, err := nodecatalog.WorkerMeta(tx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var id, name string
-		if err = rows.Scan(&id, &name); err != nil {
-			return nil, err
-		}
-		out[id] = name
+	out := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		out[n.ID] = n.Name
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (h *memberProvision) validateOwner(ctx context.Context, owner, nodeID string) (string, context.Context, error) {

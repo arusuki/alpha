@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+
+	"project-alpha/internal/nodecatalog"
 )
 
 // Regenerate before builds after fetching tags. Only actual ancestor tags can
@@ -30,19 +32,15 @@ type databaseUpgrade struct {
 }
 
 // Consecutive versions form one chain, shared by startup and the updater.
-var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}, {53, 54}}
+var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}, {53, 54}, {54, 55}}
 
-func (step databaseUpgrade) apply(tx *sql.Tx) error {
+func (step databaseUpgrade) apply(tx *sql.Tx, directory, role, instanceID string) error {
 	switch step.From {
 	case 49:
-		return upgradeInterconnect(tx)
+		return InstallInterconnect(tx, role)
 	case 50:
 		return archiveRetiredFeatures(tx)
 	case 51, 52, 53:
-		var role string
-		if err := tx.QueryRow("SELECT mode FROM service_identity WHERE id=1").Scan(&role); err != nil {
-			return err
-		}
 		if role != "worker" {
 			return nil
 		}
@@ -59,6 +57,11 @@ func (step databaseUpgrade) apply(tx *sql.Tx) error {
 		}
 		_, err := tx.Exec(archiveStorage)
 		return err
+	case 54:
+		if role == "control" {
+			return nodecatalog.UpgradeTokens(tx, directory, instanceID)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown database upgrade from schema %d", step.From)
 	}

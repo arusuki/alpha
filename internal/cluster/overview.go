@@ -36,7 +36,7 @@ type MemberSummary struct {
 }
 
 func (h *Control) overview(r *http.Request, user platform.User) (int, any, error) {
-	nodes, err := h.nodes("")
+	nodes, err := h.catalog.List("")
 	if err != nil {
 		return 0, nil, err
 	}

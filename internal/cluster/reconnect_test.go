@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -38,13 +39,20 @@ func TestWorkerManualReconnectCredentialsPermissionsAndShutdown(t *testing.T) {
 	if _, err := f.db.SQL.Exec("UPDATE users SET role='admin' WHERE id=?", f.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.SQL.Exec("UPDATE cluster_nodes SET token=? WHERE id=?", strings.Repeat("wrong", 10), w.ID); err != nil {
+	n, err := f.control.catalog.Get(w.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	setToken := func(token string) {
+		t.Helper()
+		n.Token = token
+		if err := f.db.Transaction(func(tx *sql.Tx) error { return f.control.catalog.Update(tx, n) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setToken(strings.Repeat("wrong", 10))
 	requireStatus(t, f.request(t, "POST", path, nil), 502)
-	if _, err := f.db.SQL.Exec("UPDATE cluster_nodes SET token=? WHERE id=?", w.Token, w.ID); err != nil {
-		t.Fatal(err)
-	}
+	setToken(w.Token)
 	r := f.request(t, "POST", path, nil)
 	requireStatus(t, r, 200)
 	if calls.Load() != 1 || strings.Contains(r.Body.String(), w.Token) {

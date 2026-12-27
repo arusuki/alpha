@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sqlite3
 import subprocess
 import tempfile
 import time
@@ -24,7 +23,7 @@ def worker_fixture(index):
 
         def do_GET(self):
             if self.path == '/api/worker/info':
-                return self.respond(dict(id=identity, mode='worker', protocol=15))
+                return self.respond(dict(id=identity, mode='worker', protocol=16))
             if self.path == '/api/worker/inventory':
                 return self.respond(dict(containers=[], services=[], filesystems=[], gpu=dict(devices=[])))
             if self.path == '/api/containers/interconnect':
@@ -33,6 +32,9 @@ def worker_fixture(index):
                     candidates.append(dict(id=f'{index * 16 + i:064x}', name=name, owner='ml-platform'))
                 return self.respond(dict(candidates=candidates, applied=type(self).applied))
             self.respond({})
+
+        def do_PUT(self):
+            self.respond(dict(ok=True))
 
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -68,10 +70,6 @@ def main():
                 stack.callback(server.shutdown)
                 workers.append(dict(id=str(index)*32, url='http://127.0.0.1:'+str(server.server_port),
                                     internal_ip='192.0.2.'+str(index)))
-        with sqlite3.connect(Path(tmp)/'platform.sqlite3') as db:
-            for index, worker in enumerate(workers):
-                db.execute('INSERT INTO cluster_nodes VALUES(?,?,?,?,?,?,?)',
-                           (worker['id'], '计算 '+str(index+1), worker['url'], TOKEN, index, 'worker', worker['internal_ip']))
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**launch_options())
             page = browser.new_page(viewport=dict(width=1280, height=900))
@@ -81,6 +79,13 @@ def main():
             page.locator('#authUsername').fill('operator')
             page.locator('#authPassword').fill('Operator-password-123')
             page.locator('#authSubmit').click()
+            expect(page.locator('#page-cluster')).to_be_visible()
+            csrf = page.request.get(url + '/api/session').json()['csrf']
+            for index, worker in enumerate(workers, 1):
+                response = page.request.post(url + '/api/cluster/nodes', headers={'X-CSRF-Token': csrf},
+                    data=dict(kind='worker', name=f'计算 {index}', url=worker['url'], token=TOKEN,
+                              internal_ip=worker['internal_ip']))
+                assert response.status == 201 and response.json()['id'] == worker['id'], response.text()
             page.locator('[data-page="interconnect"]').click()
             def tab(target, name):
                 target.locator(f'[data-link-tab="{name}"]').click()

@@ -18,7 +18,7 @@ import (
 )
 
 // DatabaseVersion identifies the combined schema and persisted event formats.
-const DatabaseVersion = 54
+const DatabaseVersion = 55
 
 //go:embed schema.sql
 var schema string
@@ -140,7 +140,7 @@ func upgradeOnStartup(db *Database) error {
 	}
 	defer lock.Close()
 	return db.Transaction(func(tx *sql.Tx) error {
-		return upgradeDatabase(tx, role)
+		return upgradeDatabase(tx, db.Directory, role)
 	})
 }
 

@@ -1,6 +1,5 @@
 """Invitation scope and per-member node permissions against a real control."""
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -8,6 +7,32 @@ import tempfile
 import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
+from browser_support import BrowserHandler, launch_options, start_server
+
+
+class Worker(BrowserHandler):
+    def do_GET(self):
+        if self.path == '/api/worker/info':
+            return self.respond(dict(id=self.server.identity, mode='worker', protocol=16))
+        self.respond({})
+
+    def do_PUT(self):
+        self.respond(dict(ok=True))
+
+
+def add_offline_worker(page, url, node, name, ip):
+    server = start_server(Worker)
+    server.identity = node
+    try:
+        csrf = page.request.get(url + '/api/session').json()['csrf']
+        response = page.request.post(url + '/api/cluster/nodes', headers={'X-CSRF-Token': csrf},
+            data=dict(kind='worker', name=name, url=f'http://127.0.0.1:{server.server_port}',
+                      token='permissions-fixture-token-' * 2, internal_ip=ip))
+        assert response.status == 201 and response.json()['id'] == node, response.text()
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 repo = Path(__file__).resolve().parents[1]
 node_a, node_b = 'a' * 32, 'b' * 32
@@ -30,15 +55,8 @@ with tempfile.TemporaryDirectory(prefix='alpha-node-permissions-') as temporary:
                     break
                 time.sleep(.1)
             assert url, 'control failed to start'
-            with sqlite3.connect(root / 'data/platform.sqlite3') as db:
-                for index, (node, name) in enumerate([(node_a, '计算 A'), (node_b, '计算 B <script>')]):
-                    db.execute('INSERT INTO cluster_nodes VALUES(?,?,?,?,?,?,?)',
-                               (node, name, f'http://127.0.0.1:{index+1}', 'test-token', index, 'worker', f'10.0.0.{index+1}'))
             with sync_playwright() as p:
-                launch = dict(headless=True, args=['--no-sandbox'])
-                if os.environ.get('PROJECT_ALPHA_BROWSER_EXECUTABLE'):
-                    launch['executable_path'] = os.environ['PROJECT_ALPHA_BROWSER_EXECUTABLE']
-                browser = p.chromium.launch(**launch)
+                browser = p.chromium.launch(**launch_options())
                 page = browser.new_page(viewport=dict(width=1280, height=1000))
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
@@ -46,6 +64,9 @@ with tempfile.TemporaryDirectory(prefix='alpha-node-permissions-') as temporary:
                 page.locator('#authUsername').fill('operator')
                 page.locator('#authPassword').fill('A-test-password-123')
                 page.locator('#authSubmit').click()
+                expect(page.locator('#page-cluster')).to_be_visible()
+                add_offline_worker(page, url, node_a, '计算 A', '10.0.0.1')
+                add_offline_worker(page, url, node_b, '计算 B <script>', '10.0.0.2')
                 page.locator('.platform-nav [data-page="members"]').click()
                 expect(page.locator('#invitationNodeChoices input')).to_have_count(2)
                 expect(page.locator('#invitationNodeChoices input').first).to_be_disabled()

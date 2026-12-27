@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"project-alpha/internal/httpapi"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 )
 
@@ -30,10 +31,15 @@ func (h *memberPortal) changeMemberKeys(w http.ResponseWriter, r *http.Request, 
 func (h *memberRunner) updateMemberKeys(id, keys string) error {
 	return h.bastion.ChangeMemberKeys(id, keys, func(tx *sql.Tx) error {
 		// Include administrator-assigned containers on workers without a provisioning slot.
-		if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state)
- SELECT ?,id,'pending' FROM cluster_nodes WHERE kind='worker'
- ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='' WHERE state IN ('pending','failed','ready')`, id); err != nil {
+		ids, err := nodecatalog.WorkerIDs(tx)
+		if err != nil {
 			return err
+		}
+		for _, nodeID := range ids {
+			if _, err := tx.Exec(`INSERT INTO member_key_sync(member_id,node_id,state) VALUES(?,?,'pending')
+ ON CONFLICT(member_id,node_id) DO UPDATE SET state='pending',error='' WHERE state IN ('pending','failed','ready')`, id, nodeID); err != nil {
+				return err
+			}
 		}
 		if _, err := queueMemberWork(tx, id); err != nil {
 			return err
@@ -55,7 +61,7 @@ func (h *memberRunner) syncMemberKeys(ctx context.Context, id, username, keys st
 			return ctx.Err()
 		}
 		nodeID := row["node_id"].(string)
-		node, e := h.node(nodeID)
+		node, e := h.catalog.Get(nodeID)
 		if e == nil {
 			callCtx, cancel := context.WithTimeout(ctx, 50*time.Second)
 			var out struct {

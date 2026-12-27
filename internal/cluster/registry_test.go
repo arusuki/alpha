@@ -269,7 +269,7 @@ func TestRegistryOutboundRegistrationProgressAndMultipleGateways(t *testing.T) {
 			if view.Access.InviteURL != "https://login.tailscale.com/admin/invite/test-share" {
 				t.Fatal(view.Access)
 			}
-			gateways, err := f.control.nodes("registry")
+			gateways, err := f.control.catalog.List("registry")
 			if err != nil || len(gateways) != 2 || gateways[0].Token == gateways[1].Token {
 				t.Fatalf("independent registry credentials: %v", err)
 			}

@@ -246,9 +246,7 @@ func TestPermissionDirectoryRejectsRegistryAndShowsRemovedWorker(t *testing.T) {
 	w, s := worker(t, strings.Repeat("a", 32), Inventory{}, nil)
 	add(t, f, w, s, "permitted-worker")
 	registryID := strings.Repeat("b", 32)
-	if _, err := f.db.SQL.Exec("INSERT INTO cluster_nodes VALUES(?,?,?,'unused',0,'registry','')", registryID, "never-a-worker", "http://127.0.0.1:1"); err != nil {
-		t.Fatal(err)
-	}
+	f.insertNode(t, Node{ID: registryID, Name: "never-a-worker", URL: "http://127.0.0.1:1", Token: strings.Repeat("r", 64), Kind: "registry"})
 	store := f.control.accounts.provision.runner.store
 	if _, err := store.CreateInvitation("invalid", 1, "admin", members.NodePermissions{NodeIDs: []string{registryID}}); err == nil {
 		t.Fatal("granted a registry as worker")

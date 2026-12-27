@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"project-alpha/internal/bastion"
 	"project-alpha/internal/httpapi"
 	"project-alpha/internal/members"
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 )
 
@@ -125,17 +127,9 @@ func (h *memberPortal) statusPublic(w http.ResponseWriter, r *http.Request) (int
 
 func (h *memberPortal) memberStatus(ctx context.Context, id string) (int, any, error) {
 	runner := h.provision.runner
-	resources, err := h.readMemberResources(id)
+	resources, nodes, err := h.readMemberResources(id, true)
 	if err != nil {
 		return 0, nil, err
-	}
-	nodes, err := runner.nodes("worker")
-	if err != nil {
-		return 0, nil, err
-	}
-	allocations := make(map[string]memberNodeResource, len(resources.Nodes))
-	for _, n := range resources.Nodes {
-		allocations[n.NodeID] = n
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
@@ -144,12 +138,7 @@ func (h *memberPortal) memberStatus(ctx context.Context, id string) (int, any, e
 	slots := make(chan struct{}, 8)
 	for i, node := range nodes {
 		wg.Go(func() {
-			allocation, ok := allocations[node.ID]
-			if !ok {
-				allocation = memberNodeResource{NodeID: node.ID, State: "unallocated"}
-			}
-			allocation.NodeName = node.Name
-			n := memberNodeStatus{memberNodeResource: allocation, Containers: []Container{}}
+			n := memberNodeStatus{memberNodeResource: resources.Nodes[i], Containers: []Container{}}
 			defer func() { out[i] = n }()
 			select {
 			case slots <- struct{}{}:
@@ -231,7 +220,7 @@ func memberStatusURL(a bastion.Access) string {
 }
 
 func (h *memberPortal) memberResources(id string) (*memberResourceView, error) {
-	v, err := h.readMemberResources(id)
+	v, _, err := h.readMemberResources(id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -247,33 +236,79 @@ func (h *memberPortal) memberResources(id string) (*memberResourceView, error) {
 
 // Keep all node metadata until the caller can determine visibility. Status
 // queries also discover administrator-assigned containers through inventory.
-func (h *memberPortal) readMemberResources(id string) (*memberResourceView, error) {
+func (h *memberPortal) readMemberResources(id string, live bool) (*memberResourceView, []Node, error) {
 	runner := h.provision.runner
 	member, err := members.ReadIdentity(runner.DB.SQL, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	permissions, err := runner.store.NodePermissions(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	a, err := runner.bastion.Access(id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	rows, err := runner.DB.SQL.Query(`SELECT n.id,n.name,COALESCE(a.state,'unallocated'),COALESCE(a.container_id,''),COALESCE(a.name,''),COALESCE(a.port,0),n.internal_ip,COALESCE(a.error,''),COALESCE(a.mode,''),COALESCE(a.target_id,''),COALESCE(k.state,''),COALESCE(k.error,'') FROM cluster_nodes n LEFT JOIN member_node_resources a ON a.node_id=n.id AND a.member_id=? LEFT JOIN member_key_sync k ON k.node_id=n.id AND k.member_id=? WHERE n.kind='worker' ORDER BY n.created_at,n.id`, id, id)
+	tx, err := runner.DB.SQL.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback()
+	var workers []Node
+	if live {
+		workers, err = runner.catalog.ListTx(tx)
+	} else {
+		workers, err = nodecatalog.WorkerMeta(tx)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	nodes, err := memberNodeResources(tx, id, permissions, workers)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &memberResourceView{sshKey: member.SSHKey, MemberID: id, Status: member.Status, Access: a, Control: memberControlAccess{StatusURL: memberStatusURL(a)}, Nodes: nodes}, workers, nil
+}
+
+func memberNodeResources(tx *sql.Tx, id string, permissions members.NodePermissions, workers []Node) ([]memberNodeResource, error) {
+	nodes := make([]memberNodeResource, len(workers))
+	byID := make(map[string]*memberNodeResource, len(workers))
+	for i, w := range workers {
+		nodes[i] = memberNodeResource{NodeID: w.ID, NodeName: w.Name, InternalIP: w.InternalIP, State: "unallocated", Allowed: permissions.Allows(w.ID)}
+		byID[w.ID] = &nodes[i]
+	}
+	rows, err := tx.Query(`SELECT node_id,state,container_id,name,port,error,mode,target_id FROM member_node_resources WHERE member_id=?`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	v := &memberResourceView{sshKey: member.SSHKey, MemberID: id, Status: member.Status, Access: a, Control: memberControlAccess{StatusURL: memberStatusURL(a)}, Nodes: []memberNodeResource{}}
 	for rows.Next() {
-		var n memberNodeResource
-		if err = rows.Scan(&n.NodeID, &n.NodeName, &n.State, &n.ContainerID, &n.Name, &n.Port, &n.InternalIP, &n.Error, &n.Mode, &n.TargetID, &n.KeyState, &n.KeyError); err != nil {
+		var r memberNodeResource
+		if err := rows.Scan(&r.NodeID, &r.State, &r.ContainerID, &r.Name, &r.Port, &r.Error, &r.Mode, &r.TargetID); err != nil {
 			return nil, err
 		}
-		n.Allowed = permissions.Allows(n.NodeID)
-		v.Nodes = append(v.Nodes, n)
+		if n := byID[r.NodeID]; n != nil {
+			r.NodeName, r.InternalIP, r.Allowed = n.NodeName, n.InternalIP, n.Allowed
+			*n = r
+		}
 	}
-	return v, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	keys, err := tx.Query("SELECT node_id,state,error FROM member_key_sync WHERE member_id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	defer keys.Close()
+	for keys.Next() {
+		var nodeID, state, message string
+		if err := keys.Scan(&nodeID, &state, &message); err != nil {
+			return nil, err
+		}
+		if n := byID[nodeID]; n != nil {
+			n.KeyState, n.KeyError = state, message
+		}
+	}
+	return nodes, keys.Err()
 }
