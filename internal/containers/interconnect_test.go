@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	link "project-alpha/internal/interconnect"
 	"project-alpha/internal/platform"
@@ -105,6 +108,57 @@ func TestCheckLinkRemovalRequiresConfirmedWorkerState(t *testing.T) {
 		}
 		if err := CheckLinkRemoval(h.db.SQL); err == nil {
 			t.Fatal("allowed removal without confirmed state", stmt)
+		}
+	}
+}
+
+func TestWatchLinksReconnectsAfterOversizedEventAndEOF(t *testing.T) {
+	h, _, cfg := fixture(t)
+	h.links.helper = func(context.Context, link.Request) (link.Status, error) {
+		return link.Status{}, errors.New("pending")
+	}
+	c := link.Config{Protocol: link.Protocol, Node: strings.Repeat("a", 32), Revision: 1, Pool: netip.MustParsePrefix("10.240.0.0/16"), Subnet: netip.MustParsePrefix("10.240.0.0/24")}
+	if _, err := h.links.apply(t.Context(), c, "admin"); err == nil || err.Error() != "pending" {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	t.Setenv("DOCKER_HOST", "invalid")
+	t.Setenv("DOCKER_CONTEXT", "invalid")
+	t.Setenv("EXPECTED_HOST", cfg.Endpoint)
+	t.Setenv("CALLS", filepath.Join(dir, "calls"))
+	script := `#!/bin/sh
+test -z "${DOCKER_HOST+x}${DOCKER_CONTEXT+x}" || exit 1
+test "$1" = --host && test "$2" = "$EXPECTED_HOST" && test "$3" = events || exit 2
+printf x >>"$CALLS"
+case "$(cat "$CALLS")" in
+ x) head -c 1100000 /dev/zero; exec sleep 30 ;;
+ xx) exit 0 ;;
+ *) exec sleep 30 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.WatchLinks(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	for {
+		data, _ := os.ReadFile(os.Getenv("CALLS"))
+		if len(data) >= 3 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wanted three clean subscriptions, got %d", len(data))
+		case <-time.After(20 * time.Millisecond):
 		}
 	}
 }

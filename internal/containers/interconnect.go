@@ -462,36 +462,9 @@ func (h *linkManager) watch(ctx context.Context) {
 			stop()
 			return
 		}
-		cmd := exec.CommandContext(watchCtx, "docker", "--host", cfg.Endpoint, "events", "--since", since, "--format", "{{json .}}", "--filter", "type=container", "--filter", "type=network", "--filter", "event=start", "--filter", "event=die", "--filter", "event=destroy", "--filter", "event=connect", "--filter", "event=disconnect")
-		pipe, err := cmd.StdoutPipe()
-		if err == nil {
-			err = cmd.Start()
+		if err := h.watchEvents(watchCtx, stop, cfg.Endpoint, since); err != nil && ctx.Err() == nil {
+			log.Printf("Docker 事件订阅中断，将重新连接：%v", err)
 		}
-		if err == nil {
-			scan := bufio.NewScanner(pipe)
-			for scan.Scan() {
-				var ev struct {
-					Type, Action string
-					Actor        struct {
-						ID         string
-						Attributes map[string]string
-					}
-				}
-				if json.Unmarshal(scan.Bytes(), &ev) != nil {
-					continue
-				}
-				id, network := ev.Actor.ID, ""
-				if ev.Type == "network" {
-					id = ev.Actor.Attributes["container"]
-					network = ev.Actor.Attributes["name"]
-				}
-				if strings.TrimSpace(id+network) != "" {
-					h.restoreLinks(ctx, id, network, ev.Action)
-				}
-			}
-			_ = cmd.Wait()
-		}
-		stop()
 		h.mu.Lock()
 		h.stopEvents = nil
 		h.mu.Unlock()
@@ -501,4 +474,42 @@ func (h *linkManager) watch(ctx context.Context) {
 		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+func (h *linkManager) watchEvents(ctx context.Context, cancel context.CancelFunc, endpoint, since string) error {
+	defer cancel()
+	cmd := dockerCommand(ctx, endpoint, "events", "--since", since, "--format", "{{json .}}", "--filter", "type=container", "--filter", "type=network", "--filter", "event=start", "--filter", "event=die", "--filter", "event=destroy", "--filter", "event=connect", "--filter", "event=disconnect")
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	scan := bufio.NewScanner(pipe)
+	scan.Buffer(make([]byte, 64<<10), 1<<20)
+	for scan.Scan() {
+		var ev struct {
+			Type, Action string
+			Actor        struct {
+				ID         string
+				Attributes map[string]string
+			}
+		}
+		if json.Unmarshal(scan.Bytes(), &ev) != nil {
+			continue
+		}
+		id, network := ev.Actor.ID, ""
+		if ev.Type == "network" {
+			id = ev.Actor.Attributes["container"]
+			network = ev.Actor.Attributes["name"]
+		}
+		if strings.TrimSpace(id+network) != "" {
+			h.restoreLinks(ctx, id, network, ev.Action)
+		}
+	}
+	scanErr := scan.Err()
+	cancel()
+	_ = cmd.Wait()
+	return scanErr
 }

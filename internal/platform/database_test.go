@@ -3,9 +3,12 @@ package platform
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAuditUsesCallersTransaction(t *testing.T) {
@@ -67,4 +70,70 @@ func TestContainerInventoryIncludesUnmanagedOwnersAndClosesRows(t *testing.T) {
 	if db.SQL.Stats().InUse != 0 {
 		t.Fatal("query cursor still in use")
 	}
+}
+
+func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
+	dir := t.TempDir()
+	db, err := CreateDatabase(dir, func(tx *sql.Tx) error { return InitializeIdentity(tx, "control") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	if _, err = db.SQL.Exec(fmt.Sprintf("PRAGMA user_version=%d", DatabaseVersion-1)); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := CreateDatabase(dir, nil); !errors.Is(err, os.ErrExist) {
+		t.Fatal("existing database opened for initialization", other, err)
+	}
+	lock, err := db.LockService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	writer, err := db.SQL.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	result := make(chan error, 1)
+	go func() {
+		other, err := OpenDatabase(dir, nil)
+		if other != nil {
+			other.SQL.Close()
+		}
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "service to be stopped") {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("startup waited on a busy SQLite writer before trying the service lock")
+	}
+	if err := writer.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if v, _, err := db.DatabaseState(); err != nil || v != DatabaseVersion-1 {
+		t.Fatal(v, err)
+	}
+	if err = lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = UpgradeDatabase(dir, "worker", nil, nil); err == nil || !strings.Contains(err.Error(), "belongs to control") {
+		t.Fatal(err)
+	}
+	upgraded, err := OpenDatabase(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.SQL.Close()
+	if v, role, err := upgraded.DatabaseState(); err != nil || v != DatabaseVersion || role != "control" {
+		t.Fatal(v, role, err)
+	}
+	running, err := upgraded.LockService()
+	if err != nil {
+		t.Fatal("startup retained the migration lock", err)
+	}
+	running.Close()
 }

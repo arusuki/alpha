@@ -216,21 +216,29 @@ func (d *Database) ChangePassword(uid, old, new string) error {
 	if utf8.RuneCountInString(old) > 256 || utf8.RuneCountInString(new) < 12 || utf8.RuneCountInString(new) > 256 {
 		return httpapi.NewError(400, "新密码需为 12–256 个字符")
 	}
+	var hash, name string
+	err := d.SQL.QueryRow("SELECT password_hash,username FROM users WHERE id=? AND enabled=1", uid).Scan(&hash, &name)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	if err == sql.ErrNoRows || !CheckPassword(old, hash) {
+		return httpapi.NewError(400, "原密码不正确")
+	}
 	encoded, err := PasswordHash(new, "")
 	if err != nil {
 		return err
 	}
 	return d.Transaction(func(tx *sql.Tx) error {
-		var hash, name string
-		err := tx.QueryRow("SELECT password_hash,username FROM users WHERE id=? AND enabled=1", uid).Scan(&hash, &name)
-		if err != nil && err != sql.ErrNoRows {
+		result, err := tx.Exec("UPDATE users SET password_hash=? WHERE id=? AND enabled=1 AND password_hash=?", encoded, uid, hash)
+		if err != nil {
 			return err
 		}
-		if err == sql.ErrNoRows || !CheckPassword(old, hash) {
-			return httpapi.NewError(400, "原密码不正确")
-		}
-		if _, err = tx.Exec("UPDATE users SET password_hash=? WHERE id=?", encoded, uid); err != nil {
+		n, err := result.RowsAffected()
+		if err != nil {
 			return err
+		}
+		if n != 1 {
+			return httpapi.NewError(409, "账号或密码已变更，请重新登录")
 		}
 		if _, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", uid); err != nil {
 			return err

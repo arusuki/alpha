@@ -37,66 +37,111 @@ func RandomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// OpenDatabase initializes new data with platform and module tables in one transaction.
+// OpenDatabase initializes a new database or upgrades a stopped service.
 func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
 	directory = fsutil.Canonical(directory)
+	conn, err := connectDatabase(directory, false)
+	if err != nil {
+		return nil, err
+	}
+	db := &Database{SQL: conn, Directory: directory}
+	var version int
+	if err = conn.QueryRow("PRAGMA user_version").Scan(&version); err == nil {
+		switch version {
+		case 0:
+			err = db.Transaction(func(tx *sql.Tx) error {
+				if err := installPlatform(tx); err != nil || initialize == nil {
+					return err
+				}
+				return initialize(tx)
+			})
+		case DatabaseVersion:
+		default:
+			err = upgradeOnStartup(db)
+		}
+	}
+	if err == nil {
+		err = os.Chmod(filepath.Join(directory, "platform.sqlite3"), 0o600)
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// CreateDatabase initializes a new file exclusively, never an existing database.
+func CreateDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
+	directory = fsutil.Canonical(directory)
+	conn, err := connectDatabase(directory, true)
+	if err != nil {
+		return nil, err
+	}
+	db := &Database{SQL: conn, Directory: directory}
+	err = db.Transaction(func(tx *sql.Tx) error {
+		if err := installPlatform(tx); err != nil || initialize == nil {
+			return err
+		}
+		return initialize(tx)
+	})
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func connectDatabase(directory string, createOnly bool) (*sql.DB, error) {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, err
 	}
 	path := filepath.Join(directory, "platform.sqlite3")
+	if createOnly {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err = file.Close(); err != nil {
+			return nil, err
+		}
+	}
 	u := url.URL{Scheme: "file", Path: path}
-	db, err := sql.Open("sqlite3", u.String()+"?_busy_timeout=15000&_foreign_keys=on&_journal_mode=WAL&_txlock=immediate")
+	conn, err := sql.Open("sqlite3", u.String()+"?_busy_timeout=15000&_foreign_keys=on&_journal_mode=WAL&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	fail := func(err error) (*Database, error) {
-		db.Close()
-		return nil, err
+	conn.SetMaxOpenConns(1)
+	return conn, nil
+}
+
+func installPlatform(tx *sql.Tx) error {
+	var empty bool
+	if err := tx.QueryRow("SELECT user_version=0 AND NOT EXISTS (SELECT 1 FROM sqlite_schema) FROM pragma_user_version").Scan(&empty); err != nil {
+		return err
 	}
-	tx, err := db.Begin()
+	if !empty {
+		return fmt.Errorf("database is not empty; existing data preserved")
+	}
+	if _, err := tx.Exec(schema + archiveSchema); err != nil {
+		return err
+	}
+	_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", DatabaseVersion))
+	return err
+}
+
+func upgradeOnStartup(db *Database) error {
+	_, role, err := db.DatabaseState()
 	if err != nil {
-		return fail(err)
+		return err
 	}
-	defer tx.Rollback()
-	var version int
-	if err = tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fail(err)
+	lock, err := db.LockService()
+	if err != nil {
+		return fmt.Errorf("database upgrade requires the service to be stopped: %w", err)
 	}
-	switch version {
-	case 0:
-		if _, err = tx.Exec(schema + archiveSchema); err != nil {
-			return fail(err)
-		}
-		if initialize != nil {
-			if err = initialize(tx); err != nil {
-				return fail(err)
-			}
-		}
-		if _, err = tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", DatabaseVersion)); err != nil {
-			return fail(err)
-		}
-	case DatabaseVersion:
-	default:
-		if _, err = databaseUpgradePlan(version); err != nil {
-			return fail(err)
-		}
-		upgradeLock, lockErr := (&Database{SQL: db, Directory: directory}).LockService()
-		if lockErr != nil {
-			return fail(fmt.Errorf("database upgrade requires the service to be stopped: %w", lockErr))
-		}
-		defer upgradeLock.Close()
-		if err = upgradeDatabase(tx, version); err != nil {
-			return fail(err)
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return fail(err)
-	}
-	if err = os.Chmod(path, 0o600); err != nil {
-		return fail(err)
-	}
-	return &Database{db, directory}, nil
+	defer lock.Close()
+	return db.Transaction(func(tx *sql.Tx) error {
+		return upgradeDatabase(tx, role)
+	})
 }
 
 // Rows consumes a Query result and closes the cursor before returning.

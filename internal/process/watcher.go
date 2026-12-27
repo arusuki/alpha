@@ -238,7 +238,7 @@ func (w *Watcher) disconnected(err error) {
 // estimate; only a successful dump can drop a process, and only once the
 // liveness prober fails to confirm it is still running.
 func (w *Watcher) reconcile(ctx context.Context) {
-	live, err := w.src.Bootstrap(ctx)
+	live, err := dumpProcesses(ctx, w.src)
 	if errors.Is(err, ErrNoBootstrap) {
 		return
 	}

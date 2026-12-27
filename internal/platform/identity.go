@@ -14,9 +14,18 @@ func InitializeIdentity(tx *sql.Tx, mode string) error {
 }
 
 func serviceIdentity(db *sql.DB) (string, string, error) {
+	return scanIdentity(db.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1"))
+}
+
+func scanIdentity(row *sql.Row) (string, string, error) {
 	var mode, id string
-	err := db.QueryRow("SELECT mode,instance_id FROM service_identity WHERE id=1").Scan(&mode, &id)
-	return mode, id, err
+	if err := row.Scan(&mode, &id); err != nil {
+		return "", "", err
+	}
+	if id == "" || (mode != "control" && mode != "worker" && mode != "registry") {
+		return "", "", fmt.Errorf("invalid service identity; existing data preserved")
+	}
+	return mode, id, nil
 }
 
 // CheckMode verifies the identity written by the initialization transaction.

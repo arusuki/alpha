@@ -11,3 +11,5 @@
 !internal/containerorigin/**
 !internal/procfs
 !internal/procfs/**
+!internal/fsutil
+!internal/fsutil/**

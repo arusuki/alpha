@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"time"
 
 	tetragon "github.com/cilium/tetragon/api/v1/tetragon"
 	"google.golang.org/grpc"
@@ -123,13 +124,21 @@ type Stats struct {
 	Exit           int
 }
 
+const bootstrapTimeout = 20 * time.Second
+
+func dumpProcesses(ctx context.Context, src Source) ([]*tetragon.Process, error) {
+	ctx, cancel := context.WithTimeout(ctx, bootstrapTimeout)
+	defer cancel()
+	return src.Bootstrap(ctx)
+}
+
 // bootstrapInto fills the builder from the source's process cache. A source
 // that cannot list existing processes reports ErrNoBootstrap, which is not
 // fatal; any other failure is recorded on the stats so a stream-only collection
 // still runs.
 func bootstrapInto(ctx context.Context, src Source, builder *Builder) Stats {
 	var stats Stats
-	processes, err := src.Bootstrap(ctx)
+	processes, err := dumpProcesses(ctx, src)
 	switch {
 	case errors.Is(err, ErrNoBootstrap):
 	case err != nil:

@@ -87,7 +87,7 @@ func (h *Handler) workspace(w http.ResponseWriter, r *http.Request, user platfor
 	case "recheck":
 		return h.recheck(q)
 	case "poll":
-		return h.configurePoll(r.Context(), q)
+		return h.configurePoll(r.Context(), user.Username, q)
 	case "usage":
 		return h.usageQuery(r.Context(), q, "")
 	case "list":

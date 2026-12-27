@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +58,7 @@ esac
 	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
+	for i, args := range [][]string{
 		{"containers", "import", "--base-dir", base, "--dry-run"},
 		{"containers", "import", "--data-dir", directory, "--base-dir", base},
 		{"containers", "import"},
@@ -65,8 +66,22 @@ esac
 		if err := Run(context.Background(), args); err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 {
+			db, err := platform.OpenExistingDatabase(directory, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.SQL.Close()
+			if err = checkWorkerDatabase(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err = db.SQL.QueryRow("SELECT COUNT(*) FROM managed_containers").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("dry-run imported records: %d %v", count, err)
+			}
+		}
 	}
-	db, err := platform.OpenDatabase(directory, Initialize)
+	db, err := platform.OpenExistingDatabase(directory, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,27 +99,40 @@ esac
 	}
 }
 
-func TestContainersImportRejectsOldData(t *testing.T) {
-	dir := t.TempDir()
-	db, err := platform.OpenDatabase(dir, Initialize)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.SQL.Exec("PRAGMA user_version=1"); err != nil {
-		t.Fatal(err)
-	}
-	db.SQL.Close()
-	err = Run(context.Background(), []string{"containers", "import", "--data-dir", dir})
-	if err == nil || !strings.Contains(err.Error(), "retained upgrade window") || !strings.Contains(err.Error(), "existing data preserved") {
-		t.Fatalf("expected format error: %v", err)
-	}
-	db, err = platform.OpenExistingDatabase(dir, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.SQL.Close()
-	var version int
-	if err = db.SQL.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 1 {
-		t.Fatalf("rejected database was modified: version=%d err=%v", version, err)
+func TestContainersImportRejectsInvalidDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		role    string
+		version int
+		want    string
+	}{
+		{"worker", 1, "retained upgrade window"},
+		{"worker", platform.DatabaseVersion - 1, "alpha-updater --database-only"},
+		{"control", platform.DatabaseVersion - 1, "属于 control"},
+		{"registry", platform.DatabaseVersion, "属于 registry"},
+	} {
+		t.Run(fmt.Sprintf("%s-%d", tc.role, tc.version), func(t *testing.T) {
+			dir := t.TempDir()
+			db, err := openServiceDatabase(dir, tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.SQL.Close()
+			if _, err = db.SQL.Exec(fmt.Sprintf("PRAGMA user_version=%d", tc.version)); err != nil {
+				t.Fatal(err)
+			}
+			for _, dry := range []bool{true, false} {
+				args := []string{"containers", "import", "--data-dir", dir}
+				if dry {
+					args = append(args, "--dry-run")
+				}
+				err = Run(t.Context(), args)
+				if err == nil || !strings.Contains(err.Error(), tc.want) || (tc.version == 1 && !strings.Contains(err.Error(), "existing data preserved")) {
+					t.Fatalf("dry=%v: expected %q, got %v", dry, tc.want, err)
+				}
+				if version, role, err := db.DatabaseIdentity(); err != nil || version != tc.version || role != tc.role {
+					t.Fatalf("rejected database was modified: version=%d role=%s err=%v", version, role, err)
+				}
+			}
+		})
 	}
 }

@@ -59,3 +59,58 @@ func TestAdministratorSetupRollsBackWithAudit(t *testing.T) {
 		t.Fatalf("failed setup left an administrator: %v %v", configured, err)
 	}
 }
+
+func TestConcurrentPasswordChangeRevokesSessionsOnce(t *testing.T) {
+	db, err := OpenDatabase(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	const old = "A-test-password-123"
+	user, err := db.CreateUser(map[string]json.RawMessage{"username": json.RawMessage(`"operator"`), "password": json.RawMessage(`"` + old + `"`)}, "setup", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, session, err := db.Login("operator", old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec("CREATE TRIGGER fail_password_audit BEFORE INSERT ON audit WHEN NEW.action='user.password' BEGIN SELECT RAISE(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	uid := session.User.ID
+	if err := db.ChangePassword(uid, old, "rollback-password"); err == nil {
+		t.Fatal("password changed despite audit failure")
+	}
+	if got, err := db.Session(token); err != nil || got.User.ID != user["id"] {
+		t.Fatal("session lost on rollback", err)
+	}
+	if _, err = db.SQL.Exec("DROP TRIGGER fail_password_audit"); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		password string
+		err      error
+	}
+	results := make(chan result, 2)
+	for _, next := range []string{"next-password-1", "next-password-2"} {
+		go func() { results <- result{next, db.ChangePassword(uid, old, next)} }()
+	}
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	if first.err != nil || second.err == nil {
+		t.Fatal(first.err, second.err)
+	}
+	if _, err := db.Session(token); err == nil {
+		t.Fatal("session not revoked")
+	}
+	if _, _, err := db.Login("operator", first.password); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.SQL.QueryRow("SELECT count(*) FROM audit WHERE actor='operator' AND action='user.password'").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}

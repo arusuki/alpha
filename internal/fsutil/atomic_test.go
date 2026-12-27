@@ -92,3 +92,40 @@ func TestPrivatePublication(t *testing.T) {
 		t.Fatal("temporary file left behind", entries, err)
 	}
 }
+
+func TestWriteAtomicSyncValidatesBeforeReplacing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "script")
+	if err := WritePrivate(path, []byte("before")); err != nil {
+		t.Fatal(err)
+	}
+	rejected := errors.New("validation failed")
+	var previous string
+	for _, want := range []error{rejected, nil} {
+		err := WriteAtomicSync(path, []byte("next"), 0o700, func(temp string) error {
+			if filepath.Dir(temp) != dir || temp == path || temp == previous {
+				t.Fatal(temp)
+			}
+			previous = temp
+			if info, err := os.Stat(temp); err != nil || info.Mode().Perm() != 0o700 {
+				t.Fatal(info, err)
+			}
+			if data, err := os.ReadFile(temp); err != nil || string(data) != "next" {
+				t.Fatal(string(data), err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "before" {
+				t.Fatal("published before validation", err)
+			}
+			return want
+		})
+		if !errors.Is(err, want) {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(previous); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("temporary file left behind", err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "next" {
+		t.Fatal(string(data), err)
+	}
+}

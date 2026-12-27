@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"project-alpha/internal/fsutil"
 	"project-alpha/internal/httpapi"
 )
 
@@ -63,26 +64,7 @@ func readPollInterval(dir string) (time.Duration, error) {
 	return time.Duration(n) * time.Minute, nil
 }
 
-func savePollInterval(dir string, minutes int) error {
-	f, err := os.CreateTemp(dir, ".capacity-interval-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	_, err = fmt.Fprintln(f, minutes)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, pollConfig))
-}
-
-func (h *Handler) configurePoll(ctx context.Context, q workspaceRequest) (int, any, error) {
+func (h *Handler) configurePoll(ctx context.Context, actor string, q workspaceRequest) (int, any, error) {
 	if !pollMinutes(q.Interval) || q != (workspaceRequest{Action: "poll", Session: q.Session, Interval: q.Interval}) {
 		return 0, nil, httpapi.NewError(400, "同步周期应为 5 到 240 分钟，步长为 5 分钟")
 	}
@@ -99,19 +81,39 @@ func (h *Handler) configurePoll(ctx context.Context, q workspaceRequest) (int, a
 	if err := ctx.Err(); err != nil {
 		return 0, nil, err
 	}
-	if err := savePollInterval(h.db.Directory, q.Interval); err != nil {
+	value := strconv.Itoa(q.Interval)
+	if err := fsutil.WritePrivate(filepath.Join(h.db.Directory, pollConfig), []byte(value+"\n")); err != nil {
 		return 0, nil, err
 	}
+	return h.applySavedPoll(actor, q)
+}
+
+func (h *Handler) applySavedPoll(actor string, q workspaceRequest) (int, any, error) {
+	status := h.workspaceNode.indexes.applyPoll(q)
+	detail := fmt.Sprintf("interval_minutes=%d", q.Interval)
+	if status == nil {
+		if err := h.db.Audit(actor, "storage.poll.pending", detail); err != nil {
+			return 0, nil, fmt.Errorf("同步周期已保存，应用和审计失败：%w", err)
+		}
+		return 0, nil, httpapi.NewError(409, "同步周期已保存，应用失败，请重新连接节点确认")
+	}
+	if err := h.db.Audit(actor, "storage.poll.applied", detail); err != nil {
+		return 0, nil, fmt.Errorf("同步周期已保存并应用，审计失败：%w", err)
+	}
+	return 200, status, nil
+}
+
+func (pool *workerIndexes) applyPoll(q workspaceRequest) *pollStatus {
 	pool.mu.Lock()
 	defer pool.mu.Unlock()
 	pool.interval = time.Duration(q.Interval) * time.Minute
-	if pool.link == nil {
-		return 0, nil, httpapi.NewError(409, "请重新连接节点确认同步周期")
+	if pool.link == nil || pool.link.session != q.Session {
+		return nil
 	}
 	a := pool.link.tally
 	a.cycle.interval = pool.interval
 	a.kick()
-	return 200, a.pollStatus(time.Now()), nil
+	return a.pollStatus(time.Now())
 }
 
 func (h *Handler) recheck(q workspaceRequest) (int, any, error) {

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"project-alpha/internal/httpapi"
@@ -665,4 +666,32 @@ func TestCollectRetainsEventsOnCacheAndStreamFailures(t *testing.T) {
 	if !ids["live"] || ids["old"] || src.earlyBootstrap {
 		t.Fatalf("live=%v, bootstrap before subscription=%v", ids, src.earlyBootstrap)
 	}
+}
+
+func TestWatcherBootstrapTimeoutsKeepStreamAndTree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		src := newFakeSource([]*tetragon.Process{cachedProc("cache")})
+		src.setGate(make(chan struct{}))
+		watcher := newWatcher(t.Context(), src, time.Minute, nil)
+		defer watcher.Close()
+		synctest.Wait()
+		src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{execEvent(cachedProc("live"))}}
+		time.Sleep(bootstrapTimeout)
+		synctest.Wait()
+		forest, status := watcher.Snapshot(false)
+		if status.Bootstrapped || status.Error == "" || !execIDs(containerOf(forest, "abc123"))["live"] {
+			t.Fatalf("blocked initial cache dump: %+v", status)
+		}
+		src.setGate(make(chan struct{}))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		src.rounds <- fakeRound{events: []*tetragon.GetEventsResponse{execEvent(cachedProc("later"))}}
+		time.Sleep(bootstrapTimeout)
+		synctest.Wait()
+		forest, status = watcher.Snapshot(false)
+		ids := execIDs(containerOf(forest, "abc123"))
+		if src.bootstrapCalls() != 2 || status.Reconnects != 0 || status.Alignment == nil || status.Alignment.Error == "" || !ids["live"] || !ids["later"] || ids["cache"] {
+			t.Fatalf("blocked reconciliation: %+v, live=%v", status, ids)
+		}
+	})
 }

@@ -23,7 +23,7 @@ func TestWorkspaceLifecycleCancellation(t *testing.T) {
 		defer cancel()
 		result := make(chan error, 1)
 		go func() {
-			_, _, err := h.configurePoll(ctx, workspaceRequest{Action: "poll", Interval: 5})
+			_, _, err := h.configurePoll(ctx, "admin", workspaceRequest{Action: "poll", Interval: 5})
 			result <- err
 		}()
 		synctest.Wait()

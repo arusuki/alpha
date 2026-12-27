@@ -39,17 +39,17 @@ func OpenExistingDatabase(directory string, readOnly bool) (*Database, error) {
 
 // DatabaseState validates persisted identity and the supported upgrade range.
 func (d *Database) DatabaseState() (version int, role string, err error) {
-	return d.databaseState(true)
+	return databaseState(d.SQL, true)
 }
 
 // DatabaseIdentity reads the fixed bootstrap identity without interpreting the
 // schema. Only the target release may decide whether it can upgrade this data.
 func (d *Database) DatabaseIdentity() (version int, role string, err error) {
-	return d.databaseState(false)
+	return databaseState(d.SQL, false)
 }
 
-func (d *Database) databaseState(validateVersion bool) (version int, role string, err error) {
-	if err = d.SQL.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+func databaseState(db *sql.DB, validateVersion bool) (version int, role string, err error) {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return
 	}
 	if validateVersion {
@@ -57,11 +57,7 @@ func (d *Database) databaseState(validateVersion bool) (version int, role string
 			return
 		}
 	}
-	var id string
-	role, id, err = serviceIdentity(d.SQL)
-	if err == nil && (id == "" || (role != "control" && role != "worker" && role != "registry")) {
-		err = fmt.Errorf("invalid service identity; existing data preserved")
-	}
+	role, _, err = serviceIdentity(db)
 	return
 }
 
@@ -128,15 +124,8 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 			return e
 		}
 	}
-	version, current, err := db.DatabaseState()
-	if err != nil {
-		return err
-	}
-	if role != current {
-		return fmt.Errorf("data directory belongs to %s, not %s", current, role)
-	}
 	return db.Transaction(func(tx *sql.Tx) error {
-		if err := upgradeDatabase(tx, version); err != nil {
+		if err := upgradeDatabase(tx, role); err != nil {
 			return err
 		}
 		if beforeCommit != nil {
@@ -146,10 +135,21 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 	})
 }
 
-func upgradeDatabase(tx *sql.Tx, version int) error {
+func upgradeDatabase(tx *sql.Tx, role string) error {
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
 	plan, err := databaseUpgradePlan(version)
 	if err != nil {
 		return err
+	}
+	current, _, err := scanIdentity(tx.QueryRow("SELECT mode,instance_id FROM service_identity"))
+	if err != nil {
+		return err
+	}
+	if role != current {
+		return fmt.Errorf("data directory belongs to %s, not %s", current, role)
 	}
 	if len(plan) == 0 {
 		return nil

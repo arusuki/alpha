@@ -59,15 +59,8 @@ func rootlessOwnersCLI(ctx context.Context, args []string) error {
 		return err
 	}
 	defer db.SQL.Close()
-	version, role, err := db.DatabaseState()
-	if err != nil {
-		return fmt.Errorf("读取数据库状态失败，请用 alpha-updater --help 核对升级路径：%w", err)
-	}
-	if role != "worker" {
-		return fmt.Errorf("数据目录属于 %s，请指定 worker 数据目录", role)
-	}
-	if version != platform.DatabaseVersion {
-		return fmt.Errorf("数据库尚未升级，请先停止 worker 并运行 alpha-updater --database-only --data-dir DIR；目标版本见 alpha-updater --help")
+	if err = checkWorkerDatabase(db); err != nil {
+		return err
 	}
 	if *list {
 		rows, err := db.RootlessOwnerships()

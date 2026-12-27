@@ -131,7 +131,7 @@ func TestConfigurationPreservesIsolationAndCustomSettings(t *testing.T) {
 }
 
 func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
-	for _, kind := range []string{"directory-symlink", "broken-symlink", "unmanaged-unit", "exclusive-temp", "invalid-json", "invalid-network", "null-network"} {
+	for _, kind := range []string{"directory-symlink", "broken-symlink", "unmanaged-unit", "invalid-json", "invalid-network", "null-network"} {
 		t.Run(kind, func(t *testing.T) {
 			m, u := testManager(t)
 			p := layout(u)
@@ -148,10 +148,6 @@ func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
 				switch kind {
 				case "unmanaged-unit":
 					writeTestFile(t, p.Unit, "[Service]\nExecStart=/bin/true\n", 0o600)
-				case "exclusive-temp":
-					if err := os.Symlink(p.Unit, p.Config+"/daemon.json.tmp"); err != nil {
-						t.Fatal(err)
-					}
 				case "invalid-json":
 					writeTestFile(t, p.Config+"/daemon.json", "[]", 0o600)
 				case "invalid-network":
@@ -163,15 +159,29 @@ func TestConfigurationRejectsUnsafeFiles(t *testing.T) {
 			if err := m.prepareFiles(u, options{}); err == nil {
 				t.Fatal("accepted unsafe file")
 			}
-			if kind == "exclusive-temp" {
-				if st, err := os.Lstat(p.Config + "/daemon.json.tmp"); err != nil || st.Mode()&os.ModeSymlink == 0 {
-					t.Fatal("removed someone else's temp file")
-				}
-			}
 			if kind == "unmanaged-unit" && readTestFile(t, p.Unit) != "[Service]\nExecStart=/bin/true\n" {
 				t.Fatal("overwrote unmanaged unit")
 			}
 		})
+	}
+}
+
+func TestPrepareIgnoresStaleTemporaryFiles(t *testing.T) {
+	m, u := testManager(t)
+	mustPrepare(t, m, u, options{})
+	p := layout(u)
+	stale, target := p.Config+"/daemon.json.tmp", p.Config+"/rootlesskit.json.tmp"
+	writeTestFile(t, target, "old", 0o600)
+	if err := os.Symlink(target, stale); err != nil {
+		t.Fatal(err)
+	}
+	allow := true
+	mustPrepare(t, m, u, options{AllowLoopback: &allow, Proxies: map[string]string{"http-proxy": "http://proxy.example"}})
+	if dest, err := os.Readlink(stale); err != nil || dest != target || readTestFile(t, target) != "old" {
+		t.Fatal("stale temp or symlink target changed", dest, err)
+	}
+	if !strings.Contains(readTestFile(t, p.Config+"/daemon.json"), "http://proxy.example") || !strings.Contains(readTestFile(t, p.Config+"/rootlesskit.json"), "true") {
+		t.Fatal("new configuration missing")
 	}
 }
 
@@ -245,8 +255,8 @@ func TestFailedProxyValidationPreservesFilesAndCredentials(t *testing.T) {
 			t.Fatal("changed", path)
 		}
 	}
-	if _, err = os.Stat(p.Config + "/daemon.json.tmp"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+	if temps, err := filepath.Glob(p.Config + "/.daemon.json-*"); err != nil || len(temps) != 0 {
+		t.Fatal(temps, err)
 	}
 }
 
@@ -341,15 +351,15 @@ func TestInstalledConfigValidators(t *testing.T) {
 func TestAtomicWriteDoesNotFollowFinalSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "target")
-	writeTestFile(t, target, "preserve", 0o600)
+	writeTestFile(t, target, managed+"preserve", 0o600)
 	dest := filepath.Join(dir, "dest")
 	if err := os.Symlink(target, dest); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWrite(dest, []byte("new"), 0o600, nil); err != nil {
+	if err := writeManaged(dest, "new", 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if readTestFile(t, target) != "preserve" || readTestFile(t, dest) != "new" {
+	if readTestFile(t, target) != managed+"preserve" || readTestFile(t, dest) != "new" {
 		t.Fatal("wrote through symlink")
 	}
 }

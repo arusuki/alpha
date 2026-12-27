@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -178,6 +179,13 @@ func TestPollSettingsAndEstimate(t *testing.T) {
 	if result["interval_minutes"] != float64(30) {
 		t.Fatal(result)
 	}
+	var count int
+	if err := p.api.db.SQL.QueryRow("SELECT count(*) FROM audit WHERE actor='administrator' AND action='storage.poll.applied' AND detail='interval_minutes=30'").Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+	if info, err := os.Stat(filepath.Join(p.api.db.Directory, pollConfig)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatal(info, err)
+	}
 	interval, e := readPollInterval(p.api.db.Directory)
 	if e != nil || interval != 30*time.Minute {
 		t.Fatal(interval, e)
@@ -319,5 +327,22 @@ func TestShortPauseOnlyForLightBackgroundBatches(t *testing.T) {
 		if batchPause(time.Millisecond, batch) != scanPause {
 			t.Fatal("reduced pause for busy batch", heavy)
 		}
+	}
+}
+
+func TestPollDisconnectedAfterSave(t *testing.T) {
+	p, _ := workspacePlatform(t)
+	q := workspaceRequest{Action: "poll", Session: "gone", Interval: 30}
+	if err := os.WriteFile(filepath.Join(p.api.db.Directory, pollConfig), []byte("30\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := p.api.applySavedPoll("alice", q)
+	if err == nil || !strings.Contains(err.Error(), "已保存，应用失败") {
+		t.Fatal(err)
+	}
+	var actor, action, detail string
+	err = p.api.db.SQL.QueryRow("SELECT actor,action,detail FROM audit WHERE action LIKE 'storage.poll.%'").Scan(&actor, &action, &detail)
+	if err != nil || actor != "alice" || action != "storage.poll.pending" || detail != "interval_minutes=30" {
+		t.Fatal(actor, action, detail, err)
 	}
 }

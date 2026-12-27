@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"time"
+
+	"project-alpha/internal/fsutil"
 )
 
 func daemonConfig(u account) map[string]any {
@@ -145,31 +147,6 @@ StandardError=append:%s/dockerd.log
 `, supervisorPath, p.Base, u.Home, p.Log, p.Log)
 }
 
-// O_EXCL protects temporary files from symlinks; rename replaces a final symlink
-// rather than writing through it. All callers run as the unprivileged account.
-func atomicWrite(path string, data []byte, mode os.FileMode, validate func(string) error) error {
-	temp := path + ".tmp"
-	f, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp)
-	_, err = f.Write(data)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if validate != nil {
-		if err = validate(temp); err != nil {
-			return err
-		}
-	}
-	return os.Rename(temp, path)
-}
-
 func writeManaged(path, content string, mode os.FileMode) error {
 	data, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -178,7 +155,7 @@ func writeManaged(path, content string, mode os.FileMode) error {
 	if err == nil && !strings.HasPrefix(string(data), managed) && !strings.HasPrefix(string(data), "#!/bin/sh\n"+managed) {
 		return fmt.Errorf("拒绝覆盖非本工具管理的文件：%s", path)
 	}
-	return atomicWrite(path, []byte(content), mode, nil)
+	return fsutil.WriteAtomicSync(path, []byte(content), mode, nil)
 }
 
 func jsonBytes(obj any) ([]byte, error) {
@@ -265,14 +242,14 @@ func (m *manager) prepareFiles(u account, o options) error {
 			return nil
 		}
 	}
-	if err = atomicWrite(p.Config+"/daemon.json", data, 0o600, validate); err != nil {
+	if err = fsutil.WriteAtomicSync(p.Config+"/daemon.json", data, 0o600, validate); err != nil {
 		return err
 	}
 	data, err = jsonBytes(map[string]bool{"allow-host-loopback": allow})
 	if err != nil {
 		return err
 	}
-	if err = atomicWrite(p.Config+"/rootlesskit.json", data, 0o600, nil); err != nil {
+	if err = fsutil.WritePrivateSync(p.Config+"/rootlesskit.json", data); err != nil {
 		return err
 	}
 	wrapper, err := exec.LookPath("dockerd-rootless.sh")

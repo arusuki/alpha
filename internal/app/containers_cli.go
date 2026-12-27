@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"project-alpha/internal/containers"
+	"project-alpha/internal/platform"
 )
 
 func containersCLI(ctx context.Context, args []string) error {
@@ -27,7 +28,7 @@ func containersCLI(ctx context.Context, args []string) error {
 `)
 		return nil
 	}
-	if len(args) == 0 || args[0] != "import" {
+	if args[0] != "import" {
 		return fmt.Errorf("usage: project-alpha containers import [--data-dir DIR] [--endpoint unix:///path] [--base-dir /docker] [--dry-run] [CONTAINER ...]")
 	}
 	p := flag.NewFlagSet("project-alpha containers import", flag.ContinueOnError)
@@ -66,13 +67,30 @@ func containersCLI(ctx context.Context, args []string) error {
 		return err
 	}
 	opts.Containers = p.Args()
-	db, err := openServiceDatabase(directory, "worker")
+	db, err := platform.OpenExistingDatabase(directory, opts.DryRun)
+	if errors.Is(err, os.ErrNotExist) {
+		db, err = platform.CreateDatabase(directory, Initialize)
+	}
 	if err != nil {
 		return err
 	}
 	defer db.SQL.Close()
-	if _, err = db.CheckMode("worker"); err != nil {
+	if err = checkWorkerDatabase(db); err != nil {
 		return err
 	}
 	return containers.NewHandler(db).Import(ctx, opts, os.Stdout)
+}
+
+func checkWorkerDatabase(db *platform.Database) error {
+	version, role, err := db.DatabaseState()
+	if err != nil {
+		return fmt.Errorf("读取数据库状态失败，请用 alpha-updater --help 核对升级路径：%w", err)
+	}
+	if role != "worker" {
+		return fmt.Errorf("数据目录属于 %s，请指定 worker 数据目录", role)
+	}
+	if version != platform.DatabaseVersion {
+		return fmt.Errorf("数据库尚未升级，请先停止 worker 并运行 alpha-updater --database-only --data-dir DIR；目标版本见 alpha-updater --help")
+	}
+	return nil
 }

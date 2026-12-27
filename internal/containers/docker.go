@@ -26,15 +26,20 @@ func runDocker(ctx context.Context, endpoint string, args []string, input string
 	return runServiceDocker(ctx, endpoint, args, input)
 }
 
-// Service shutdown can take the full configured grace period (rootless: 120s).
-// Its caller owns the deadline; ordinary container commands remain bounded above.
-func runServiceDocker(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+func dockerCommand(ctx context.Context, endpoint string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "docker", append([]string{"--host", endpoint}, args...)...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(s string) bool {
 		return strings.HasPrefix(s, "DOCKER_HOST=") || strings.HasPrefix(s, "DOCKER_CONTEXT=")
 	})
-	cmd.Stdin = strings.NewReader(input)
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+// Service shutdown can take the full configured grace period (rootless: 120s).
+// Its caller owns the deadline; ordinary container commands remain bounded above.
+func runServiceDocker(ctx context.Context, endpoint string, args []string, input string) (string, error) {
+	cmd := dockerCommand(ctx, endpoint, args...)
+	cmd.Stdin = strings.NewReader(input)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
