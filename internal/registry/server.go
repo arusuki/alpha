@@ -2,13 +2,11 @@ package registry
 
 import (
 	"bytes"
-	"context"
 	"crypto/hmac"
 	"database/sql"
 	"embed"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -52,13 +50,13 @@ type Server struct {
 	optionsLimit  *httpapi.AttemptLimit
 	registerLimit *httpapi.AttemptLimit
 	retryLimit    *httpapi.AttemptLimit
-	streams       chan struct{}
+	streams       *progressStreams
 }
 
 func NewServer(db *platform.Database, pass, token string, hosts []string, secure bool) *Server {
 	s := &Server{
-		DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass}, Pass: pass, Secure: secure,
-		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, streams: make(chan struct{}, 128),
+		DB: db, Hub: &Hub{DB: db, Token: token, Pass: pass, closed: make(chan struct{})}, Pass: pass, Secure: secure,
+		hosts: map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}, streams: newProgressStreams(),
 		validateLimit: httpapi.NewAttemptLimit(60, 4096),
 		optionsLimit:  httpapi.NewAttemptLimit(60, 4096),
 		registerLimit: httpapi.NewAttemptLimit(60, 4096),
@@ -319,6 +317,7 @@ func (s *Server) serveAction(w http.ResponseWriter, r *http.Request, v *session,
 			writeError(w, err)
 			return
 		}
+		s.streams.refresh(v.Token)
 		httpapi.WriteJSON(w, 200, map[string]bool{"ok": true})
 	case "/api/events":
 		if !v.Registered {
@@ -420,38 +419,46 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request, v *session, in
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, v *session) {
-	select {
-	case s.streams <- struct{}{}:
-		defer func() { <-s.streams }()
-	default:
+	lifetime := time.Duration((v.Expires - platform.Now()) * float64(time.Second))
+	if lifetime <= 0 {
+		return
+	}
+	frames := s.streams.subscribe(s.Hub, v.Token)
+	if frames == nil {
 		writeError(w, httpapi.NewError(503, "进度连接已满，请稍后重试"))
 		return
 	}
+	defer s.streams.unsubscribe(v.Token, frames)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for platform.Now() < v.Expires {
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		body, err := s.Hub.Call(ctx, Request{Action: "resources", Token: v.Token})
-		cancel()
-		event := "progress"
-		if err != nil {
-			event = "problem"
-			body, _ = json.Marshal(map[string]string{"error": err.Error()})
-		}
-		controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if _, e := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, body); e != nil {
-			return
-		}
-		if e := controller.Flush(); e != nil {
-			return
-		}
+	expires := time.NewTimer(lifetime)
+	defer expires.Stop()
+	keepalive := time.NewTicker(15 * time.Second)
+	defer keepalive.Stop()
+	for {
+		var frame []byte
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
+		case <-s.Hub.closed:
+			return
+		case <-expires.C:
+			return
+		case frame = <-frames:
+		case <-keepalive.C:
+			frame = []byte(": waiting\n\n")
 		}
+		if platform.Now() >= v.Expires {
+			return
+		}
+		controller.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := w.Write(frame); err != nil {
+			return
+		}
+		if err := controller.Flush(); err != nil {
+			return
+		}
+		controller.SetWriteDeadline(time.Time{})
 	}
 }

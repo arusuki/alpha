@@ -221,6 +221,8 @@ func (p *peer) call(ctx context.Context, req Request) (json.RawMessage, error) {
 	}
 	defer func() { <-p.gate }()
 	select {
+	case <-ctx.Done():
+		return nil, unavailable()
 	case <-p.done:
 		return nil, unavailable()
 	default:
@@ -287,15 +289,23 @@ type Hub struct {
 	Pass    string
 	mu      sync.Mutex
 	peer    *peer
-	closed  bool
+	closed  chan struct{}
 }
 
 func (h *Hub) Close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.closed = true
-	if h.peer != nil {
-		h.peer.close()
+	select {
+	case <-h.closed:
+		h.mu.Unlock()
+		return
+	default:
+		close(h.closed)
+	}
+	p := h.peer
+	h.peer = nil
+	h.mu.Unlock()
+	if p != nil {
+		p.close()
 	}
 }
 
@@ -350,15 +360,18 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			p := &peer{conn: conn, gate: make(chan struct{}, 1), done: make(chan struct{})}
 			defer p.close()
 			h.mu.Lock()
-			if h.closed {
+			select {
+			case <-h.closed:
 				h.mu.Unlock()
 				return
+			default:
 			}
-			if h.peer != nil {
-				h.peer.close()
-			}
+			previous := h.peer
 			h.peer = p
 			h.mu.Unlock()
+			if previous != nil {
+				previous.close()
+			}
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
 			for {
