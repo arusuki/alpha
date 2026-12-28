@@ -234,6 +234,9 @@ function render(){
  const selected=devices.find(d=>d.uuid===state.selected)||devices.find(d=>String(d.index)===initialCard)||
    devices.find(d=>d.state==='busy')||devices[0];
  state.selected=selected?.uuid||null;
+ const history=state.data?.history;
+ root.classList.toggle('gpu-no-history',!history||!devices.length&&!history.series.length);
+ $('gpuProcesses').parentElement.hidden=!selected&&!history?.users.length;
  const {gpuSelect,trace}=document.activeElement?.dataset||{},previous=probe;
  renderHistory(devices,stale);
  if(gpuSelect||trace!=null)Array.from(root.querySelectorAll('[data-gpu-select],[data-trace]')).find(b=>

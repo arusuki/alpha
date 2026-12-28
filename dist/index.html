@@ -135,10 +135,10 @@
           </button>
         </div>
       </div>
-      <div class="node-color-key">
+      <div class="node-color-key" id="clusterGPUKey" hidden>
         <b>GPU</b><span class="gpu-occupancy" data-state="idle">空闲</span><span class="gpu-occupancy" data-state="busy">使用中</span>
         <span>卡号 / 剩余显存 (GiB)</span><output id="gpuSelection"></output>
-        <button type="button" id="gpuClear">显示全部 GPU</button>
+        <button type="button" id="gpuClear" hidden>显示全部 GPU</button>
         <span id="gpuIdleRule">空闲按最近采样无进程统计，分配前请核对剩余显存</span>
       </div>
       <div id="clusterNodes" class="cluster-nodes" aria-busy="true"><p class="cluster-empty">正在读取节点…</p></div>

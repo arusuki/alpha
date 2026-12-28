@@ -524,8 +524,9 @@ footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
 .mihomo-group p{font-size:.8rem;margin:12px 0;overflow-wrap:anywhere}
 #mihomoNodeError,#mihomoError{overflow-wrap:anywhere}
 @media(max-width:700px){.mihomo-groups{grid-template-columns:1fr}#page-mihomo .form-grid{grid-template-columns:1fr;gap:0}}
+#page-update-settings{overflow-wrap:anywhere}
 #updateWebhook{display:grid;gap:16px;border-top:1px solid var(--line);padding-top:20px}
 #updateWebhook[hidden]{display:none}
 #updateHealth{margin-top:14px}
-#updateStatus,#updateError{margin-top:12px;overflow-wrap:anywhere}
+#updateStatus,#updateError{margin-top:12px}
 #updateFields>button,#updateTokenFields>button{justify-self:start}

@@ -121,8 +121,7 @@
 .gpu-backwards .gpu-reading { transform:translateX(calc(-100% - 10px)); }
 .gpu-empty,.gpu-no-data { color:var(--gpu-quiet); text-align:center; padding:20px 0; font-size:.84rem; }
 .gpu-empty h2 { font-size:1rem; margin-bottom:6px; }
-.gpu-monitor:has(#gpuCharts:empty,.gpu-no-data) :is(header:not(.gpu-update),.gpu-chart-controls,.gpu-axis,.gpu-cards,.gpu-legend,.gpu-footnote),
-.gpu-inspector:has(#gpuProcesses[hidden]):has(.gpu-no-data,#gpuRanking:empty) { display:none; }
+.gpu-no-history .gpu-monitor :is(header:not(.gpu-update),.gpu-chart-controls,.gpu-axis,.gpu-cards,.gpu-legend,.gpu-footnote) { display:none; }
 .gpu-panel { min-width:0; overflow-wrap:anywhere; }
 .gpu-inspector { min-width:0; display:grid; align-content:start; gap:18px; }
 .gpu-inspector .gpu-panel+.gpu-panel { border-top:1px solid var(--gpu-rule); padding-top:20px; }

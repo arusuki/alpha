@@ -216,11 +216,12 @@ try:
         # The existing application poll reports failures without reloading settings
         # or overwriting unsaved edits, and treats server text as plain text.
         retry = "'/opt/alpha dir/alpha-updater' '--role' 'registry' '--data-dir' '/data/node' '--tag' 'v0.8.0-rc2'"
+        directory = '/srv/' + 'd' * 96
         failure = dict(mode='registry', version='v0.3.2', healthy=True, update_state='failed',
             error='Docker socket permission denied <script>throw Error("injected")</script>',
             delivery_error='下游通知未确认', recovery=dict(command=retry,
             note='修复问题后，在目标节点使用原账号停止主程序并重试。',
-            log_path='/data/node/update.log', pending_path='/opt/alpha dir/.alpha-update-pending', required=True))
+            log_path=directory+'/data/node/update.log', pending_path=directory+'/.alpha-update-pending', required=True))
         configs[node]['health'] = failure
         page.locator('#updateProxy').fill('http://127.0.0.1:8900')
         expect(page.locator('#updateHealth')).to_contain_text('上次更新失败', timeout=15000)
@@ -228,8 +229,9 @@ try:
         expect(page.locator('#updateDeliveryError')).to_contain_text('下游通知未确认')
         expect(page.locator('#updateRecovery')).to_be_visible()
         expect(page.locator('#updateRetryCommand')).to_have_value(retry)
-        expect(page.locator('#updateLogPath')).to_contain_text('/data/node/update.log')
+        expect(page.locator('#updateLogPath')).to_contain_text(directory+'/data/node/update.log')
         expect(page.locator('#updatePendingPath')).to_be_visible()
+        expect(page.locator('#updatePendingPath')).to_contain_text(directory+'/.alpha-update-pending')
         expect(page.locator('#updateProxy')).to_have_value('http://127.0.0.1:8900')
         expect(page.locator('#updateStatus')).to_have_text('')
         offline = True
@@ -238,8 +240,11 @@ try:
         expect(page.locator('#updateRetryCommand')).to_have_value(retry)
         offline = False
         page.screenshot(path='/tmp/project-alpha-updates-desktop.png', full_page=True)
-        page.set_viewport_size(dict(width=390, height=844))
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'mobile overflow'
+        for width in (320, 390):
+            page.set_viewport_size(dict(width=width, height=844))
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'mobile overflow'
+            for path in ('#updateLogPath', '#updatePendingPath'):
+                assert page.locator(path).evaluate('(e) => e.scrollWidth <= e.clientWidth'), path
         page.screenshot(path='/tmp/project-alpha-updates-mobile.png', full_page=True)
         configs[node]['health'] = dict(mode='registry', version='v0.8.0-rc2', healthy=True,
             update_state='completed', error='', recovery=None, delivery_error='下游通知未确认',

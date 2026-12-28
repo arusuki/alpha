@@ -292,6 +292,8 @@ function connectCards(root){
     const target=targets.find(t=>t.key===selected);
     if(!target)selected='';
     root.dataset.signal=selected;
+    $('clusterGPUKey').hidden=!targets.length;
+    $('gpuClear').hidden=!target;
     for(const t of targets)t.button.setAttribute('aria-pressed',String(t===target));
     $('gpuSelection').textContent=target?target.summary:'';
   }
@@ -360,7 +362,7 @@ function connectCards(root){
     signal();
   });
   function reset(){observer?.disconnect();selected='';targets=[];entered=false;signal();}
-  return {attach,reset};
+  return {attach,reset,trace};
 }
 const gpuMap=connectCards($('clusterNodes'));
 function replaceNodes(container,html){
@@ -369,9 +371,17 @@ function replaceNodes(container,html){
   if(!gpu)return;
   const panel=container.querySelector(`[data-node-gpu-more="${CSS.escape(gpu)}"]`)?.parentElement;
   if(!panel)return;
-  // Give the replacement one painted frame to pick up the stationary pointer.
+  // Wait for the replacement to pick up the stationary pointer. Bound the
+  // handoff in case the panel moved away from the pointer during the poll.
   panel.setAttribute('data-retain','');
-  requestAnimationFrame(()=>requestAnimationFrame(()=>panel.removeAttribute('data-retain')));
+  const deadline=performance.now()+200;
+  function release(now){
+    if(!panel.isConnected)return;
+    if(now<deadline&&!panel.matches(':hover'))return requestAnimationFrame(release);
+    panel.removeAttribute('data-retain');
+    gpuMap.trace();
+  }
+  requestAnimationFrame(release);
 }
 function renderNodes(animated=false){
   const data=state.data;if(!data)return;

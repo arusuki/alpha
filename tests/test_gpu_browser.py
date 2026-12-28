@@ -121,7 +121,7 @@ def check_clock(browser,zone,skew,oldest,last_minute):
     card.press('End')
     for seconds in (30,15):
         card.press('ArrowLeft')
-        assert page.locator('.gpu-ruler').inner_text()==f'{last_minute}:{seconds}'
+        assert page.locator('.gpu-ruler > span').inner_text()==f'{last_minute}:{seconds}'
         assert f'{last_minute}:{seconds} — {last_minute}:{seconds+15}' in page.locator('#gpuReading').inner_text()
     for hours in (1,3,6):
         if hours>1:change(lambda:page.locator('[data-gpu-hours="6"]').click())
@@ -216,8 +216,9 @@ with sync_playwright() as p:
     assert page.locator('.gpu-core b').nth(2).inner_text()=='98%'
     # Co-locate all four history plots, live memory and selected processes in the first viewport.
     assert page.locator('#gpuCharts').bounding_box()['y']+page.locator('#gpuCharts').bounding_box()['height']<850
-    assert page.locator('.gpu-axis').inner_text().startswith('当前显存')
-    assert page.locator('.gpu-axis').inner_text().endswith('当前负载')
+    axis=page.locator('.gpu-axis > span')
+    assert axis.first.is_visible() and axis.first.inner_text()=='当前显存'
+    assert axis.last.is_visible() and axis.last.inner_text()=='当前负载'
     assert page.locator('.gpu-card').first.get_attribute('aria-label').find('利用率 86%')>=0
     assert page.locator('#gpuCapacity').inner_text()=='/ 208 GiB'
     assert page.locator('#gpuProcesses').bounding_box()['y'] < 700
@@ -381,9 +382,13 @@ with sync_playwright() as p:
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_selector('#gpuEmpty',state='visible')
     assert page.locator('.gpu-card').count()==0
+    assert page.locator('#gpuCards').is_hidden()
+    assert page.locator('.gpu-inspector').is_hidden()
     mode='first-idle'
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_selector('[data-gpu-select="GPU-test-1"][aria-pressed=true]')
+    assert page.locator('#gpuCards').is_visible()
+    assert page.locator('.gpu-inspector').is_visible()
     assert page.locator('#gpuProcessRows li').count()==3
     assert '4 MiB' in page.locator('.gpu-card .gpu-vram').first.inner_text()
     page.locator('[data-gpu-select="GPU-test-3"]').click()

@@ -251,6 +251,7 @@ def check_gpu_map(page):
     idle.press('Enter')
     expect(idle).to_have_attribute('aria-pressed', 'true')
     expect(page.locator('#gpuSelection')).to_have_text('空闲 · GPU 01 #0 · GPU 02 #0')
+    expect(page.locator('#gpuClear')).to_be_visible()
     extra['inventory']['gpu']['devices'][0].update(memory_used_mib=4096, memory_total_mib=4096)
     page.evaluate('ClusterUI.refresh()')
     expect(idle).to_be_focused()

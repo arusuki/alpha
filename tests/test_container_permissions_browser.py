@@ -129,8 +129,10 @@ try:
         page.wait_for_function('!document.getElementById("containersRefresh").disabled')
         page.locator('#managedContainerRows summary').click()
         assert page.locator('#page-containers').inner_text().count(failure)==1
-        assert '仅显示已保存的配置' in page.locator('.managed-details').inner_text()
-        assert page.locator('[data-container-action=release]').is_visible()
+        warning = page.locator('.managed-details .managed-offline')
+        expect(warning).to_be_visible()
+        expect(warning).to_contain_text('仅显示已保存的配置')
+        expect(page.locator('[data-container-action=release]')).to_be_visible()
         assert page.locator('[data-container-action=start]').count()==0
         assert not page.locator('[data-copy-ssh]').count()
         assert page.locator('#containerDirectoryRepair').is_disabled()

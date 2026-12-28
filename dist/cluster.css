@@ -37,7 +37,6 @@
 .cluster-search input::placeholder { color:#6b7065; }
 
 .node-color-key { display:flex; align-items:center; gap:5px 12px; flex-wrap:wrap; color:var(--muted); font-size:.75rem; }
-.node-color-key:not(:has(+#clusterNodes .node-gpu-icon)) { display:none; }
 .node-color-key .gpu-occupancy { color:var(--gpu-state-color); }
 .node-color-key .gpu-occupancy:before,.node-status:before {
  content:''; display:inline-block; width:7px; height:7px; background:currentColor; border-radius:50%; margin-right:6px; vertical-align:.08em;
@@ -46,7 +45,7 @@
 #gpuIdleRule { margin-left:auto; }
 #gpuSelection { color:var(--ink); font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
 .node-color-key button { min-height:30px; padding:3px 8px; font-size:.75rem; color:#93391e; border-radius:4px; }
-.node-color-key output:empty,.node-color-key output:empty+button { display:none; }
+.node-color-key output:empty { display:none; }
 .cluster-nodes { container-type:inline-size; display:grid; align-content:start; font-variant-numeric:tabular-nums; margin-top:8px; }
 .node-directory { min-width:0; }
 .hardware { --entry:48%; --exit:80%; display:grid; align-content:start; position:relative; min-height:150px; }
