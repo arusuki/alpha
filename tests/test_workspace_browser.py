@@ -204,7 +204,10 @@ def check_member_return(page):
     expect(page.locator('#allocationPager span')).to_have_text('第 2 / 2 页')
     expect(row.locator('.directory-pager span')).to_have_text('第 2 / 2 页')
     assert page.url == url and page.evaluate('history.state') == dict(other=7)
-    page.reload()
+    # Reload the current history entry, including when the driver would navigate to a new one.
+    with page.expect_navigation():
+        page.evaluate('location.reload()')
+    assert page.evaluate('history.state') == dict(other=7)
     expect(page.locator('#allocationFilter [value=all]')).to_be_checked()
     expect(page.locator('#allocationRows > details')).to_have_count(10)
     expect(search).to_have_value('')

@@ -369,9 +369,9 @@ function replaceNodes(container,html){
   if(!gpu)return;
   const panel=container.querySelector(`[data-node-gpu-more="${CSS.escape(gpu)}"]`)?.parentElement;
   if(!panel)return;
-  // Keep the replacement reachable until the browser hit-tests the stationary pointer.
+  // Give the replacement one painted frame to pick up the stationary pointer.
   panel.setAttribute('data-retain','');
-  requestAnimationFrame(()=>panel.removeAttribute('data-retain'));
+  requestAnimationFrame(()=>requestAnimationFrame(()=>panel.removeAttribute('data-retain')));
 }
 function renderNodes(animated=false){
   const data=state.data;if(!data)return;

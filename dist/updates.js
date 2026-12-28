@@ -81,7 +81,8 @@ async function open(){
  if(!admin())return;
  if(busy){reopen=true;return;}
  const seq=++epoch,select=$('updateTarget');
- const selected=window.history.state?.updateTarget||'control';
+ const route=window.location.hash.slice(1);
+ const selected=route==='update-settings'?'control':route.slice(updatePrefix.length);
  clearTarget();
  clearToken();
  select.replaceChildren();
@@ -147,7 +148,7 @@ $('updateNow').addEventListener('click',async()=>{
  finally{if(seq===epoch){finishWrite();await refreshHealth();}}
 });
 $('updateTarget').addEventListener('change',()=>{
- window.history.replaceState({...window.history.state,updateTarget:target()},'');
+ window.history.replaceState(window.history.state,'','#'+updateRoute(target()));
  load();
 });
 $('updateReload').addEventListener('click',open);

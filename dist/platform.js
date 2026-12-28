@@ -65,8 +65,8 @@ async function enter(session,restorePage=true,back) {
   window.ClusterUI?.configure(back);
   const home=!platform.nodeID?'cluster':'dashboard';
   showPage(home,false);
-  if(restorePage&&window.location?.hash)showPage(window.location.hash.slice(1),false);
-  window.history?.replaceState(window.history.state,'',`#${platform.page}`);
+  const route=restorePage&&window.location?.hash?.slice(1);
+  if(!route||!showPage(route,false))window.history?.replaceState(window.history.state,'',`#${platform.page}`);
   try{await syncState();}catch(error){if(platform.user){message(error.message);if(platform.nodeID)window.ClusterUI?.unavailable(error.message);}}finally{schedulePoll();}
 }
 function pollsState() {
@@ -114,7 +114,7 @@ $('logoutButton').addEventListener('click',()=>act(async()=>{await api('/api/log
 document.addEventListener('click',e=>{
   const button=e.target.closest('button');if(!button || !platform.user)return;
   const {page,nodeUpdate}=button.dataset;
-  if(page)showPage(page,true,nodeUpdate?{updateTarget:nodeUpdate}:null);
+  if(page)showPage(nodeUpdate?updateRoute(nodeUpdate):page);
 });
 // Deferred modules must finish registering before restoring a session.
 async function restoreSession(){
