@@ -145,6 +145,42 @@ func TestVanishedBrowserPagePreservesSurvivingLink(t *testing.T) {
 	}
 }
 
+func TestVanishedBrowserPageRestoresFoldedLink(t *testing.T) {
+	for _, first := range []string{"opened", "folded"} {
+		t.Run(first, func(t *testing.T) {
+			a := newTally()
+			a.start([]diskResource{{path: "/work", alias: "/mnt/work", id: "a"}})
+			root := a.roots["/work"]
+			a.update(root, tallySample{Dirs: map[string]uint64{"opened": 1, "folded": 2}})
+			link := tallySample{Links: map[fileKey]int64{{1, 91}: 4096}}
+			a.update(root.children[first], link)
+			for name, dir := range root.children {
+				if name != first {
+					a.update(dir, link)
+				}
+			}
+			idx := newMountIndex()
+			refreshTestPage(idx, "", diskStat{Name: "opened", Kind: "directory", Inode: 1}, diskStat{Name: "folded", Kind: "directory", Inode: 2})
+			refreshTestPage(idx, "opened", diskStat{Name: "copy", Kind: "file", Device: 1, Inode: 91, Bytes: 4096})
+			idx.rollup(root)
+			if idx.tree.root.total != 4096 || idx.tree.find("folded").total != 0 {
+				t.Fatal("visible name should receive the only credit")
+			}
+			// The page refreshes before the next physical pass.
+			idx.refresh(&scanJob{path: "opened"}, tallySample{Issue: scanGone})
+			idx.rollup(root)
+			if idx.tree.root.total != 4096 || idx.tree.find("folded").total != 4096 {
+				t.Fatal("the remaining name in the folded directory lost its credit")
+			}
+			a.update(root.children["opened"], tallySample{Issue: scanGone})
+			idx.rollup(root)
+			if idx.tree.root.total != 4096 || root.bytes != 4096 {
+				t.Fatal("physical reconciliation counted the inode twice")
+			}
+		})
+	}
+}
+
 func TestScanIssuesAndPathBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

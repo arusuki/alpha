@@ -37,7 +37,8 @@ func RandomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// OpenDatabase initializes a new database or upgrades a stopped service.
+// OpenDatabase initializes an empty database or opens the current schema.
+// A service must finish its role-specific upgrade before attaching modules.
 func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, error) {
 	directory = fsutil.Canonical(directory)
 	db, err := connectDatabase(directory, false)
@@ -57,7 +58,7 @@ func OpenDatabase(directory string, initialize func(*sql.Tx) error) (*Database, 
 			})
 		case DatabaseVersion:
 		default:
-			err = upgradeOnStartup(handle)
+			err = fmt.Errorf("database version %d requires a checked upgrade; see alpha-updater --help", version)
 		}
 	}
 	if err == nil {
@@ -127,21 +128,6 @@ func installPlatform(tx *sql.Tx) error {
 	}
 	_, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", DatabaseVersion))
 	return err
-}
-
-func upgradeOnStartup(db *Database) error {
-	_, role, err := db.DatabaseState()
-	if err != nil {
-		return err
-	}
-	lock, err := db.LockService()
-	if err != nil {
-		return fmt.Errorf("database upgrade requires the service to be stopped: %w", err)
-	}
-	defer lock.Close()
-	return db.Transaction(func(tx *sql.Tx) error {
-		return upgradeDatabase(tx, db.Directory, role)
-	})
 }
 
 // Rows consumes a Query result and closes the cursor before returning.

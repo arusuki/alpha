@@ -60,13 +60,14 @@ esac
 	}
 	for i, args := range [][]string{
 		{"containers", "import", "--base-dir", base, "--dry-run"},
+		{"containers", "import", "--data-dir", directory, "--base-dir", base, "--dry-run", "alice"},
 		{"containers", "import", "--data-dir", directory, "--base-dir", base},
 		{"containers", "import"},
 	} {
 		if err := Run(context.Background(), args); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 {
+		if i < 2 {
 			db, err := platform.OpenExistingDatabase(directory, true)
 			if err != nil {
 				t.Fatal(err)

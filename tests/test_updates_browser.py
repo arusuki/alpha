@@ -9,6 +9,7 @@ worker = 'f' * 32
 writes = []
 shared_token = ''
 offline = False
+compute = dict(id=worker, name='计算节点', kind='worker', url='http://10.0.0.11:8766', online=False)
 
 def token_settings():
     return dict(revision=configs['control']['revision'], has_token=bool(shared_token), has_environment_token=False)
@@ -23,12 +24,12 @@ class Handler(BrowserHandler):
         if self.path == '/api/session':
             return self.respond(dict(user=dict(id='a'*32, username='admin', role='admin'), csrf='test', setup_required=False))
         if self.path == '/api/cluster/overview':
-            return self.respond(dict(nodes=[], members=[], online=0, container_count=0, checked_at=1, partial=False))
+            return self.respond(dict(nodes=[compute], members=[], online=0, container_count=0, checked_at=1, partial=True))
         if self.path == '/api/updates/github-token':
             return self.respond(token_settings())
         if self.path == '/api/updates/targets':
             return self.respond(dict(nodes=[dict(id=node, name='公网入口', kind='registry', url='https://registry.example'),
-                                            dict(id=worker, name='计算节点', kind='worker')]))
+                                            compute]))
         if self.path.startswith('/api/updates/'):
             if offline:
                 return self.respond(dict(error='节点暂时离线'), 503)
@@ -65,6 +66,59 @@ class Handler(BrowserHandler):
         writes.append((self.path, {}))
         self.respond(dict(accepted=True), 202)
 
+
+def check_worker_shortcut(page):
+    target = page.locator('#updateTarget')
+    health = page.locator('#updateHealth')
+    cluster = page.locator('#platformNav [data-page="cluster"]')
+    def open_worker():
+        cluster.click()
+        toggle = page.locator('.node-toggle')
+        if toggle.get_attribute('aria-expanded') != 'true':
+            toggle.click()
+        page.locator(f'[data-node-update="{worker}"]').click()
+    open_worker()
+    expect(health).to_contain_text('worker')
+    expect(target).to_have_value(worker)
+    page.locator('#updateNow').click()
+    expect(page.locator('#updateStatus')).to_contain_text('更新已接受')
+    assert writes[-1][0] == f'/api/updates/{worker}/update'
+    target.select_option(node)
+    expect(health).to_contain_text('registry')
+    open_worker()
+    expect(health).to_contain_text('worker')
+    expect(target).to_have_value(worker)
+    page.reload()
+    expect(health).to_contain_text('worker')
+    page.route('**/api/updates/targets', lambda route: route.fulfill(json=dict(nodes=[])), times=1)
+    open_worker()
+    expect(page.locator('#updateError')).to_contain_text('目标已不存在')
+    expect(target).to_have_value('')
+    expect(health).to_be_empty()
+    expect(page.locator('#updateNow')).to_be_disabled()
+    expect(page.locator('#updateCommand')).to_be_disabled()
+    expect(page.locator('#updateCommand')).to_have_value('')
+    page.locator('#updateReload').click()
+    expect(health).to_contain_text('worker')
+    # A write for the previous target must finish before a new shortcut is loaded.
+    target.select_option(node)
+    expect(health).to_contain_text('registry')
+    held = []
+    page.route(f'**/api/updates/{node}/settings', lambda route: held.append(route), times=1)
+    page.get_by_role('button', name='保存更新设置', exact=True).click()
+    expect(target).to_be_disabled()
+    open_worker()
+    expect(page.locator('#updateNow')).to_be_disabled()
+    held[0].continue_()
+    expect(health).to_contain_text('worker')
+    expect(target).to_have_value(worker)
+    assert [w[0] for w in writes] == [f'/api/updates/{worker}/update', node]
+    cluster.click()
+    page.locator('#platformNav [data-page="update-settings"]').click()
+    expect(health).to_contain_text('control')
+    expect(target).to_have_value('control')
+
+
 server = start_server(Handler)
 try:
     with sync_playwright() as p:
@@ -75,6 +129,7 @@ try:
         page.goto(f'http://127.0.0.1:{server.server_port}/#update-settings')
         expect(page.locator('#pageTitle')).to_have_text('更新设置')
         expect(page.locator('#updateHealth')).to_contain_text('control · v0.3.2')
+        check_worker_shortcut(page)
         page.locator('#updateProxy').fill('http://127.0.0.1:7890')
         page.locator('#updateAutomatic').check()
         page.get_by_role('button', name='保存更新设置', exact=True).click()
@@ -100,6 +155,15 @@ try:
         configs[worker]['health'].update(update_state='failed', error='节点运维容器启动检查失败')
         page.locator('#updateReload').click()
         expect(page.locator('#updateFailure')).to_have_text('节点运维容器启动检查失败')
+        # The rejected request and the stored health report may carry the same error.
+        failure_text = '更新器不存在或不可执行'
+        configs[worker]['health']['error'] = failure_text
+        page.route(f'**/api/updates/{worker}/update',
+                   lambda r: r.fulfill(status=400, json=dict(error=failure_text)), times=1)
+        page.locator('#updateNow').click()
+        expect(page.locator('#updateFailure')).to_have_text(failure_text)
+        expect(page.locator('#updateError')).to_be_empty()
+        expect(page.locator('#updateStatus')).to_be_empty()
         configs[worker]['health'].update(healthy=True, workspace_ready=True, update_state='completed', error='')
         page.locator('#updateReload').click()
         expect(page.locator('#updateHealth')).to_contain_text('在线 · 上次更新完成')

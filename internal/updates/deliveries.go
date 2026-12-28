@@ -1,65 +1,20 @@
 package updates
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"sort"
 
 	"project-alpha/internal/updater"
 )
 
-type nodeDelivery struct {
-	Release   Release `json:"release"`
-	Delivered bool    `json:"delivered"`
-}
-type deliveryJournal struct {
-	Format int                                `json:"format"`
-	Nodes  map[string]map[string]nodeDelivery `json:"nodes"`
-}
-
 type deliveryStore struct {
 	directory string
-	journal   deliveryJournal
+	journal   updater.DeliveryJournal
 }
 
-func (m *deliveryStore) load() error {
-	m.journal = deliveryJournal{Format: 1, Nodes: map[string]map[string]nodeDelivery{}}
-	raw, err := os.ReadFile(filepath.Join(m.directory, "update-deliveries.json"))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var saved deliveryJournal
-	if json.Unmarshal(raw, &saved) != nil || saved.Format != 1 || saved.Nodes == nil {
-		return fmt.Errorf("invalid update delivery journal; use a new data directory")
-	}
-	for id, channels := range saved.Nodes {
-		if id == "" || len(channels) == 0 {
-			return fmt.Errorf("invalid update delivery target; use a new data directory")
-		}
-		for channel, delivery := range channels {
-			if delivery.Release.Validate() != nil || channel != releaseChannel(delivery.Release) {
-				return fmt.Errorf("invalid queued update release; use a new data directory")
-			}
-		}
-	}
-	m.journal = saved
-	return nil
-}
-
-func releaseChannel(r Release) string {
-	if r.Prerelease {
-		return "prerelease"
-	}
-	return "stable"
-}
-
-func (m *deliveryStore) commit(s deliveryJournal) error {
+func (m *deliveryStore) commit(s updater.DeliveryJournal) error {
 	if err := updater.WriteJSON(filepath.Join(m.directory, "update-deliveries.json"), s); err != nil {
 		return err
 	}
@@ -78,21 +33,21 @@ func (m *deliveryStore) queue(repo string, r Release, ids []string) error {
 	if r.Repo != repo {
 		return fmt.Errorf("release repository differs from update settings")
 	}
-	s := deliveryJournal{Format: 1, Nodes: make(map[string]map[string]nodeDelivery, len(ids))}
+	s := updater.DeliveryJournal{Format: 1, Nodes: make(map[string]map[string]updater.NodeDelivery, len(ids))}
 	for _, id := range ids {
 		channels := maps.Clone(m.journal.Nodes[id])
 		if channels == nil {
-			channels = map[string]nodeDelivery{}
+			channels = map[string]updater.NodeDelivery{}
 		}
 		for channel, d := range channels {
 			if d.Release.Repo != r.Repo {
 				delete(channels, channel)
 			}
 		}
-		channel := releaseChannel(r)
+		channel := r.Channel()
 		old, ok := channels[channel]
 		if !ok || r.Published.After(old.Release.Published) {
-			channels[channel] = nodeDelivery{Release: r}
+			channels[channel] = updater.NodeDelivery{Release: r}
 		}
 		s.Nodes[id] = channels
 	}
@@ -111,7 +66,7 @@ func (m *deliveryStore) pending(repo, id string) []Release {
 }
 
 func (m *deliveryStore) delivered(id string, r Release) error {
-	channel := releaseChannel(r)
+	channel := r.Channel()
 	d, ok := m.journal.Nodes[id][channel]
 	if !ok || d.Release.Delivery != r.Delivery || d.Delivered {
 		return nil

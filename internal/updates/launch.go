@@ -102,7 +102,7 @@ func (m *Manager) launch(tag string, automatic bool) error {
 		}
 		if err != nil {
 			m.store.recordResult(*plan, err)
-			if automatic && m.retry.backoff(*plan) && m.retry.journal.Attempts < maxPreparationAttempts {
+			if automatic && m.retry.backoff(*plan) && m.retry.journal.Attempts < updater.MaxPreparationAttempts {
 				m.scheduleRetry(time.Until(m.retry.journal.Next))
 			}
 		}

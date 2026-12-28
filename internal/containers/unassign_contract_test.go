@@ -49,7 +49,7 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 	if err = db.Transaction(func(tx *sql.Tx) error { return platform.SetContainerOwner(tx, b, "bob") }); err == nil {
 		t.Fatal("rootless child took a primary slot")
 	}
-	if err = releaseMember(db, "member", "alice", "admin"); err != nil {
+	if err = releaseMember(db, "member", "alice", "admin", nil); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := platform.ContainerOwners(t.Context(), db.SQL)

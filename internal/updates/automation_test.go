@@ -130,7 +130,7 @@ func TestPreparationRetriesPersistAndStopAtBudget(t *testing.T) {
 	if restarted.plan != nil || restarted.retry.journal.Attempts != 1 {
 		t.Fatal("restart ignored persisted backoff")
 	}
-	for want := 2; want <= maxPreparationAttempts; want++ {
+	for want := 2; want <= updater.MaxPreparationAttempts; want++ {
 		restarted.mu.Lock()
 		restarted.retry.journal.Next = time.Now().Add(-time.Second)
 		restarted.mu.Unlock()
@@ -151,7 +151,7 @@ func TestPreparationRetriesPersistAndStopAtBudget(t *testing.T) {
 	if err := restarted.Automatic(); err != nil {
 		t.Fatal(err)
 	}
-	if restarted.plan != nil || restarted.retry.timer != nil || restarted.retry.journal.Attempts != maxPreparationAttempts {
+	if restarted.plan != nil || restarted.retry.timer != nil || restarted.retry.journal.Attempts != updater.MaxPreparationAttempts {
 		t.Fatal("exhausted tag retried")
 	}
 }

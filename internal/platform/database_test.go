@@ -105,11 +105,7 @@ func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
 	defer writer.Rollback()
 	result := make(chan error, 1)
 	go func() {
-		other, err := OpenDatabase(dir, nil)
-		if other != nil {
-			other.SQL.Close()
-		}
-		result <- err
+		result <- (DatabaseTarget{Role: "control"}).PrepareStartup(dir)
 	}()
 	select {
 	case err := <-result:
@@ -128,7 +124,10 @@ func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
 	if err = lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = UpgradeDatabase(dir, "worker", nil, nil); err == nil || !strings.Contains(err.Error(), "belongs to control") {
+	if err = (DatabaseTarget{Role: "worker"}).Upgrade(dir, nil, nil); err == nil || !strings.Contains(err.Error(), "belongs to control") {
+		t.Fatal(err)
+	}
+	if err = (DatabaseTarget{Role: "control"}).PrepareStartup(dir); err != nil {
 		t.Fatal(err)
 	}
 	upgraded, err := OpenDatabase(dir, nil)

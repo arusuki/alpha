@@ -63,7 +63,7 @@ func TestFailureReportAndSuccessfulManualRetry(t *testing.T) {
 			if err := updater.WriteJSON(path, m.store.resultPlan(notice.Tag).Result(nil)); err != nil {
 				t.Fatal(err)
 			}
-			before, err := os.ReadFile(m.store.filename())
+			before, err := os.ReadFile(m.store.settings.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -79,7 +79,7 @@ func TestFailureReportAndSuccessfulManualRetry(t *testing.T) {
 					t.Fatal("unrelated delivery failure disappeared")
 				}
 			}
-			after, err := os.ReadFile(m.store.filename())
+			after, err := os.ReadFile(m.store.settings.Path())
 			if err != nil || !bytes.Equal(before, after) || m.store.state.Error != previous {
 				t.Fatal("read changed persisted or in-memory state", err)
 			}
@@ -91,8 +91,8 @@ func TestFailureReportAndSuccessfulManualRetry(t *testing.T) {
 			if restarted.Health()["update_state"] != "completed" || restarted.store.state.Error != "" {
 				t.Fatal("failure returned after restart")
 			}
-			raw, err := os.ReadFile(restarted.store.filename())
-			var saved state
+			raw, err := os.ReadFile(restarted.store.settings.Path())
+			var saved updater.UpdateState
 			if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Error != "" || saved.DeliveryError != "downstream unavailable" {
 				t.Fatal("restart did not clear just the stale marker", err)
 			}
@@ -149,7 +149,7 @@ func TestStartupRequiresValidCompletionToClearFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			before, err := os.ReadFile(m.store.filename())
+			before, err := os.ReadFile(m.store.settings.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,7 +158,7 @@ func TestStartupRequiresValidCompletionToClearFailure(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer restarted.Close()
-			after, err := os.ReadFile(m.store.filename())
+			after, err := os.ReadFile(m.store.settings.Path())
 			if err != nil || !bytes.Equal(before, after) || restarted.store.state.Error != next.Error {
 				t.Fatal("startup cleared an unresolved report", err)
 			}

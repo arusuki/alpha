@@ -11,6 +11,28 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
 
+
+def check_cancelled_probe(page, url, node):
+    endpoint = url + '/api/cluster/nodes/' + node['id'] + '/api/state'
+    for origin, destination in [('cluster', 'allocations'), ('allocations', 'cluster')]:
+        if origin == 'allocations':
+            page.locator('#allocationSearch').fill('node-one-training')
+        link = page.locator(f'#page-{origin} [data-open-node="{node["id"]}"]').first
+        held = []
+        page.route(endpoint, lambda route: held.append(route), times=1)
+        with page.expect_request(endpoint):
+            link.click()
+        with page.expect_event('requestfailed', predicate=lambda r: r.url == endpoint, timeout=5000):
+            page.locator(f'#platformNav [data-page="{destination}"]').click()
+        held[0].continue_()
+        expect(page.locator('#page-' + destination)).to_be_visible()
+        expect(page.locator('#nodeUnavailableDialog')).to_be_hidden()
+        expect(link).not_to_have_attribute('aria-busy', 'true')
+    page.locator('#platformNav [data-page="allocations"]').click()
+    page.locator('#allocationSearch').fill('')
+    page.locator('#platformNav [data-page="cluster"]').click()
+
+
 repo = Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
     root = Path(temporary)
@@ -126,6 +148,7 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             assert all('token' not in n for n in nodes)
             first = next(n for n in nodes if n['name'] == 'GPU 01')
             second = next(n for n in nodes if n['name'] == 'GPU 02')
+            check_cancelled_probe(page, url, first)
             assert not page.locator('#clusterScanSchedule').count()
             # Users register only on the central control, via the existing invitation flow.
             page.locator('.platform-nav [data-page="members"]').click()
@@ -341,10 +364,21 @@ with tempfile.TemporaryDirectory(prefix='alpha-cluster-') as temporary:
             expect(page.locator('#nodeRemoveDialog')).not_to_be_visible()
             expect(page.locator('#clusterOnline')).to_have_text('1 / 1')
             # Viewer role is central and applies to every proxied node operation.
-            csrf = page.evaluate('platform.csrf')
-            response = context.request.post(url + '/api/users', headers={'X-CSRF-Token': csrf},
-                                            data=dict(username='viewer', password='A-test-password-123', role='viewer'))
-            assert response.status == 201
+            page.locator('#platformNav [data-page=settings]').click()
+            page.locator('#newUsername').fill('viewer')
+            page.locator('#newPassword').fill('A-test-password-123')
+            page.locator('#newRole').select_option('viewer')
+            with page.expect_response(lambda r: r.url == url+'/api/users' and r.request.method == 'POST') as created:
+                page.locator('#createUserForm button').click()
+            assert created.value.status == 201
+            expect(page.locator('#message')).to_have_text('账号已创建。')
+            for width in (320, 390):
+                page.set_viewport_size(dict(width=width, height=844))
+                assert page.locator('#settings-accounts .table-scroll').evaluate('(e)=>e.scrollWidth<=e.clientWidth')
+                expect(page.locator('#usersBody button')).to_be_visible()
+            page.set_viewport_size(dict(width=1440, height=1000))
+            page.locator('#platformNav [data-page=cluster]').click()
+            expect(page.locator('#message')).to_be_hidden()
             page.locator('#logoutButton').click()
             page.locator('#authUsername').fill('viewer')
             page.locator('#authPassword').fill('A-test-password-123')

@@ -120,7 +120,7 @@ func TestMigrateValidatesInstallerContainers(t *testing.T) {
 			syncDocker := useDockerProcessFixture(t, f.run)
 			oldSchema := fixtureSchema
 			if strings.HasPrefix(mode, "current-schema") {
-				if err := platform.UpgradeDatabase(db.Directory, "worker", nil, nil); err != nil {
+				if err := ServiceDatabase("worker").Upgrade(db.Directory, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				oldSchema = platform.DatabaseVersion

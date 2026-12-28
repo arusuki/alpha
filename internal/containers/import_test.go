@@ -124,6 +124,39 @@ func TestImportRegistrationRollback(t *testing.T) {
 	}
 }
 
+func TestImportRechecksManagedEndpointAtCommit(t *testing.T) {
+	first, docker, cfg := fixture(t)
+	db, err := platform.OpenExistingDatabase(first.db.Directory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	second := NewHandler(db)
+	other := *docker
+	other.daemonID, other.c.ID = "daemon-b", strings.Repeat("b", 64)
+	registered := false
+	second.docker.run = func(ctx context.Context, endpoint string, args []string, in string) (string, error) {
+		if !registered {
+			// The original socket gains a record without changing the settings.
+			if err := first.Import(ctx, ImportOptions{}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			registered = true
+		}
+		return other.run(ctx, endpoint, args, in)
+	}
+	err = second.Import(t.Context(), ImportOptions{Endpoint: "unix:///run/second.sock"}, io.Discard)
+	if !registered || err == nil || !strings.Contains(err.Error(), "endpoint") {
+		t.Fatal("interleaved import changed the socket", err)
+	}
+	if rows, err := platform.ManagedContainers(db.SQL); err != nil || len(rows) != 1 || rows[0].ID != docker.c.ID {
+		t.Fatal("wrong records after competing imports", err, rows)
+	}
+	if current, err := loadConfig(db); err != nil || current != cfg {
+		t.Fatal("wrong settings after competing imports", err, current)
+	}
+}
+
 func TestImportConnectionAndListFailure(t *testing.T) {
 	for _, action := range []string{"info", "ps"} {
 		t.Run(action, func(t *testing.T) {

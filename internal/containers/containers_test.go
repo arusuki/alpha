@@ -52,6 +52,9 @@ func (f *fakeDocker) run(_ context.Context, _ string, args []string, input strin
 		if f.absent {
 			return "", nil
 		}
+		if slices.Contains(args, "{{.ID}} {{.Names}}") {
+			return f.c.ID + " " + strings.TrimPrefix(f.c.Name, "/") + "\n", nil
+		}
 		return f.c.ID + "\n", nil
 	case "image":
 		return "[]", nil

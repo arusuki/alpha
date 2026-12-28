@@ -7,8 +7,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"time"
 
 	"project-alpha/internal/buildinfo"
@@ -16,50 +14,18 @@ import (
 	"project-alpha/internal/updater"
 )
 
-type Config struct {
-	Command          string `json:"command"`
-	Proxy            string `json:"http_proxy"`
-	Repo             string `json:"repo"`
-	Prerelease       bool   `json:"prerelease"`
-	Automatic        bool   `json:"automatic"`
-	WebhookSecret    string `json:"webhook_secret,omitempty"`
-	HasSecret        bool   `json:"has_webhook_secret,omitempty"`
-	ClearSecret      bool   `json:"clear_webhook_secret,omitempty"`
-	GitHubToken      string `json:"github_token,omitempty"`
-	HasGitHubToken   bool   `json:"has_github_token,omitempty"`
-	ClearGitHubToken bool   `json:"clear_github_token,omitempty"`
-}
-type Release struct {
-	Delivery   string    `json:"delivery"`
-	Repo       string    `json:"repo"`
-	Tag        string    `json:"tag"`
-	Published  time.Time `json:"published_at"`
-	Prerelease bool      `json:"prerelease"`
-}
-type state struct {
-	DeliveryError string    `json:"delivery_error,omitempty"`
-	Revision      int       `json:"revision"`
-	Config        Config    `json:"-"`
-	Release       *Release  `json:"release,omitempty"`
-	Forwarded     bool      `json:"forwarded"`
-	Outbox        []Release `json:"outbox,omitempty"`
-	Seen          []string  `json:"seen,omitempty"`
-	Attempted     string    `json:"attempted,omitempty"`
-	Error         string    `json:"error,omitempty"`
-}
+type (
+	Config  = updater.UpdateConfig
+	Release = updater.ReleaseNotice
+)
 
 type stateStore struct {
 	directory, role, id, executable string
-	state                           state
-	sealed                          encryptedCredentials
+	state                           updater.UpdateState
+	settings                        updater.SettingsStore
 	reportError                     string
 	reportFailedAt                  time.Time
 }
-
-var (
-	repoPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	deliveryPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
-)
 
 func (m *stateStore) clearCompletedError() error {
 	if m.state.Error == "" {
@@ -74,9 +40,15 @@ func (m *stateStore) clearCompletedError() error {
 	return m.commit(next)
 }
 
-func (m *stateStore) filename() string { return filepath.Join(m.directory, "update-settings.json") }
+func (m *stateStore) commit(next updater.UpdateState) error {
+	if err := m.settings.Write(m.state.Config, next); err != nil {
+		return err
+	}
+	m.state = next
+	return nil
+}
 
-func (c Config) publicProxy() string {
+func publicProxy(c Config) string {
 	u, err := url.Parse(c.Proxy)
 	if err != nil {
 		return ""
@@ -88,30 +60,11 @@ func (c Config) publicProxy() string {
 	return u.String()
 }
 
-func (c Config) validate(role string) error {
-	if !filepath.IsAbs(c.Command) || !repoPattern.MatchString(c.Repo) {
-		return httpapi.NewError(400, "更新器必须是绝对路径，仓库必须为 owner/repo")
-	}
-	if c.Proxy != "" {
-		u, e := url.Parse(c.Proxy)
-		if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return httpapi.NewError(400, "HTTP 代理必须为 http:// 或 https:// 地址")
-		}
-	}
-	if c.WebhookSecret != "" && (role != "registry" || len(c.WebhookSecret) < 32 || len(c.WebhookSecret) > 256) {
-		return httpapi.NewError(400, "只有 registry 可设置 webhook secret，长度须为 32–256 字节")
-	}
-	if len(c.GitHubToken) > 4096 || strings.IndexFunc(c.GitHubToken, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
-		return httpapi.NewError(400, "GitHub token 必须为不含空白的 ASCII 字符，且不超过 4096 字节")
-	}
-	return nil
-}
-
 func (m *stateStore) save(revision int, c Config) error {
 	if revision != m.state.Revision {
 		return httpapi.NewError(409, "更新设置已改变，请重新载入")
 	}
-	if c.Proxy == m.state.Config.publicProxy() {
+	if c.Proxy == publicProxy(m.state.Config) {
 		c.Proxy = m.state.Config.Proxy
 	}
 	if c.ClearSecret {
@@ -131,7 +84,7 @@ func (m *stateStore) save(revision int, c Config) error {
 	}
 	c.HasGitHubToken = false
 	c.ClearGitHubToken = false
-	if err := c.validate(m.role); err != nil {
+	if err := c.Validate(m.role); err != nil {
 		return err
 	}
 	s := m.state
@@ -164,11 +117,11 @@ func (m *stateStore) applyGitHubToken(token string) error {
 	}
 	c := m.state.Config
 	c.GitHubToken = token
-	if err := c.validate(m.role); err != nil {
+	if err := c.Validate(m.role); err != nil {
 		return err
 	}
 	if token == m.state.Config.GitHubToken {
-		return m.verifyCredentials()
+		return m.settings.Verify(m.state.Config)
 	}
 	s := m.state
 	s.Config = c
@@ -278,16 +231,6 @@ func (m *stateStore) forwarded(r Release) error {
 	if s.Release != nil && s.Release.Delivery == r.Delivery {
 		s.Forwarded = true
 		return m.commit(s)
-	}
-	return nil
-}
-
-func (r Release) Validate() error {
-	if !repoPattern.MatchString(r.Repo) || !deliveryPattern.MatchString(r.Delivery) || r.Published.IsZero() {
-		return httpapi.NewError(400, "release 通知字段无效")
-	}
-	if err := updater.ValidateTag(r.Tag); err != nil {
-		return httpapi.NewError(400, err.Error())
 	}
 	return nil
 }

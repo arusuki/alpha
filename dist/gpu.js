@@ -415,6 +415,16 @@ function stop(){
  state.controller=null;
  $('gpuRefresh').disabled=false;
 }
+async function readWindow(query,signal){
+ const read=()=>request('/api/gpu/overview?'+query,{signal});
+ try{return await read();}
+ catch(error){
+  if(signal.aborted||error.status!==400||!query.has('end'))throw error;
+  // If the server clock moved past the window, recover once in live mode.
+  query.delete('end');
+  return read();
+ }
+}
 async function load(){
  if(!active()||state.controller)return;
  clearTimeout(state.timer);const epoch=state.epoch,controller=new AbortController();state.controller=controller;$('gpuRefresh').disabled=true;
@@ -422,16 +432,20 @@ async function load(){
  const requestedStep=state.step;
  const query=new URLSearchParams({hours:state.hours,step:requestedStep||Math.max(15,Math.ceil(state.hours*3600/360/15)*15)});
  if(state.end!==null){
-  state.end=Math.max(state.end,state.data.now-(72-state.hours)*3600);
-  query.set('end',state.end);
+  const elapsed=Math.max(0,Date.now()-state.data.receivedAt)/1000;
+  const oldestEnd=state.data.now+elapsed-(72-state.hours)*3600;
+  query.set('end',Math.max(state.end,oldestEnd));
  }
  try{
-  const data=await request('/api/gpu/overview?'+query,{signal:controller.signal});
+  const data=await readWindow(query,controller.signal);
   if(epoch!==state.epoch)return;
   if(!Number.isFinite(data.now)||typeof data.current?.stale!=='boolean'||!Array.isArray(data.current.devices)||
     data.current.devices.some(d=>!['idle','busy','unknown'].includes(d.state)||!Array.isArray(d.owners)||!Number.isInteger(d.process_count)||!Array.isArray(d.processes))||
     !Array.isArray(data.history?.series)||!Array.isArray(data.history.users))throw Error('GPU 监控返回了无效数据');
-  state.data={...data,requestedStep};state.error='';render();
+  state.end=query.has('end')?data.history.to:null;
+  state.data={...data,requestedStep,receivedAt:Date.now()};
+  state.error='';
+  render();
  }
  catch(e){if(epoch===state.epoch){state.error=e.name==='AbortError'?'GPU 数据读取超时，稍后自动重试':e.message;render();}}
  finally{

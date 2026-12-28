@@ -18,7 +18,7 @@ import (
 // the deployment before committing the database: callers cannot recover Go error
 // identities from a failed subprocess and may restart after a database rollback.
 func migrateRelease(ctx context.Context, role, directory, binDir string, lock *os.File, docker dockerCommand, out io.Writer) error {
-	return platform.UpgradeDatabase(directory, role, lock, func() error {
+	return ServiceDatabase(role).Upgrade(directory, lock, func() error {
 		if role != "worker" {
 			return nil
 		}

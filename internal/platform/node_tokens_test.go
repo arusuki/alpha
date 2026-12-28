@@ -95,7 +95,7 @@ func TestNodeTokensUpgrade(t *testing.T) {
 				db := legacyNodeDatabase(t, role, from)
 				var previous [2]string
 				for attempt := 0; attempt < 2; attempt++ {
-					if err := UpgradeDatabase(db.Directory, role, nil, nil); err != nil {
+					if err := (DatabaseTarget{Role: role}).Upgrade(db.Directory, nil, nil); err != nil {
 						t.Fatal(err)
 					}
 					if v, r, err := db.DatabaseState(); err != nil || v != DatabaseVersion || r != role {
@@ -183,7 +183,7 @@ func TestNodeTokenMigrationRollback(t *testing.T) {
 				}
 			}
 			before := nodeTokens(t, db)
-			err := UpgradeDatabase(db.Directory, "control", nil, hook)
+			err := (DatabaseTarget{Role: "control"}).Upgrade(db.Directory, nil, hook)
 			if err == nil {
 				t.Fatal("accepted invalid upgrade")
 			}
@@ -203,7 +203,7 @@ func TestNodeTokenMigrationRollback(t *testing.T) {
 				if err != nil || len(key) != 32 {
 					t.Fatal("missing retained key", err)
 				}
-				if err := UpgradeDatabase(db.Directory, "control", nil, nil); err != nil {
+				if err := (DatabaseTarget{Role: "control"}).Upgrade(db.Directory, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				if next, err := os.ReadFile(path); err != nil || !bytes.Equal(key, next) || nodeTokens(t, db) == before {

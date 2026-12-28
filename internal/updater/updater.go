@@ -283,6 +283,13 @@ func (u *updateRun) openDatabase() error {
 	if role != u.role {
 		return fmt.Errorf("data directory belongs to %s, not %s", role, u.role)
 	}
+	if !u.opts.bootstrap {
+		id, err := u.db.CheckMode(role)
+		if err != nil {
+			return err
+		}
+		return checkUpdateSettings(u.db.Directory, role, id)
+	}
 	return nil
 }
 
@@ -294,7 +301,7 @@ func (u *updateRun) migrateOnly(out io.Writer) error {
 	if _, err := backupDatabase(u.db, out); err != nil {
 		return err
 	}
-	if err := platform.UpgradeDatabase(u.opts.directory, u.role, u.lock, nil); err != nil {
+	if err := ServiceDatabase(u.role).Upgrade(u.opts.directory, u.lock, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "数据库已原地升级：%d → %d\n", u.schema, platform.DatabaseVersion)

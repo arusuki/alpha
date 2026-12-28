@@ -85,6 +85,7 @@ func (idx *mountIndex) refresh(j *scanJob, sample tallySample) {
 	idx.tree.revision++
 	if sample.Issue == scanGone && n.parent != nil {
 		idx.tree.remove(n)
+		idx.dirty = true
 		delete(idx.pages, path)
 		idx.signal()
 		return

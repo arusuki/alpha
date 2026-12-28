@@ -529,8 +529,24 @@ func TestMissingWorkspaceDocker(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Containers(ctx, "unix:///test.sock"); !errors.Is(err, context.Canceled) {
+	if _, err := Containers(ctx, "unix:///test.sock"); !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "docker ps") {
 		t.Error("canceled query", err)
+	}
+}
+
+func TestWorkspaceDockerErrorsNameTheOperation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte("#!/bin/sh\necho offline >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, inventory := Containers(t.Context(), "unix:///test.sock")
+	p := newTestPlatform(t)
+	_, _, open := p.api.manageWorkspace(t.Context(), "admin", workspaceRequest{Action: "open"})
+	for action, err := range map[string]error{"ps": inventory, "info": open} {
+		if err == nil || !strings.Contains(err.Error(), "docker "+action) || !strings.Contains(err.Error(), "offline") {
+			t.Fatalf("wrong Docker operation in %s error: %v", action, err)
+		}
 	}
 }
 

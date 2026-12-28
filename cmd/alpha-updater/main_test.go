@@ -46,6 +46,27 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 		})
 		for _, role := range []string{"control", "worker", "registry"} {
 			command := upgradeCommand{binary, entry, role}
+			for _, file := range []string{"update-settings.json", "update-retry.json", "update-deliveries.json"} {
+				t.Run(entry+"/"+role+"/reject-"+file, func(t *testing.T) {
+					db := upgradeFixture(t, role, 54)
+					path := filepath.Join(db.Directory, file)
+					before := []byte(`{"format":999}`)
+					if file == "update-settings.json" {
+						before = []byte(`{"format":1,"revision":2,"config":{"command":"/alpha-updater","repo":"arusuki/alpha"}}`)
+					}
+					if err := os.WriteFile(path, before, 0o600); err != nil {
+						t.Fatal(err)
+					}
+					command.reject(t, db, "new data directory")
+					readNodeKey(t, db, false)
+					if len(backups(t, db)) != 0 {
+						t.Fatal("failed preflight created a backup")
+					}
+					if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, before) {
+						t.Fatal("rejected settings modified", err)
+					}
+				})
+			}
 			for version := oldest; version < platform.DatabaseVersion; version++ {
 				name := fmt.Sprintf("%s/%s/v%d", entry, role, version)
 				t.Run(name, func(t *testing.T) {

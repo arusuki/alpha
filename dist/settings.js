@@ -7,7 +7,7 @@ window.SettingsUI={
   open(){
     if(!platform.user)return;
     $('settingsUsername').textContent=platform.user.username;$('settingsRole').textContent=platform.user.role==='admin'?'管理员':'只读';
-    if(platform.user.role==='admin')loadAccounts().catch(error=>{if(platform.user)message(error.message);});
+    if(platform.user.role==='admin')act(loadAccounts);
   },
 };
 const actionNames = {
@@ -115,9 +115,13 @@ async function loadAccounts() {
 $('passwordButton').addEventListener('click',()=>{$('passwordForm').reset();$('passwordError').textContent='';$('passwordDialog').showModal();});
 $('closePassword').addEventListener('click',()=>$('passwordDialog').close());
 $('passwordForm').addEventListener('submit',async e=>{e.preventDefault();const button=e.submitter;if(button)button.disabled=true;try{await api('/api/password',{method:'POST',body:JSON.stringify({old_password:$('oldPassword').value,new_password:$('changedPassword').value})});$('passwordDialog').close();showAuth(false,'密码已修改，请使用新密码登录。');}catch(error){$('passwordError').textContent=error.message;}finally{if(button)button.disabled=false;}});
-$('createUserForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
+$('createUserForm').addEventListener('submit',e=>{e.preventDefault();act(async notify=>{
+  const generation=platform.generation;
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value,password:$('newPassword').value,role:$('newRole').value})});
-  $('createUserForm').reset();await loadAccounts();message('账号已创建。');
+  if(generation!==platform.generation)return;
+  $('createUserForm').reset();
+  await loadAccounts();
+  notify('账号已创建。');
 },e.submitter);});
 $('reloadAudit').addEventListener('click',()=>act(()=>loadAccounts(),$('reloadAudit')));
 $('usersBody').addEventListener('click',e=>{

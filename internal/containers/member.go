@@ -165,6 +165,15 @@ func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id,
 		if err := h.services.checkOwnerMounts(req.Username); err != nil {
 			return err
 		}
+		if target.ID != "" {
+			missing, err := h.missingMemberContainer(ctx, target)
+			if err != nil {
+				return err
+			}
+			if missing {
+				return releaseMember(h.db, id, req.Username, actor, &target)
+			}
+		}
 	} else {
 		keys, err = sshkeys.NormalizeList(req.SSHKey)
 		if err != nil {
@@ -186,7 +195,38 @@ func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id,
 	if !remove {
 		return nil
 	}
-	return releaseMember(h.db, id, req.Username, actor)
+	return releaseMember(h.db, id, req.Username, actor, nil)
+}
+
+// Only a complete inventory from the recorded daemon can establish absence.
+func (h *memberManager) missingMemberContainer(ctx context.Context, target Record) (bool, error) {
+	endpoint, err := platform.ContainerEndpoint(h.db.SQL)
+	if err != nil {
+		return false, err
+	}
+	if endpoint != target.Endpoint || !fullID.MatchString(target.ID) {
+		return false, fmt.Errorf("容器身份或 Docker endpoint 已变化，请先核对原记录")
+	}
+	if err := h.docker.verifyDaemon(ctx, target); err != nil {
+		return false, err
+	}
+	raw, err := h.docker.run(ctx, endpoint, []string{"ps", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}, "")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(raw) {
+		fields := strings.Fields(line)
+		if len(fields) != 2 || !fullID.MatchString(fields[0]) {
+			return false, fmt.Errorf("Docker 容器列表缺少完整 ID 或名称，无法回收")
+		}
+		if fields[0] == target.ID {
+			return false, nil
+		}
+		if fields[1] == target.Name {
+			return false, fmt.Errorf("存在同名但 ID 不同的容器 %s，请先核对", target.Name)
+		}
+	}
+	return true, h.docker.verifyDaemon(ctx, target)
 }
 
 func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner, actor string) (Record, error) {
@@ -242,6 +282,9 @@ func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner,
 }
 
 func (h *memberManager) createMember(ctx context.Context, req memberRequest, cfg Config, plan memberPlan, id, actor string) (int, any, error) {
+	if plan.Endpoint != "" && plan.Endpoint != cfg.Endpoint {
+		return containerConflict(fmt.Errorf("Docker endpoint 与成员创建计划不一致，请先恢复原端点后重试"))
+	}
 	record, err := h.recover(ctx, plan, id, req.Username, actor)
 	if err != nil {
 		return containerConflict(err)
@@ -253,7 +296,6 @@ func (h *memberManager) createMember(ctx context.Context, req memberRequest, cfg
 			next.previous = &plan
 			next.Port = 0
 			next.Image = cfg.Image
-			cfg.Endpoint = plan.Endpoint
 			cfg.BaseDir = plan.BaseDir
 		}
 		next.MemberID = id

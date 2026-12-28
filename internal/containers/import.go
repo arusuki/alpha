@@ -37,7 +37,7 @@ func (h *containerLifecycle) importContainers(ctx context.Context, opts ImportOp
 	if err != nil {
 		return err
 	}
-	cfg, err := opts.config(original, len(records))
+	cfg, err := opts.config(original, h.db)
 	if err != nil {
 		return err
 	}
@@ -130,17 +130,19 @@ func (h dockerClient) importRefs(ctx context.Context, endpoint string, refs []st
 	return refs, nil
 }
 
-func (opts ImportOptions) config(cfg Config, count int) (Config, error) {
+func (opts ImportOptions) config(cfg Config, db *platform.Database) (Config, error) {
 	if opts.Endpoint != "" {
-		if count > 0 && opts.Endpoint != cfg.Endpoint {
-			return cfg, fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管")
-		}
 		cfg.Endpoint = opts.Endpoint
 	}
 	if opts.BaseDir != "" {
 		cfg.BaseDir = opts.BaseDir
 	}
-	return cfg, cfg.validate()
+	if err := cfg.validate(); err != nil {
+		return cfg, err
+	}
+	return cfg, db.Transaction(func(tx *sql.Tx) error {
+		return platform.CheckContainerEndpoint(tx, cfg.Endpoint)
+	})
 }
 
 func importOwner(owner string) string {

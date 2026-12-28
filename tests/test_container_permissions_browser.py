@@ -1,7 +1,7 @@
 """Node-scoped permission checks and one-shot sudo dialogs, with mocked host actions."""
 import json
 from urllib.parse import urlparse
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 from browser_support import NodeHandler, NODE_PATH, launch_options, start_server
 
 user = dict(id='admin', username='admin', role='admin')
@@ -29,6 +29,15 @@ class Handler(NodeHandler):
         if path == '/api/containers/permissions':
             return self.respond(permissions)
         self.serve_asset()
+
+    def do_PUT(self):
+        assert self.path == '/api/containers/settings'
+        assert self.headers.get('X-CSRF-Token') == 'test'
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if body['endpoint'] != config['endpoint']:
+            return self.respond(dict(error='未完成的成员创建计划绑定其他 Docker endpoint'), 409)
+        config.update(body)
+        return self.respond(config)
 
     def do_POST(self):
         global user
@@ -95,6 +104,23 @@ try:
         assert page.locator('#containerGroupStatus').inner_text() == '账号不可解析'
         assert 'socket permission denied' in page.locator('#containerAvailability').inner_text()
         assert '连接异常' in page.locator('#containerDockerStatus').inner_text()
+        page.locator('#page-containers summary').filter(has_text='容器创建配置').click()
+        folder = '/docker/' + 'long-directory-' * 10
+        permissions.update(base_dir=folder, directory_writable=False, directory_error=f'目录 {folder} 不可访问')
+        page.locator('#containerBaseDir').fill(folder)
+        save = page.locator('#containerSettingsForm button[type=submit]')
+        save.click()
+        expect(page.locator('#containersStatus')).to_contain_text('容器配置已保存')
+        expect(page.locator('#containerDirectoryStatus')).to_have_text(f'目录 {folder} 不可访问')
+        page.locator('#containerEndpoint').fill('unix:///run/second.sock')
+        save.click()
+        expect(page.locator('#containersError')).to_contain_text('未完成的成员创建计划')
+        expect(page.locator('#containersStatus')).to_be_empty()
+        for width in (320, 390):
+            page.set_viewport_size(dict(width=width, height=844))
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert page.locator('#containerDirectoryStatus').evaluate('e => e.scrollWidth <= e.clientWidth')
+        page.locator('#page-containers summary').filter(has_text='容器创建配置').click()
         failure='worker 找不到 docker 命令，请安装 Docker CLI 并检查服务的 PATH'
         permissions['docker_error']=failure
         records.append(dict(name='legacy',id='1'*64,owner='alice',state='',origin='create',initialized=True,error=failure,

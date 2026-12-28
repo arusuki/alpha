@@ -5,7 +5,7 @@
   const username=decodeURIComponent(location.pathname.split('/')[2]);
   const endpoint='/api/status/'+encodeURIComponent(username);
   const storageKey='alpha.member-session.'+username;
-  const state={token:'',data:null,busy:false,epoch:0,timer:null,request:null,keysDirty:false,keysSaving:false,page:'',node:null};
+  const state={token:'',data:null,busy:false,epoch:0,timer:null,request:null,keysDirty:false,keysSaving:false,page:'',node:null,confirmed:null};
   const labels={unallocated:'尚无容器',pending:'等待分配',running:'正在分配',ready:'已分配容器',failed:'分配失败',deleting:'正在回收',deleted:'尚无容器'};
   function stored(value){try{if(value===undefined)return sessionStorage.getItem(storageKey)||'';if(value)sessionStorage.setItem(storageKey,value);else sessionStorage.removeItem(storageKey);}catch{}return '';}
   function controls(){
@@ -28,6 +28,7 @@
     state.data=null;
     state.busy=false;
     state.applying=null;
+    state.confirmed=null;
     stored('');
     state.keysDirty=false;
     state.keysSaving=false;
@@ -143,7 +144,14 @@
     const button=event.target.closest('[data-switch-node]');
     if(button&&button.dataset.switchNode!==state.node)location.hash=state.page+'/'+button.dataset.switchNode;
   });
+  function missingContainerID(node){
+    const id=node.container_id||node.target_id;
+    if(!id||!node.online||node.connection_error)return '';
+    return node.can_reselect||node.containers.some(c=>c.id===id&&c.managed&&!c.state)?id:'';
+  }
   function containers(node){
+    const missing=missingContainerID(node);
+    if(missing)return node.containers.filter(c=>c.id!==missing);
     const rows=[...node.containers];
     if(node.container_id&&!rows.some(c=>c.id===node.container_id))rows.unshift({id:node.container_id,name:node.name,state:'',managed:true});
     return rows;
@@ -155,7 +163,7 @@
     const config=access.share_host?['Host alpha-jump','  HostName '+access.share_host,'  User alpha-jump','  Port '+access.share_ssh_port,'  # 自定义私钥路径时，取消下面两行注释并修改路径','  # IdentityFile ~/.ssh/id_ed25519','  # IdentitiesOnly yes']:[];
     const connections=[];
     for(const node of data.nodes){
-      if(!access.share_host||!node.container_id||!node.port||node.state!=='ready')continue;
+      if(!access.share_host||!node.container_id||!node.port||node.state!=='ready'||missingContainerID(node))continue;
       const alias='alpha-'+username+'-'+node.node_id.slice(0,8);
       config.push('','Host '+alias,'  HostName '+node.internal_ip,'  User root','  Port '+node.port,'  # 自定义私钥路径时，取消下面两行注释并修改路径','  # IdentityFile ~/.ssh/id_ed25519','  # IdentitiesOnly yes','  ProxyJump alpha-jump');
       connections.push({node,alias});
@@ -190,17 +198,23 @@
             <summary>新建或领养容器</summary>${containerChoices(n)}${applyButton(n,applying)}
           </details>`:canApply?applyButton(n,applying):''}`;
   }
+  function allocationLabel(n,applying,hasContainer){
+    if(applying)return '正在分配';
+    if(n.state==='ready'&&missingContainerID(n))return '原容器待核对';
+    if(!hasContainer)return labels[n.state]||n.state;
+    return !n.mode&&n.state==='unallocated'?'已有容器，待领养':'已分配容器';
+  }
   function allocationPanel(n,expanded){
-      const own=containers(n),hasContainer=own.length>0||n.state==='ready';
+      const own=containers(n),hasContainer=own.length>0,missing=missingContainerID(n);
       const canApply=n.allowed&&['unallocated','failed','deleted'].includes(n.state);
       const applying=n.node_id===state.applying;
-      const allocation=applying?'正在分配':hasContainer&&!n.mode&&n.state==='unallocated'?'已有容器，待领养':hasContainer?'已分配容器':labels[n.state]||n.state;
-      return `<div class="allocation"><strong>${esc(allocation)}</strong>
+      return `<div class="allocation"><strong>${esc(allocationLabel(n,applying,hasContainer))}</strong>
           ${canApply&&n.mode?`<p class="node-note">原选择：${n.mode==='adopt'?'领养 · '+esc(n.target_id):'新建一个'}；重试将继续原分配。</p>`:''}
           ${!n.allowed?'<p class="node-note">此节点已撤销容器分配权限，已有容器和数据保留。</p>':''}
           ${n.candidates_error?`<p class="node-note">已有容器列表暂不可用：${esc(n.candidates_error)}</p>`:''}
           ${own.length?`<ul class="container-list">${own.map(c=>`<li><code>${esc(c.name||c.id)}</code><small>${esc(c.state||'已登记 · 运行状态待采集')}</small></li>`).join('')}</ul>`:''}
-          ${n.port?`<p class="node-note">SSH · root @ ${esc(n.internal_ip)} · 端口 ${esc(n.port)}</p>`:''}
+          ${missing&&!n.can_reselect?'<p class="node-note">仅保留了管理记录，Docker 清单中未找到原容器。请联系管理员核对。</p>':''}
+          ${n.port&&!missing?`<p class="node-note">SSH · root @ ${esc(n.internal_ip)} · 端口 ${esc(n.port)}</p>`:''}
           ${!hasContainer&&!n.online?'<p class="node-note">节点恢复在线后可申请。</p>':''}
           ${['pending','running'].includes(n.state)?'<p class="node-note">申请处理中，状态会自动更新。</p>':''}
           ${n.error?`<p class="error">${esc(n.error)}</p>`:''}
@@ -215,7 +229,7 @@
     $('loginPanel').hidden=true;$('statusContent').hidden=false;
     $('totalNodes').textContent=data.nodes.length;
     $('onlineNodes').textContent=data.nodes.filter(n=>n.online).length;
-    $('allocatedNodes').textContent=data.nodes.filter(n=>containers(n).length>0||n.state==='ready').length;
+    $('allocatedNodes').textContent=data.nodes.filter(n=>containers(n).length>0).length;
     $('checkedAt').textContent='节点更新于 '+new Date(data.checked_at*1000).toLocaleTimeString('zh-CN',{hour12:false});
     renderGuide(data);
     navigate();
@@ -267,7 +281,15 @@
     try{
       const data=await request(endpoint);
       if(epoch!==state.epoch)return;
-      state.data=data;stored(state.token);$('loginPassword').value='';$('statusError').textContent='';render();
+      state.data=data;
+      stored(state.token);
+      $('loginPassword').value='';
+      $('statusError').textContent='';
+      if(state.confirmed&&!data.nodes.some(n=>n.node_id===state.confirmed&&n.state==='ready'&&!missingContainerID(n))){
+        state.confirmed=null;
+        $('statusMessage').textContent='';
+      }
+      render();
     }catch(error){if(epoch===state.epoch)failed(error);}
     finally{if(epoch===state.epoch){state.busy=false;controls();schedule();}}
   }
@@ -293,6 +315,7 @@
       const allocation=result.nodes.find(n=>n.node_id===nodeID);
       if(!allocation||allocation.state!=='ready')throw Error('容器尚未就绪，请刷新查看申请结果');
       Object.assign(node,allocation,{can_reselect:false});
+      state.confirmed=nodeID;
       $('statusMessage').textContent=node.node_name+' 分配成功 · '+allocation.name;
     }catch(error){
       if(epoch!==state.epoch)return;

@@ -3,10 +3,12 @@ window.StorageWorkspace=(()=>{
   const root=$('onlineStorage');
   let ownerId;
   $('closeOwner').addEventListener('click',()=>$('ownerDialog').close());
-  $('ownerForm').addEventListener('submit',e=>{e.preventDefault();act(async()=>{
+  $('ownerForm').addEventListener('submit',e=>{e.preventDefault();act(async notify=>{
+    const {generation}=platform,id=ownerId;
     const result=await api('/api/owners',{method:'PUT',body:JSON.stringify({container_id:ownerId,owner:$('ownerInput').value})});
+    if(generation!==platform.generation||id!==ownerId)return;
     $('ownerDialog').close();
-    message(result.warning||'容器所属用户已保存。');
+    notify(result.warning||'容器所属用户已保存。');
     window.StorageWorkspace.open();
   },e.submitter);});
   const route='/api/storage/workspace';
@@ -35,7 +37,7 @@ window.StorageWorkspace=(()=>{
       }catch(error){
         button.disabled=false;
         button.textContent='更新挂载';
-        message(error.message);
+        if(active()&&button.isConnected)message(error.message);
       }
     };
   }

@@ -28,8 +28,10 @@ async function readAPIResponse(response,fallback,generation=platform.generation)
   return data;
 }
 async function act(fn,button) {
+  const {generation,page}=platform;
+  const notify=text=>{if(generation===platform.generation&&page===platform.page)message(text);};
   if(button)button.disabled=true;
-  try{await fn();}catch(error){message(error.message);}finally{if(button)button.disabled=false;}
+  try{await fn(notify);}catch(error){notify(error.message);}finally{if(button)button.disabled=false;}
 }
 const {showAuth,syncState}=(()=>{
 function resetWorkspace() {
@@ -111,7 +113,8 @@ $('authForm').addEventListener('submit',async e=>{
 $('logoutButton').addEventListener('click',()=>act(async()=>{await api('/api/logout',{method:'POST',body:'{}'});window.history.replaceState(null,'',window.location.pathname);showAuth(false);},$('logoutButton')));
 document.addEventListener('click',e=>{
   const button=e.target.closest('button');if(!button || !platform.user)return;
-  if(button.dataset.page)showPage(button.dataset.page);
+  const {page,nodeUpdate}=button.dataset;
+  if(page)showPage(page,true,nodeUpdate?{updateTarget:nodeUpdate}:null);
 });
 // Deferred modules must finish registering before restoring a session.
 async function restoreSession(){
@@ -125,6 +128,7 @@ async function restoreSession(){
 }
 window.addEventListener('DOMContentLoaded',restoreSession,{once:true});
 window.addEventListener('pagehide',event=>{
+  window.ClusterUI?.leave();
   if(event.persisted&&platform.page==='allocations')$('console').hidden=true;
 });
 window.addEventListener('pageshow',event=>{

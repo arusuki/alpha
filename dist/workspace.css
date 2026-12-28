@@ -199,6 +199,7 @@ h1 { font-weight:700; letter-spacing:-.045em; }
 .first-scan { background:#fffefa; border:1px dashed #cfd2c5; border-radius:6px; }
 .empty-symbol { background:var(--blue-soft); color:var(--blue); }
 dialog { border:1px solid var(--line); border-radius:8px; box-shadow:0 24px 100px #282a261a; }
+dialog .error-text { overflow-wrap:anywhere; }
 dialog[open] { animation:dialog-arrive .22s ease-out; }
 dialog::backdrop { background:#282a2655; backdrop-filter:blur(3px); }
 footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
@@ -244,7 +245,18 @@ footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
   .module-card>strong { font-size:1.1rem; }
   .module-tags { line-height:1.8; }
 }
+#settings-accounts .table-scroll { margin-bottom:24px; }
+#usersBody td:first-child { overflow-wrap:anywhere; white-space:normal; }
 @media(max-width:600px) {
+  #settings-accounts table,#usersBody { display:block; min-width:0; }
+  #settings-accounts thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+  #usersBody tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px 16px; padding:14px 0; border-block-end:1px solid var(--line); }
+  #usersBody td { padding:0; border:0; }
+  #usersBody td:first-child { font-weight:600; }
+  #usersBody td:nth-child(3) { grid-area:1/2; color:var(--muted); }
+  #usersBody td:nth-child(n+3) { text-align:right; }
+  #usersBody select { max-width:140px; }
+
   .main-content { padding:0 16px 20px; }
   .workspace-topbar { font-size:.61rem; gap:8px; }
   .workspace-topbar>span:first-child { gap:8px; }
@@ -439,6 +451,7 @@ footer { margin-top:32px; color:#74776b; font-size:.61rem; padding-top:20px; }
 #containersError:not(:empty),#containersStatus:not(:empty),.managed-details .error-text { margin:0 0 16px; overflow-wrap:anywhere; }
 #containerCredentials,#containerActionTitle { white-space:pre-wrap; overflow-wrap:anywhere; }
 #containerActionHint { margin:12px 0; font-size:.88rem; line-height:1.7; color:#64675d; }
+#page-containers .management-panel,#containerPermissionHint { overflow-wrap:anywhere; }
 #page-containers .management-panel>details>summary { cursor:pointer; font-weight:600; }
 #page-containers .management-panel>details[open]>summary { margin-bottom:14px; }
 @media(max-width:1100px) {

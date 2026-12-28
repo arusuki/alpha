@@ -21,6 +21,10 @@ var containerPattern = regexp.MustCompile("^[a-f0-9]{64}$")
 type dockerCommand func(context.Context, []string, int) (string, error)
 
 func runDocker(ctx context.Context, args []string, timeout int) (string, error) {
+	if len(args) < 3 || args[0] != "--host" || args[1] == "" {
+		return "", errors.New("未指定 Docker 端点或操作")
+	}
+	action := args[2]
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", args...)
@@ -38,13 +42,13 @@ func runDocker(ctx context.Context, args []string, timeout int) (string, error) 
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("docker %s: %w", args[0], ctx.Err())
+		return "", fmt.Errorf("docker %s: %w", action, ctx.Err())
 	}
 	if errors.Is(err, exec.ErrNotFound) {
 		return "", &platform.MissingExecutable{Hint: platform.MissingDockerCLI, Err: err}
 	}
 	if err != nil {
-		return "", fmt.Errorf("docker %s failed: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("docker %s 失败：%w：%s", action, err, strings.TrimSpace(stderr.String()))
 	}
 	return string(output), nil
 }

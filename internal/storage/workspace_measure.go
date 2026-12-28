@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -212,34 +213,51 @@ func (idx *mountIndex) rollup(root *usageDir) {
 func (t *diskTree) linkOffsets(root *usageDir) map[*usageDir]int64 {
 	offsets := map[*usageDir]int64{}
 	for id, f := range root.lane.files {
-		var local *usageDir
-		if f.first.root() == root {
-			local = f.first
-		} else {
-			for n := range f.names {
-				if n.root() == root && (local == nil || n.location().Path < local.location().Path) {
-					local = n
-				}
+		first := t.foldedBranch(root, f.first)
+		if t.files[id] != nil {
+			if first != nil {
+				offsets[first] -= f.bytes
+			}
+			continue
+		}
+		if first != nil {
+			continue
+		}
+		var other *usageDir
+		for dir := range f.names {
+			if branch := t.foldedBranch(root, dir); branch != nil && (other == nil || branch.location().Path < other.location().Path) {
+				other = branch
 			}
 		}
-		if local == nil {
-			continue
-		}
-		delta := f.bytes
-		if t.files[id] != nil {
-			delta = 0
-		}
-		if local == f.first {
-			delta -= f.bytes
-		}
-		if delta == 0 {
-			continue
-		}
-		for n := local; n != nil; n = n.parent {
-			offsets[n] += delta
+		if other != nil {
+			offsets[other] += f.bytes
 		}
 	}
 	return offsets
+}
+
+// The visible tree can lose a directory before the next physical pass.
+// Only a surviving, collapsed ancestor contributes a physical subtotal.
+func (t *diskTree) foldedBranch(root, dir *usageDir) *usageDir {
+	var local [16]*usageDir
+	path := local[:0]
+	for ; dir != root; dir = dir.parent {
+		if dir.parent == nil {
+			return nil
+		}
+		path = append(path, dir)
+	}
+	n := t.root
+	for _, d := range slices.Backward(path) {
+		n = n.children[d.name]
+		if n == nil || n.kind != "directory" || n.inode != d.inode {
+			return nil
+		}
+		if !n.expanded && !n.failed {
+			return d
+		}
+	}
+	return nil
 }
 
 func (t *diskTree) rollup(n *diskEntry, u *usageDir, offsets map[*usageDir]int64) bool {

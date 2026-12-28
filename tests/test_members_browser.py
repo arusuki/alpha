@@ -659,6 +659,14 @@ with tempfile.TemporaryDirectory(prefix='alpha-members-') as temporary:
                 page.locator('#memberDeleteSubmit').click()
                 expect(page.locator('#memberDeleteError')).to_contain_text('完整使用者标识')
                 page.locator('#memberDeleteConfirm').fill('bob')
+                bob = page.locator('#membersBody [data-delete-member]').get_attribute('data-delete-member')
+                page.route('**/api/members/' + bob, lambda route: route.fulfill(
+                    status=409, content_type='application/json', body=json.dumps({'error': '无法核实原容器（' + 'a' * 64 + '）'})), times=1)
+                page.locator('#memberDeleteSubmit').click()
+                expect(page.locator('#memberDeleteError')).to_contain_text('无法核实原容器')
+                for width in (390, 1440):
+                    page.set_viewport_size(dict(width=width, height=844))
+                    assert page.locator('#memberDeleteDialog').evaluate('e => e.scrollWidth <= e.clientWidth')
                 page.locator('#memberDeleteSubmit').click()
                 expect(page.locator('#memberDeleteDialog')).not_to_be_visible()
                 expect(page.locator('#membersBody')).to_contain_text('暂无使用者')

@@ -205,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             node.update(state='failed', error='默认镜像不可用', mode=body['mode'], target_id=body['container_id'])
             self.send(409, dict(error='默认镜像不可用'))
             return
-        node.update(state='ready', error='', mode=body['mode'], target_id=body['container_id'], container_id='e' * 64, name='alpha-new', port=2223)
+        node.update(state='ready', error='', can_reselect=False, mode=body['mode'], target_id=body['container_id'], container_id='e' * 64, name='alpha-new', port=2223)
         self.send(200, dict(member_id=member, nodes=copy.deepcopy(nodes)))
 
 
@@ -539,6 +539,40 @@ try:
         page.screenshot(path='/tmp/alpha-status-mobile.png', full_page=True)
         page.set_viewport_size(dict(width=1440, height=1080))
         page.screenshot(path='/tmp/alpha-status-desktop.png', full_page=True)
+        page.locator('#refreshStatus').click()
+        expect(page.locator('#refreshStatus')).to_be_enabled()
+        expect(page.locator('#statusMessage')).to_contain_text('分配成功 · alpha-new')
+        # A management record without a live Docker match cannot advertise the old SSH port.
+        missing = page.locator('[data-node="' + nodes[1]['node_id'] + '"]')
+        nodes[1].update(container_id='f' * 64, containers=[dict(id='f' * 64, name='alpha-new', managed=True, state='')])
+        page.locator('#refreshStatus').click()
+        expect(missing).to_contain_text('原容器待核对')
+        expect(missing).not_to_contain_text('2223')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        expect(page.locator('#statusMessage')).to_be_empty()
+        expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
+        expect(page.locator('#sshCommands')).not_to_contain_text('可申请节点')
+        expect(missing.locator('[data-reselect]')).to_have_count(0)
+        # Key installation can fail after the worker has claimed the target.
+        nodes[1].update(state='failed', container_id='', name='', port=0)
+        page.locator('#refreshStatus').click()
+        expect(missing).to_contain_text('分配失败')
+        expect(missing).not_to_contain_text('alpha-new')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        nodes[1].update(state='ready', container_id='f' * 64, name='alpha-new', port=2223,
+                        containers=[], can_reselect=True)
+        page.locator('#refreshStatus').click()
+        expect(missing.locator('summary')).to_contain_text('重新选择')
+        expect(missing).not_to_contain_text('2223')
+        expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
+        expand_request(1)
+        missing.locator('input[value=create]').check()
+        missing.locator('[data-reselect]').click()
+        expect(page.locator('#statusMessage')).to_contain_text('分配成功')
+        assert writes[-1] == dict(node_id=nodes[1]['node_id'], mode='create', container_id='',
+                                  previous_state='ready', previous_target_id='f' * 64)
+        expect(page.locator('#allocatedNodes')).to_have_text('3')
+        expect(page.locator('#sshConfig')).to_contain_text('HostName 10.0.0.12')
         # Leaving while GPU and creation responses are outstanding cannot restore private data.
         gpu_hold.clear()
         gpu_started.clear()

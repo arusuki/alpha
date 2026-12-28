@@ -3,6 +3,7 @@ package containers
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -388,6 +389,103 @@ func TestMemberRetryDoesNotReplanExistingContainer(t *testing.T) {
 	for _, args := range f.calls {
 		if args[0] != "info" && args[0] != "container" {
 			t.Fatal("mutated a mismatched container", args)
+		}
+	}
+}
+
+func TestPendingMemberPlanPinsDockerEndpoint(t *testing.T) {
+	for _, finish := range []string{"retire", "retry"} {
+		t.Run(finish, func(t *testing.T) {
+			h, f, original := fixture(t)
+			f.absent, f.failAction = true, "create"
+			id := strings.Repeat("6", 32)
+			if code, _ := memberCall(h, "PUT", id); code != 409 {
+				t.Fatal("expected initial creation failure")
+			}
+			other := original
+			other.Endpoint = "unix:///run/second.sock"
+			save := func(cfg Config, want int) {
+				t.Helper()
+				code, body := call(h, "PUT", "/api/containers/settings", httpapi.JSONText(cfg), admin)
+				if code != want || want == 409 && !strings.Contains(body, "endpoint") {
+					t.Fatal(code, body)
+				}
+			}
+			f.calls, f.failAction = nil, ""
+			save(other, 409)
+			for _, dry := range []bool{true, false} {
+				if err := h.Import(t.Context(), ImportOptions{Endpoint: other.Endpoint, DryRun: dry}, io.Discard); err == nil || !strings.Contains(err.Error(), "endpoint") {
+					t.Fatal("import ignored pending plan", dry, err)
+				}
+			}
+			if cfg, err := loadConfig(h.db); err != nil || cfg != original || len(f.calls) != 0 {
+				t.Fatal("rejected switch affected settings or contacted Docker", cfg, err, f.calls)
+			}
+			if finish == "retire" {
+				if code, body := memberCall(h, "DELETE", id); code != 200 {
+					t.Fatal(code, body)
+				}
+				save(other, 200)
+				return
+			}
+
+			// The original setting may already disagree with a persisted plan or record.
+			drift := func() {
+				t.Helper()
+				if _, err := h.db.SQL.Exec("UPDATE container_settings SET value=?", httpapi.JSONText(other)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			drift()
+			if code, body := memberCall(h, "PUT", id); code != 409 || !strings.Contains(body, "endpoint") || len(f.calls) != 0 {
+				t.Fatal("retried on a different endpoint", code, body, f.calls)
+			}
+			save(original, 200)
+			if code, body := memberCall(h, "PUT", id); code != 200 {
+				t.Fatal(code, body)
+			}
+			save(other, 409)
+			drift()
+			save(original, 200)
+			if cfg, err := loadConfig(h.db); err != nil || cfg != original {
+				t.Fatal("could not repair endpoint drift", cfg, err)
+			}
+		})
+	}
+}
+
+func TestCreateRechecksEndpointAtEachWrite(t *testing.T) {
+	for _, member := range []bool{true, false} {
+		h, f, cfg := fixture(t)
+		f.absent = true
+		other := NewHandler(h.db)
+		h.docker.run = func(ctx context.Context, endpoint string, args []string, in string) (string, error) {
+			if args[0] == "image" {
+				next := cfg
+				next.Endpoint = "unix:///run/second.sock"
+				if code, body := call(other, "PUT", "/api/containers/settings", httpapi.JSONText(next), admin); code != 200 {
+					t.Fatal("switch before the plan or management write", code, body)
+				}
+			}
+			if args[0] == "start" || member && args[0] == "create" {
+				t.Fatal("created or started on an obsolete endpoint", args[0])
+			}
+			return f.run(ctx, endpoint, args, in)
+		}
+		if member {
+			id := strings.Repeat("7", 32)
+			if code, body := memberCall(h, "PUT", id); code != 409 {
+				t.Fatal(code, body)
+			}
+			if plan, err := platform.MemberPlan(h.db.SQL, id); err != nil || plan != "" {
+				t.Fatal("persisted an obsolete plan", err)
+			}
+		} else if _, err := h.lifecycle.create(t.Context(), cfg, CreateRequest{Name: "trial", Owner: "bob"}, "admin"); err == nil || !strings.Contains(err.Error(), "endpoint") {
+			t.Fatal("registered a stale endpoint", err)
+		}
+		var n int
+		if err := h.db.SQL.QueryRow("SELECT (SELECT count(*) FROM owners)+(SELECT count(*) FROM container_records)").Scan(&n); err != nil || n != 0 || !f.absent {
+			t.Fatal("stale registration did not roll back", err, n, f.absent)
 		}
 	}
 }

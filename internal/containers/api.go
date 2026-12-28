@@ -131,13 +131,6 @@ func (h *containerLifecycle) settings(w http.ResponseWriter, r *http.Request, us
 		if err = next.validate(); err != nil {
 			return containerConflict(err)
 		}
-		records, e := platform.ManagedContainers(h.db.SQL)
-		if e != nil {
-			return containerConflict(e)
-		}
-		if len(records) > 0 && next.Endpoint != cfg.Endpoint {
-			return containerConflict(fmt.Errorf("已有容器管理记录，不能切换 Docker endpoint；请先解除所有接管"))
-		}
 		err = h.db.Transaction(func(tx *sql.Tx) error {
 			raw, _ := json.Marshal(next)
 			if e := platform.SetContainerSettings(tx, string(raw)); e != nil {

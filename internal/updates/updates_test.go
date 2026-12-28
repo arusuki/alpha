@@ -94,7 +94,7 @@ func TestWebhookAuthenticationDurabilityAndDeduplication(t *testing.T) {
 	if _, e = webhook(restarted, body, "release", secret); e != nil || restarted.Pending() != nil {
 		t.Fatal("replayed acknowledged delivery")
 	}
-	stat, e := os.Stat(m.store.filename())
+	stat, e := os.Stat(m.store.settings.Path())
 	if e != nil || stat.Mode().Perm() != 0o600 {
 		t.Fatal("settings permissions")
 	}
@@ -166,15 +166,15 @@ func TestGitHubTokenSettings(t *testing.T) {
 				}
 			}
 			setToken(token)
-			raw, err := os.ReadFile(m.store.filename())
+			raw, err := os.ReadFile(m.store.settings.Path())
 			if err != nil || strings.Contains(string(raw), token) || strings.Contains(string(raw), `"github_token":`) {
 				t.Fatal("plaintext token persisted", err)
 			}
-			var persisted settingsFile
+			var persisted updater.SettingsFile
 			if err := json.Unmarshal(raw, &persisted); err != nil || !strings.HasPrefix(persisted.GitHubTokenCiphertext, credentials.Prefix) {
 				t.Fatal("missing encrypted token", err)
 			}
-			keyInfo, err := os.Stat(filepath.Join(m.store.directory, credentialsKeyFile))
+			keyInfo, err := os.Stat(filepath.Join(m.store.directory, updater.CredentialsKeyFile))
 			if err != nil || keyInfo.Mode().Perm() != 0o600 {
 				t.Fatal("token encryption key permissions", err)
 			}
@@ -200,7 +200,7 @@ func TestGitHubTokenSettings(t *testing.T) {
 			if restarted.store.state.Config.GitHubToken != token || restarted.store.state.Config.HasGitHubToken || restarted.store.state.Config.ClearGitHubToken {
 				t.Fatal("token was not persisted correctly")
 			}
-			info, err := os.Stat(m.store.filename())
+			info, err := os.Stat(m.store.settings.Path())
 			if err != nil || info.Mode().Perm() != 0o600 {
 				t.Fatal("token settings permissions", err)
 			}
@@ -212,7 +212,7 @@ func TestGitHubTokenSettings(t *testing.T) {
 			if m.store.state.Config.GitHubToken != "" || m.Settings().(map[string]any)["config"].(Config).HasGitHubToken {
 				t.Fatal("token clear failed")
 			}
-			raw, err = os.ReadFile(m.store.filename())
+			raw, err = os.ReadFile(m.store.settings.Path())
 			if err != nil || strings.Contains(string(raw), "github_token_ciphertext") || strings.Contains(string(raw), "replacement-token") {
 				t.Fatal("cleared token retained on disk", err)
 			}
@@ -246,11 +246,11 @@ func TestGitHubTokenEncryptionRejectsMissingOrDamagedKey(t *testing.T) {
 				if err := setToken(token); err != nil {
 					t.Fatal(err)
 				}
-				before, err := os.ReadFile(m.store.filename())
+				before, err := os.ReadFile(m.store.settings.Path())
 				if err != nil {
 					t.Fatal(err)
 				}
-				keyPath := filepath.Join(m.store.directory, credentialsKeyFile)
+				keyPath := filepath.Join(m.store.directory, updater.CredentialsKeyFile)
 				switch damage {
 				case "missing":
 					err = os.Remove(keyPath)
@@ -270,7 +270,7 @@ func TestGitHubTokenEncryptionRejectsMissingOrDamagedKey(t *testing.T) {
 						t.Fatal("changed credentials without original key")
 					}
 				}
-				after, err := os.ReadFile(m.store.filename())
+				after, err := os.ReadFile(m.store.settings.Path())
 				if err != nil || string(after) != string(before) || m.store.state.Config.GitHubToken != token {
 					t.Fatal("failed encryption operation changed settings", err)
 				}
@@ -291,11 +291,11 @@ func TestGitHubTokenEncryptionRejectsPlaintextTamperingAndWrongIdentity(t *testi
 			if err := m.SaveGitHubToken(1, "confidential-fixture", false); err != nil {
 				t.Fatal(err)
 			}
-			raw, err := os.ReadFile(m.store.filename())
+			raw, err := os.ReadFile(m.store.settings.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
-			var persisted settingsFile
+			var persisted updater.SettingsFile
 			if err := json.Unmarshal(raw, &persisted); err != nil {
 				t.Fatal(err)
 			}
@@ -306,17 +306,17 @@ func TestGitHubTokenEncryptionRejectsPlaintextTamperingAndWrongIdentity(t *testi
 			case "identity":
 				id = strings.Repeat("b", 32)
 			}
-			if err := updater.WriteJSON(m.store.filename(), persisted); err != nil {
+			if err := updater.WriteJSON(m.store.settings.Path(), persisted); err != nil {
 				t.Fatal(err)
 			}
-			before, err := os.ReadFile(m.store.filename())
+			before, err := os.ReadFile(m.store.settings.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err := New(m.store.directory, "control", id); err == nil || strings.Contains(err.Error(), "confidential-fixture") {
 				t.Fatal("accepted invalid credential or exposed it in error")
 			}
-			after, err := os.ReadFile(m.store.filename())
+			after, err := os.ReadFile(m.store.settings.Path())
 			if err != nil || string(before) != string(after) {
 				t.Fatal("overwrote invalid credential", err)
 			}
@@ -501,11 +501,11 @@ func TestUpdateHandoffAndDuplicatePrevention(t *testing.T) {
 func TestInvalidFormatPreservesFile(t *testing.T) {
 	m := manager(t, "worker")
 	raw := []byte(`{"format":999}`)
-	os.WriteFile(m.store.filename(), raw, 0o600)
+	os.WriteFile(m.store.settings.Path(), raw, 0o600)
 	if _, e := New(m.store.directory, "worker", m.store.id); e == nil {
 		t.Fatal("accepted unknown format")
 	}
-	got, _ := os.ReadFile(m.store.filename())
+	got, _ := os.ReadFile(m.store.settings.Path())
 	if string(got) != string(raw) {
 		t.Fatal("overwrote invalid settings")
 	}

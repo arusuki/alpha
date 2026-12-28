@@ -15,11 +15,14 @@ func InitializeContainerSettings(tx *sql.Tx, value string) error {
 
 const readSettings = "SELECT value FROM container_settings WHERE id=1"
 
+type endpointSettings struct {
+	Endpoint string `json:"endpoint"`
+}
+
 func ContainerSettings(db *sql.DB, target any) error {
 	return decodeContainerSettings(db.QueryRow(readSettings), target)
 }
 
-// Import compares the original settings in the transaction that writes the record.
 func ContainerSettingsTx(tx *sql.Tx, target any) error {
 	return decodeContainerSettings(tx.QueryRow(readSettings), target)
 }
@@ -32,7 +35,35 @@ func decodeContainerSettings(row *sql.Row, target any) error {
 	return json.Unmarshal([]byte(raw), target)
 }
 
+// Compare against the requested socket so a mismatched setting can be repaired.
+func CheckContainerEndpoint(tx *sql.Tx, endpoint string) error {
+	var managed, pending bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM container_records WHERE endpoint<>?1),
+ EXISTS(SELECT 1 FROM member_container_slots WHERE deleted=0 AND mode='create' AND container_id='' AND plan<>''
+ AND json_extract(plan,'$.endpoint') IS NOT ?1)`, endpoint).Scan(&managed, &pending)
+	if err != nil {
+		return err
+	}
+	if managed {
+		return errors.New("已有容器管理记录绑定其他 Docker endpoint，请先解除对应接管")
+	}
+	if pending {
+		return errors.New("未完成的成员创建计划绑定其他 Docker endpoint，请先按原计划重试或回收资源")
+	}
+	return nil
+}
+
 func SetContainerSettings(tx *sql.Tx, value string) error {
+	var next endpointSettings
+	if err := json.Unmarshal([]byte(value), &next); err != nil {
+		return err
+	}
+	if err := next.validate(); err != nil {
+		return err
+	}
+	if err := CheckContainerEndpoint(tx, next.Endpoint); err != nil {
+		return err
+	}
 	result, err := tx.Exec("UPDATE container_settings SET value=? WHERE id=1", value)
 	if err != nil {
 		return err
@@ -47,16 +78,29 @@ func SetContainerSettings(tx *sql.Tx, value string) error {
 	return nil
 }
 
-func ContainerEndpoint(db *sql.DB) (string, error) {
-	var cfg struct {
-		Endpoint string `json:"endpoint"`
-	}
-	if err := ContainerSettings(db, &cfg); err != nil {
-		return "", err
-	}
+func (cfg endpointSettings) validate() error {
 	path, local := strings.CutPrefix(cfg.Endpoint, "unix://")
 	if !local || !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r?#%") {
-		return "", errors.New("需要规范的本机 unix:// Docker endpoint")
+		return errors.New("需要规范的本机 unix:// Docker endpoint")
+	}
+	return nil
+}
+
+func ContainerEndpoint(db *sql.DB) (string, error) {
+	return readContainerEndpoint(db.QueryRow(readSettings))
+}
+
+func containerEndpointTx(tx *sql.Tx) (string, error) {
+	return readContainerEndpoint(tx.QueryRow(readSettings))
+}
+
+func readContainerEndpoint(row *sql.Row) (string, error) {
+	var cfg endpointSettings
+	if err := decodeContainerSettings(row, &cfg); err != nil {
+		return "", err
+	}
+	if err := cfg.validate(); err != nil {
+		return "", err
 	}
 	return cfg.Endpoint, nil
 }

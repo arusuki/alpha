@@ -92,11 +92,44 @@ func (d *Database) BackupDatabase(destination string) error {
 	return dir.Sync()
 }
 
-// UpgradeDatabase uses the same transaction as normal startup, but never creates
+// DatabaseTarget binds the service's file checks to the identity in the migration transaction.
+type DatabaseTarget struct {
+	Role       string
+	CheckFiles func(directory, role, instanceID string) error
+}
+
+// PrepareStartup inspects an existing database read-only. Startup may initialize an
+// empty directory, while standalone upgrades must always require an existing one.
+func (target DatabaseTarget) PrepareStartup(directory string) error {
+	db, err := OpenExistingDatabase(directory, true)
+	if os.IsNotExist(err) {
+		if target.CheckFiles != nil {
+			return target.CheckFiles(directory, target.Role, "")
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer db.SQL.Close()
+	version, role, err := db.DatabaseState()
+	if err != nil {
+		return err
+	}
+	if role != target.Role {
+		return fmt.Errorf("data directory belongs to %s, cannot start %s; use a new data directory", role, target.Role)
+	}
+	if version == DatabaseVersion {
+		return nil
+	}
+	return target.Upgrade(directory, nil, nil)
+}
+
+// Upgrade uses the same transaction as normal startup, but never creates
 // a database. A supplied lock can be inherited by a release's migration process.
 // beforeCommit validates the release deployment while database changes can
 // still be rolled back. Database-only maintenance passes nil.
-func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() error) error {
+func (target DatabaseTarget) Upgrade(directory string, lock *os.File, beforeCommit func() error) error {
 	db, err := OpenExistingDatabase(directory, false)
 	if err != nil {
 		return err
@@ -105,7 +138,7 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 	if lock == nil {
 		lock, err = db.LockService()
 		if err != nil {
-			return err
+			return fmt.Errorf("database upgrade requires the service to be stopped: %w", err)
 		}
 		defer lock.Close()
 	} else {
@@ -125,7 +158,7 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 		}
 	}
 	return db.Transaction(func(tx *sql.Tx) error {
-		if err := upgradeDatabase(tx, db.Directory, role); err != nil {
+		if err := target.upgradeDatabase(tx, db.Directory); err != nil {
 			return err
 		}
 		if beforeCommit != nil {
@@ -135,7 +168,7 @@ func UpgradeDatabase(directory, role string, lock *os.File, beforeCommit func() 
 	})
 }
 
-func upgradeDatabase(tx *sql.Tx, directory, role string) error {
+func (target DatabaseTarget) upgradeDatabase(tx *sql.Tx, directory string) error {
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
@@ -148,14 +181,19 @@ func upgradeDatabase(tx *sql.Tx, directory, role string) error {
 	if err != nil {
 		return err
 	}
-	if role != current {
-		return fmt.Errorf("data directory belongs to %s, not %s", current, role)
+	if target.Role != current {
+		return fmt.Errorf("data directory belongs to %s, not %s", current, target.Role)
+	}
+	if target.CheckFiles != nil {
+		if err := target.CheckFiles(directory, current, instanceID); err != nil {
+			return err
+		}
 	}
 	if len(plan) == 0 {
 		return nil
 	}
 	for _, step := range plan {
-		if err = step.apply(tx, directory, role, instanceID); err != nil {
+		if err = step.apply(tx, directory, current, instanceID); err != nil {
 			return fmt.Errorf("database upgrade %d → %d failed; existing data preserved: %w", step.From, step.To, err)
 		}
 	}

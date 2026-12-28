@@ -37,20 +37,22 @@ func New(directory, role, id string) (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings := updater.SettingsStore{Directory: directory, Role: role, InstanceID: id}
+	files, err := settings.Read()
+	if err != nil {
+		return nil, err
+	}
+	if files.Settings == nil {
+		files.Settings = &updater.UpdateState{Revision: 1, Config: Config{Command: filepath.Join(filepath.Dir(exe), "alpha-updater"), Repo: "arusuki/alpha"}}
+		if err = files.Settings.Config.Validate(role); err != nil {
+			return nil, err
+		}
+	}
 	m := &Manager{
-		store:      stateStore{directory: directory, role: role, id: id, executable: exe},
-		deliveries: deliveryStore{directory: directory},
-		retry:      retrySchedule{directory: directory},
+		store:      stateStore{directory: directory, role: role, id: id, executable: exe, settings: settings, state: *files.Settings},
+		deliveries: deliveryStore{directory: directory, journal: files.Deliveries},
+		retry:      retrySchedule{directory: directory, journal: files.Retry},
 		Requested:  make(chan struct{}, 1),
-	}
-	if err = m.store.load(); err != nil {
-		return nil, err
-	}
-	if err = m.retry.load(); err != nil {
-		return nil, err
-	}
-	if err = m.deliveries.load(); err != nil {
-		return nil, err
 	}
 	if err = m.store.clearCompletedError(); err != nil {
 		return nil, fmt.Errorf("清理更新失败标记: %w", err)
@@ -62,7 +64,7 @@ func (m *Manager) Settings() any {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.store.state.Config
-	c.Proxy = c.publicProxy()
+	c.Proxy = publicProxy(c)
 	c.HasSecret = c.WebhookSecret != ""
 	c.WebhookSecret = ""
 	c.HasGitHubToken = c.GitHubToken != ""

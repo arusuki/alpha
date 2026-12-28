@@ -1,10 +1,7 @@
 package updates
 
 import (
-	"encoding/json"
-	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -13,39 +10,10 @@ import (
 	"project-alpha/internal/updater"
 )
 
-// This journal covers preparation only. Attempted and the service receipt guard
-// the separate, irreversible handoff to the installer.
-type preparationRetry struct {
-	Format       int       `json:"format"`
-	Repo         string    `json:"repo"`
-	Tag          string    `json:"tag"`
-	ServicesOnly bool      `json:"services_only"`
-	Attempts     int       `json:"attempts"`
-	Next         time.Time `json:"next"`
-}
-
-const maxPreparationAttempts = 3
-
 type retrySchedule struct {
 	directory string
-	journal   preparationRetry
+	journal   updater.PreparationRetry
 	timer     *time.Timer
-}
-
-func (m *retrySchedule) load() error {
-	raw, err := os.ReadFile(filepath.Join(m.directory, "update-retry.json"))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var retry preparationRetry
-	if json.Unmarshal(raw, &retry) != nil || retry.Format != 1 || !repoPattern.MatchString(retry.Repo) || updater.ValidateTag(retry.Tag) != nil || retry.Attempts < 1 || retry.Attempts > maxPreparationAttempts || retry.Next.IsZero() {
-		return fmt.Errorf("invalid update retry journal; use a new data directory")
-	}
-	m.journal = retry
-	return nil
 }
 
 func (m *retrySchedule) stop() {
@@ -55,7 +23,7 @@ func (m *retrySchedule) stop() {
 	}
 }
 
-func (r *retrySchedule) persist(next preparationRetry) error {
+func (r *retrySchedule) persist(next updater.PreparationRetry) error {
 	delay := time.Minute
 	if next.Attempts > 1 {
 		delay = 5 * time.Minute
@@ -72,9 +40,9 @@ func (r *retrySchedule) persist(next preparationRetry) error {
 func (r *retrySchedule) begin(plan updater.ServicePlan) (bool, time.Duration, error) {
 	next := r.journal
 	if next.Repo != plan.Repo || next.Tag != plan.Tag || next.ServicesOnly != plan.ServicesOnly {
-		next = preparationRetry{Format: 1, Repo: plan.Repo, Tag: plan.Tag, ServicesOnly: plan.ServicesOnly}
+		next = updater.PreparationRetry{Format: 1, Repo: plan.Repo, Tag: plan.Tag, ServicesOnly: plan.ServicesOnly}
 	}
-	if next.Attempts >= maxPreparationAttempts {
+	if next.Attempts >= updater.MaxPreparationAttempts {
 		return false, 0, nil
 	}
 	if delay := time.Until(next.Next); delay > 0 {
@@ -90,7 +58,7 @@ func (r *retrySchedule) begin(plan updater.ServicePlan) (bool, time.Duration, er
 // A slow failed download starts a new backoff at completion.
 func (r *retrySchedule) backoff(plan updater.ServicePlan) bool {
 	retry := r.journal
-	if retry.Tag != plan.Tag || retry.Repo != plan.Repo || retry.Attempts == 0 || retry.Attempts >= maxPreparationAttempts {
+	if retry.Tag != plan.Tag || retry.Repo != plan.Repo || retry.Attempts == 0 || retry.Attempts >= updater.MaxPreparationAttempts {
 		return true
 	}
 	if err := r.persist(retry); err != nil {

@@ -243,6 +243,7 @@ def check_gpu_map(page):
     data['nodes'].append(extra)
     data['online'] = 2
     page.evaluate('ClusterUI.refresh()')
+    expect(page.locator('.node-service-status').last).to_have_text('1 运行 · 2 未知')
     check_gpu_hover_poll(page, service)
     idle = page.locator('[data-highlight="idle"]')
     expect(idle.locator('strong')).to_have_text('2')
@@ -303,6 +304,18 @@ try:
         expect(page.locator('#clusterOwners')).to_have_text('1')
         expect(page.locator('#clusterUnassigned')).to_have_text('18')
         expect(page.locator('.node-metrics strong').nth(1)).to_have_text('1')
+        health = page.locator('.node-service-status')
+        expect(health).to_have_text('状态未知')
+        expect(health).to_have_attribute('data-health', 'unknown')
+        node['inventory']['services'] = [dict(name=k, state='unknown')
+                                         for k in ('tetragon', 'dram-bw', 'rootless-docker')]
+        page.evaluate('ClusterUI.refresh()')
+        expect(health).to_have_text('状态未知')
+        for service in node['inventory']['services']:
+            service['state'] = 'missing'
+        page.evaluate('ClusterUI.refresh()')
+        expect(health).to_have_text('0 / 3 运行')
+        expect(health).to_have_attribute('data-health', 'partial')
         toggle = page.locator('.node-toggle')
         expect(page.locator('.node-extra')).to_be_hidden()
         expect(page.locator('[data-remove-node]')).to_be_hidden()

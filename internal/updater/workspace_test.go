@@ -2,7 +2,6 @@ package updater
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"io"
 	"os"
@@ -10,8 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"project-alpha/internal/platform"
 )
 
 func TestWorkspaceImagePreparation(t *testing.T) {
@@ -146,9 +143,8 @@ func TestWorkspaceSocketPinnedThroughMigration(t *testing.T) {
 	if _, err = planContainers(t.Context(), db, stage, noDeployedServices, io.Discard, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Transaction(func(tx *sql.Tx) error {
-		return platform.SetContainerSettings(tx, `{"endpoint":"unix:///changed.sock"}`)
-	}); err != nil {
+	// Simulate an external change to the historical database before migration.
+	if _, err = db.SQL.Exec(`UPDATE container_settings SET value='{"endpoint":"unix:///changed.sock"}' WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
 	never := func(context.Context, string, []string, []byte) ([]byte, error) {

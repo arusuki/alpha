@@ -241,7 +241,10 @@ func TestMissingOrDamagedKeyDoesNotOverwriteCredentials(t *testing.T) {
 	if s.Revision != 2 || stillEncrypted != ciphertext {
 		t.Fatal("broken credential was overwritten")
 	}
-	if err = os.WriteFile(keypath, key, 0o644); err != nil {
+	if err = os.WriteFile(keypath, key, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(keypath, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = p.h.decrypt(ciphertext)

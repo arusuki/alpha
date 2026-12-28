@@ -70,7 +70,10 @@ class Handler(NodeHandler):
             if urlsplit(request_path).path!=PROXY_PATH+'/api/gpu/overview':
                 return self.respond(dict(error='接口不存在，请先选择节点'),404)
             if mode=='error':return self.respond(dict(error='节点离线'),503)
-            data=overview(parse_qs(urlsplit(self.path).query));data['history']['from']=data['history'].pop('from_')
+            query=parse_qs(urlsplit(self.path).query)
+            if mode=='clock' and 'end' in query and float(query['end'][0])<server_time-72*3600:
+                return self.respond(dict(error='无效的 GPU 时间参数: end'),400)
+            data=overview(query);data['history']['from']=data['history'].pop('from_')
             return self.respond(data)
         self.serve_asset()
 
@@ -135,6 +138,41 @@ def check_clock(browser,zone,skew,oldest,last_minute):
     for _ in range(4):change(page.locator('#gpuZoomIn').click)
     assert pan.input_value()==pan.get_attribute('max')=='71.625'
     assert page.locator('#gpuResolution').inner_text().startswith(pan.get_attribute('aria-valuetext'))
+    page.close()
+
+
+def check_expiring_window(browser):
+    global server_time
+    page=browser.new_page()
+    def set_clock():
+        page.clock.set_fixed_time(datetime.fromtimestamp(server_time+7200,tz=timezone.utc))
+    def change(action):
+        with page.expect_response(lambda r:'/api/gpu/overview?' in r.url) as result:
+            action()
+        page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
+        return result.value
+    set_clock()
+    page.goto(f'http://127.0.0.1:{server.server_port}{NODE_PATH}#gpus')
+    page.wait_for_selector('.gpu-card')
+    change(page.locator('[data-gpu-hours="1"]').click)
+    for _ in range(2):
+        change(page.locator('#gpuZoomIn').click)
+    change(lambda:page.locator('#gpuPan').press('Home'))
+    page.locator('#platformNav [data-page="dashboard"]').click()
+    server_time+=1200
+    set_clock()
+    start=len(calls)
+    result=change(page.locator('#platformNav [data-page="gpus"]').click)
+    assert result.status==200 and len(calls)==start+1
+    assert float(parse_qs(urlsplit(result.url).query)['end'][0])==server_time-71.75*3600
+    assert page.locator('#gpuLive').get_attribute('aria-pressed')=='false'
+    # A server-side clock jump cannot be inferred from the elapsed client time.
+    server_time+=1200
+    start=len(calls)
+    result=change(page.locator('#gpuRefresh').click)
+    assert result.status==400 and len(calls)==start+2 and 'end=' not in calls[-1]
+    assert page.locator('#gpuLive').get_attribute('aria-pressed')=='true'
+    assert page.locator('#gpuStatus').get_attribute('data-error')=='false'
     page.close()
 
 
@@ -391,6 +429,7 @@ with sync_playwright() as p:
     mode='clock'
     check_clock(browser,'Asia/Shanghai',2,'12/24 04:00','12/27 03:59')
     check_clock(browser,'UTC',-2,'12/23 20:00','12/26 19:59')
+    check_expiring_window(browser)
     browser.close()
 server.shutdown()
 print('GPU browser checks passed; screenshots:',screenshot,'/tmp/project-alpha-gpu-mobile.png')

@@ -90,13 +90,20 @@ func (h dockerClient) inspect(ctx context.Context, endpoint, ref string) (inspec
 	return containerorigin.ParseInspection(out, ref)
 }
 
-func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
+func (h dockerClient) verifyDaemon(ctx context.Context, r Record) error {
 	daemon, err := h.daemon(ctx, r.Endpoint)
 	if err != nil {
-		return inspection{}, err
+		return err
 	}
 	if daemon != r.Daemon {
-		return inspection{}, fmt.Errorf("Docker daemon 身份改变，拒绝操作容器 %s", r.Name)
+		return fmt.Errorf("Docker daemon 身份改变，拒绝操作容器 %s", r.Name)
+	}
+	return nil
+}
+
+func (h dockerClient) verify(ctx context.Context, r Record) (inspection, error) {
+	if err := h.verifyDaemon(ctx, r); err != nil {
+		return inspection{}, err
 	}
 	c, err := h.inspect(ctx, r.Endpoint, r.ID)
 	if err != nil {

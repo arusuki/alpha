@@ -36,7 +36,8 @@ function renderPermissions(){
   const p=containerView.permissions;if(!p)return;
   $('containerPermissionAccount').textContent=`worker 运行账号：${p.username}（UID ${p.uid}）。检查使用节点已保存的配置；修改目录后请先保存。`;
   $('containerGroupStatus').textContent=p.uid===0?'当前以 root 运行，无需加入 docker 组；建议使用普通服务账号。':p.group_error||(!p.group_member?'账号尚未加入 docker 组。':p.restart_required?'账号已加入 docker 组，当前进程尚未生效；请重启 worker 后重新检查。':'账号已加入 docker 组，当前进程已生效。');
-  $('containerDirectoryStatus').textContent=`${p.base_dir}：${p.directory_writable?'可写，已验证创建和删除临时目录。':p.directory_error}`;
+  const directory=p.directory_writable?'可写，已验证创建和删除临时目录。':p.directory_error;
+  $('containerDirectoryStatus').textContent=directory.includes(p.base_dir)?directory:`${p.base_dir}：${directory}`;
   const repeated=p.docker_error&&p.docker_error===containerView.data?.error;
   const docker=p.docker_available?'连接正常':repeated?'连接异常，详见列表上方提示':p.docker_error;
   $('containerDockerStatus').textContent=`Docker ${p.endpoint}：${docker}。Docker 组成员身份与实际连接结果分别检查。`;
@@ -227,6 +228,7 @@ async function containerTask(fn){
   const generation=platform.generation;
   containerView.busy=true;
   containerControls();
+  $('containersStatus').textContent='';
   $('containersError').textContent='';
   $('containerActionError').textContent='';
   $('containerPermissionError').textContent='';

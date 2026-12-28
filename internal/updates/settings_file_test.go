@@ -26,11 +26,11 @@ func TestRegistryCredentialsPersistOnlyAsBoundCiphertext(t *testing.T) {
 	if err := m.ApplyGitHubToken("shared-token"); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(m.store.filename())
+	raw, err := os.ReadFile(m.store.settings.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var file settingsFile
+	var file updater.SettingsFile
 	if err := json.Unmarshal(raw, &file); err != nil || file.Format != 2 {
 		t.Fatal("invalid settings", err)
 	}
@@ -73,7 +73,7 @@ func TestRegistryCredentialsPersistOnlyAsBoundCiphertext(t *testing.T) {
 		c.Proxy = "https://other:replacement@localhost:7890"
 		c.WebhookSecret = secretFixture + "2"
 	})
-	if restarted.store.sealed.ProxyCiphertext == file.ProxyCiphertext || restarted.store.sealed.WebhookSecretCiphertext == file.WebhookSecretCiphertext {
+	if restarted.store.settings.Sealed.ProxyCiphertext == file.ProxyCiphertext || restarted.store.settings.Sealed.WebhookSecretCiphertext == file.WebhookSecretCiphertext {
 		t.Fatal("credentials did not rotate")
 	}
 	configure(t, restarted, func(c *Config) {
@@ -81,11 +81,11 @@ func TestRegistryCredentialsPersistOnlyAsBoundCiphertext(t *testing.T) {
 		c.ClearSecret = true
 		c.Proxy = ""
 	})
-	if restarted.store.sealed.ProxyCiphertext != "" || restarted.store.sealed.WebhookSecretCiphertext != "" || restarted.GitHubToken() != "shared-token" {
+	if restarted.store.settings.Sealed.ProxyCiphertext != "" || restarted.store.settings.Sealed.WebhookSecretCiphertext != "" || restarted.GitHubToken() != "shared-token" {
 		t.Fatal("selective credential clear failed")
 	}
 	file.WebhookSecretCiphertext, file.ProxyCiphertext = file.ProxyCiphertext, file.WebhookSecretCiphertext
-	if err := updater.WriteJSON(m.store.filename(), file); err != nil {
+	if err := updater.WriteJSON(m.store.settings.Path(), file); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := New(m.store.directory, m.store.role, m.store.id); err == nil || !strings.Contains(err.Error(), "decrypt") {
@@ -98,7 +98,7 @@ func TestSettingsRejectOldFormatAndPlaintextWithoutRewriting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			m := manager(t, "registry")
 			config := map[string]any{"command": "/alpha-updater", "repo": "arusuki/alpha"}
-			format := settingsFormat
+			format := updater.SettingsFormat
 			if name == "old-format" {
 				format = 1
 			} else {
@@ -108,14 +108,14 @@ func TestSettingsRejectOldFormatAndPlaintextWithoutRewriting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(m.store.filename(), raw, 0o600); err != nil {
+			if err = os.WriteFile(m.store.settings.Path(), raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			_, err = New(m.store.directory, m.store.role, m.store.id)
 			if err == nil || !strings.Contains(err.Error(), "new data directory") || strings.Contains(err.Error(), "private-value") {
 				t.Fatal("invalid settings accepted or leaked", err)
 			}
-			if after, err := os.ReadFile(m.store.filename()); err != nil || !bytes.Equal(after, raw) {
+			if after, err := os.ReadFile(m.store.settings.Path()); err != nil || !bytes.Equal(after, raw) {
 				t.Fatal("invalid settings overwritten", err)
 			}
 		})
@@ -134,8 +134,8 @@ func TestProxyAndWebhookCannotReplaceMissingOrDamagedKey(t *testing.T) {
 						c.WebhookSecret = secretFixture
 					}
 				})
-				path := filepath.Join(m.store.directory, credentialsKeyFile)
-				before, err := os.ReadFile(m.store.filename())
+				path := filepath.Join(m.store.directory, updater.CredentialsKeyFile)
+				before, err := os.ReadFile(m.store.settings.Path())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -168,7 +168,7 @@ func TestProxyAndWebhookCannotReplaceMissingOrDamagedKey(t *testing.T) {
 				if err := m.ApplyGitHubToken("new-token"); err == nil {
 					t.Fatal("new token replaced existing key")
 				}
-				after, err := os.ReadFile(m.store.filename())
+				after, err := os.ReadFile(m.store.settings.Path())
 				if err != nil || !bytes.Equal(before, after) || m.store.state.Config != original {
 					t.Fatal("modified stored or in-memory settings", err)
 				}

@@ -1,6 +1,6 @@
 'use strict';
 (()=>{
-const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,opening:false,unavailableTarget:null,filter:'all',nodesHTML:'',expandedNodes:new Set(),shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
+const state={data:null,refreshFailed:false,epoch:0,pending:null,editing:null,removing:null,busy:false,unavailableTarget:null,filter:'all',nodesHTML:'',expandedNodes:new Set(),shareSequence:0,reconnecting:new Set(),reconnectErrors:new Map()};
 const admin=()=>platform.user?.role==='admin';
 const nodeAvailable=n=>n.online&&(n.kind==='registry'||!!n.inventory);
 const allocations=directoryPager('allocation',renderAllocations,$('allocationRows'));
@@ -162,11 +162,12 @@ function nodeServices(n){
   const services=n.inventory?.services||[];
   const names={tetragon:'Tetragon','dram-bw':'DRAM 带宽','rootless-docker':'Rootless Docker'};
   const labels={...containerStates,missing:'未部署'};
-  let running=0;
+  let running=0,unknown=0;
   const details=Object.entries(names).map(([key,name])=>{
     const service=services.find(s=>s.name===key);
     const status=unavailable?'unknown':service?.state||'unknown';
     if(status==='running')running++;
+    if(status==='unknown')unknown++;
     const detail=unavailable||service?.detail||'';
     return `<div class="node-service" data-service="${key}" data-state="${esc(status)}">
       <strong>${name}</strong><span>${esc(labels[status]||status)}</span>
@@ -175,8 +176,8 @@ function nodeServices(n){
     </div>`;
   }).join('');
   const total=Object.keys(names).length;
-  const health=unavailable?'unknown':running===total?'ready':'partial';
-  const count=unavailable?'状态未知':`${running} / ${total} 运行`;
+  const health=unknown===total?'unknown':running===total?'ready':'partial';
+  const count=unknown===total?'状态未知':unknown?`${running} 运行 · ${unknown} 未知`:`${running} / ${total} 运行`;
   const label=`<span class="node-service-status" data-health="${health}">${count}</span>`;
   return {
     summary:`<div class="node-service-health"><span class="node-mobile-label">服务</span>${admin()?nodeLink(n,'services',label,'管理服务'):label}</div>`,
@@ -784,21 +785,35 @@ function connected(){
   if($('nodeUnavailableDialog').open)$('nodeUnavailableDialog').close();
   state.unavailableTarget=null;
 }
+let probe;
+function cancelProbe(){
+  if(!probe)return;
+  probe.abort();
+  probe=null;
+  $('nodeUnavailableRetry').disabled=false;
+}
 async function connectNode(node,href){
-  if(state.opening)return;
-  const epoch=state.epoch;state.opening=true;$('nodeUnavailableRetry').disabled=true;
+  cancelProbe();
+  const controller=new AbortController();
+  probe=controller;
+  $('nodeUnavailableRetry').disabled=true;
   try{
     // Offline status is only the last observation; always probe again on demand.
-    await api(`/api/cluster/nodes/${node.id}/api/state`,{signal:AbortSignal.timeout(12000)});
-    if(epoch!==state.epoch)return;
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(12000)]);
+    await api(`/api/cluster/nodes/${node.id}/api/state`,{signal});
+    if(probe!==controller)return;
     saveAllocationReturn(href);
     window.location.href=href;
-  }catch(error){if(epoch===state.epoch&&platform.user)unavailable(error.name==='TimeoutError'?'节点连接超时，请稍后重试。':error.message,node.name,{node,href});}
-  finally{if(epoch===state.epoch){state.opening=false;$('nodeUnavailableRetry').disabled=false;}}
+  }catch(error){
+    if(probe===controller)unavailable(error.name==='TimeoutError'?'节点连接超时，请稍后重试。':error.message,node.name,{node,href});
+  }finally{
+    if(probe===controller){probe=null;$('nodeUnavailableRetry').disabled=false;}
+  }
 }
 async function openNode(event){
   const link=event.target.closest('[data-open-node]');if(!link)return;
   event.preventDefault();
+  if(link.hasAttribute('aria-busy'))return;
   if(link.hasAttribute('data-node-gpu')&&event.detail&&matchMedia('(pointer:coarse), (max-width:850px)').matches){
     link.focus({preventScroll:true});
     return;
@@ -808,20 +823,23 @@ async function openNode(event){
   try{await connectNode(node,link.href);}finally{link.removeAttribute('aria-busy');}
 }
 async function retryNode(){
-  if(state.opening)return;
+  if($('nodeUnavailableRetry').disabled)return;
   if(!platform.nodeID){
     const target=state.unavailableTarget;
     if(target)await connectNode(target.node,target.href);
     return;
   }
-  const epoch=state.epoch;state.opening=true;$('nodeUnavailableRetry').disabled=true;
+  const epoch=state.epoch;$('nodeUnavailableRetry').disabled=true;
   try{await syncState();if(epoch===state.epoch)showPage(platform.page,false);}
   catch(error){if(epoch===state.epoch&&platform.user)unavailable(error.message);}
-  finally{if(epoch===state.epoch){state.opening=false;$('nodeUnavailableRetry').disabled=false;}}
+  finally{if(epoch===state.epoch)$('nodeUnavailableRetry').disabled=false;}
 }
-window.ClusterUI={configure,refresh,unavailable,connected,reset(){
+window.ClusterUI={configure,refresh,unavailable,connected,
+ open(){cancelProbe();return refresh();},
+ leave:cancelProbe,
+ reset(){
   state.epoch++;
-  state.opening=false;
+  cancelProbe();
   state.unavailableTarget=null;
   $('nodeUnavailableRetry').disabled=false;
   state.data=null;
@@ -847,7 +865,8 @@ window.ClusterUI={configure,refresh,unavailable,connected,reset(){
   $('clusterNodes').innerHTML='<p class="cluster-empty">正在读取节点…</p>';$('nodeContextStatus').textContent='';
 }};
 $('nodeUnavailableRetry').addEventListener('click',retryNode);
-$('nodeUnavailableClose').addEventListener('click',()=>$('nodeUnavailableDialog').close());
+$('nodeUnavailableDialog').addEventListener('cancel',cancelProbe);
+$('nodeUnavailableClose').addEventListener('click',()=>{cancelProbe();$('nodeUnavailableDialog').close();});
 $('clusterNodes').addEventListener('click',openNode);
 $('allocationUnassignedJump').addEventListener('click',()=>{
   $('allocationSearch').value='';

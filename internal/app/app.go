@@ -26,6 +26,7 @@ import (
 	"project-alpha/internal/process"
 	"project-alpha/internal/registry"
 	"project-alpha/internal/storage"
+	"project-alpha/internal/updater"
 	"project-alpha/internal/updates"
 
 	web "project-alpha/dist"
@@ -170,6 +171,9 @@ func (cfg *serviceConfig) loadCredentials(workerFile, registryFile, passwordFile
 }
 
 func openServiceDatabase(directory, mode string) (*platform.Database, error) {
+	if err := updater.ServiceDatabase(mode).PrepareStartup(directory); err != nil {
+		return nil, err
+	}
 	return platform.OpenDatabase(directory, func(tx *sql.Tx) error {
 		switch mode {
 		case "worker":

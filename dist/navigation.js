@@ -24,13 +24,14 @@ const headings={
     processes:['PROCESS MANAGEMENT','进程管理','查看进程树和所属容器。'],
     settings:['WORKSPACE / SETTINGS','设置','管理工作台账号和权限。']
   };
-function showPage(page,navigate=true) {
+function showPage(page,navigate=true,historyState=null) {
   if(!platform.user || !Object.hasOwn(headings,page))return;
   if(['services','update-settings','mihomo','bastion','interconnect','members'].includes(page) && platform.user.role!=='admin')return;
   const central=['cluster','allocations','bastion','interconnect','members','update-settings','mihomo','settings'].includes(page);
   if(platform.nodeID&&central){window.location.href='/#'+page;return;}
   if(!platform.nodeID&&!central)return;
   const changed=platform.page!==page;
+  if(changed)message('');
   platform.page=page;
   $('console').dataset.page=page;
   const storage=page==='overview';
@@ -40,7 +41,11 @@ function showPage(page,navigate=true) {
   document.querySelectorAll('.platform-page').forEach(el=>el.hidden=el.id!==`page-${page}`);
   document.querySelectorAll('.platform-nav [data-page]').forEach(el=>{const active=el.dataset.page===(storage?'overview':page);el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});
   Motion.select($('platformNav'));
-  if(navigate && changed){window.history?.pushState(null,'','#'+page);window.scrollTo?.({top:0,behavior:'instant'});$(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});}
+  if(navigate && changed){
+    window.history?.pushState(historyState,'','#'+page);
+    window.scrollTo?.({top:0,behavior:'instant'});
+    $(page==='cluster'?'clusterTitle':page==='interconnect'?'linkTitle':'pageTitle').focus?.({preventScroll:true});
+  }
   if(changed && ['overview','dashboard'].includes(page) && platform.poll)syncState().catch(e=>message(e.message));
   activatePage(page);
 }
@@ -50,7 +55,7 @@ function activatePage(page) {
     if(name===page)module?.open?.();
     else module?.leave?.();
   }
-  if(['cluster','allocations'].includes(page))window.ClusterUI?.refresh();
+  if(page==='allocations')window.ClusterUI?.refresh();
 }
 window.addEventListener('popstate',()=>showPage(window.location.hash.slice(1)||(!platform.nodeID?'cluster':'dashboard'),false));
 return showPage;

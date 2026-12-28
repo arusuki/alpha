@@ -22,13 +22,6 @@ type usageDir struct {
 	ready, dead   bool
 }
 
-func (n *usageDir) root() *usageDir {
-	for n.parent != nil {
-		n = n.parent
-	}
-	return n
-}
-
 func (n *usageDir) location() tallyPath {
 	var local [16]string
 	parts := local[:0]

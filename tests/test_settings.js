@@ -26,7 +26,7 @@ const actions={
   '<unknown>':'&lt;unknown&gt;'
 };
 const sandbox=vm.createContext({
-  window:{},$:element,platform:{user:{username:'admin',role:'admin'}},dateTime:String,
+  window:{},$:element,act:fn=>fn(),platform:{user:{username:'admin',role:'admin'}},dateTime:String,
   api:async path=>{
     if(path==='/api/users')accountLoads++;
     return {users:[],events:Object.keys(actions).map(action=>({action}))};

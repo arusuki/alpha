@@ -92,11 +92,18 @@ func ImportManaged(tx *sql.Tx, r ManagedContainer) error {
 }
 
 func SaveManaged(tx *sql.Tx, r ManagedContainer, actor string) error {
+	endpoint, err := containerEndpointTx(tx)
+	if err != nil {
+		return err
+	}
+	if endpoint != r.Endpoint {
+		return fmt.Errorf("Docker endpoint 已变化，请重新核对后登记容器")
+	}
 	if err := SetContainerOwner(tx, r.ID, r.Owner); err != nil {
 		return err
 	}
 	raw, _ := json.Marshal(r.Spec)
-	_, err := tx.Exec("INSERT INTO container_records(id,endpoint,daemon,name,spec,fingerprint,origin,gate,initialized,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", r.ID, r.Endpoint, r.Daemon, r.Name, string(raw), r.Fingerprint, r.Origin, r.Gate, r.Initialized, Now())
+	_, err = tx.Exec("INSERT INTO container_records(id,endpoint,daemon,name,spec,fingerprint,origin,gate,initialized,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)", r.ID, r.Endpoint, r.Daemon, r.Name, string(raw), r.Fingerprint, r.Origin, r.Gate, r.Initialized, Now())
 	if err != nil {
 		return err
 	}

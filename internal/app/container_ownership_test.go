@@ -16,9 +16,13 @@ func TestOwnershipCannotBypassSingleContainerOrClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.SQL.Close()
+	endpoint, err := platform.ContainerEndpoint(db.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	put := func(id, name, owner string) error {
 		return db.Transaction(func(tx *sql.Tx) error {
-			return platform.SaveManaged(tx, platform.ManagedContainer{ID: id, Name: name, Endpoint: "unix:///test.sock", Daemon: "daemon", Owner: owner, Origin: "adopt", Fingerprint: "fp", Initialized: true}, "admin")
+			return platform.SaveManaged(tx, platform.ManagedContainer{ID: id, Name: name, Endpoint: endpoint, Daemon: "daemon", Owner: owner, Origin: "adopt", Fingerprint: "fp", Initialized: true}, "admin")
 		})
 	}
 	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
