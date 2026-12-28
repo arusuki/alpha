@@ -12,6 +12,9 @@ shared_token = ''
 token_committed = threading.Event()
 delivery = threading.Event()
 delivery.set()
+poll_started = threading.Event()
+poll_release = threading.Event()
+poll_release.set()
 offline = False
 compute = dict(id=worker, name='计算节点', kind='worker', url='http://10.0.0.11:8766', online=False)
 
@@ -38,6 +41,11 @@ class Handler(BrowserHandler):
             if offline:
                 return self.respond(dict(error='节点暂时离线'), 503)
             config = configs[self.path.split('/')[3]]
+            if self.path == f'/api/updates/{worker}/health' and not poll_release.is_set() and not poll_started.is_set():
+                stale = copy.deepcopy(config['health'])
+                poll_started.set()
+                poll_release.wait(15)
+                return self.respond(stale)
             return self.respond(config['health'] if self.path.endswith('/health') else config)
         self.serve_asset()
 
@@ -238,12 +246,21 @@ try:
         configs[worker]['health'].update(update_state='failed', error='节点运维容器启动检查失败')
         page.locator('#updateReload').click()
         expect(page.locator('#updateFailure')).to_have_text('节点运维容器启动检查失败')
-        # The rejected request and the stored health report may carry the same error.
+        # A slow periodic read must neither block nor overwrite the newer post-action report.
         failure_text = '更新器不存在或不可执行'
-        configs[worker]['health']['error'] = failure_text
         page.route(f'**/api/updates/{worker}/update',
                    lambda r: r.fulfill(status=400, json=dict(error=failure_text)), times=1)
-        page.locator('#updateNow').click()
+        poll_release.clear()
+        try:
+            page.evaluate('() => { window.oldPoll = UpdatesUI.refreshHealth(); }')
+            expect(page.locator('#updateNow')).to_be_enabled()
+            assert poll_started.wait(5)
+            configs[worker]['health']['error'] = failure_text
+            page.locator('#updateNow').click()
+            expect(page.locator('#updateFailure')).to_have_text(failure_text)
+        finally:
+            poll_release.set()
+        page.evaluate('window.oldPoll')
         expect(page.locator('#updateFailure')).to_have_text(failure_text)
         expect(page.locator('#updateError')).to_be_empty()
         expect(page.locator('#updateStatus')).to_be_empty()

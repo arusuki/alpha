@@ -1,6 +1,6 @@
 'use strict';
 (()=>{
-let epoch=0,tokenEpoch=0,revision=null,tokenRevision=null,busy=false,reopen=false,refreshing=false,lastState='';
+let epoch=0,tokenEpoch=0,revision=null,tokenRevision=null,busy=false,reopen=false,healthEpoch=null,lastState='';
 let loading=false,loadingToken=false;
 const admin=()=>platform.user?.role==='admin';
 const target=()=>$('updateTarget').value;
@@ -70,11 +70,11 @@ function clearTarget(){
  $('updateStatus').textContent='';
 }
 async function refreshHealth(){
- if(!admin()||busy||loading||refreshing||platform.page!=='update-settings'||!target())return;
- const seq=epoch;refreshing=true;
+ if(!admin()||busy||loading||healthEpoch===epoch||platform.page!=='update-settings'||!target())return;
+ const seq=epoch;healthEpoch=seq;
  try{const h=await api(endpoint('health'));if(seq===epoch&&!busy&&platform.page==='update-settings'){renderHealth(h);if(revision===null)await load();}}
  catch(e){if(seq===epoch&&!busy&&platform.page==='update-settings')$('updateConnectionError').textContent=`暂时无法读取目标节点的更新状态：${e.message}。已有报告保留，恢复通信后自动刷新。`;}
- finally{refreshing=false;}
+ finally{if(healthEpoch===seq)healthEpoch=null;}
 }
 async function load(){
  if(!admin()||busy||!target())return;
@@ -169,7 +169,7 @@ $('updateTokenForm').addEventListener('submit',async e=>{
 });
 $('updateNow').addEventListener('click',async()=>{
  if(!admin()||locked()||revision===null)return;
- const seq=epoch;
+ const seq=++epoch;
  busy=true;
  fields();
  $('updateError').textContent='';
