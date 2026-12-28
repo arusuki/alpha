@@ -204,6 +204,10 @@ def check_control_revisions(page):
     assert result.value.status == 409
     assert configs['control']['config']['automatic'] != previous
     expect(page.locator('#updateError')).to_contain_text('重新载入')
+    configs['control']['health']['update_state'] = 'completed'
+    page.evaluate('UpdatesUI.refreshHealth()')
+    expect(page.locator('#updateHealth')).to_contain_text('上次更新完成')
+    expect(page.locator('#updateError')).to_contain_text('重新载入')
     page.locator('#updateReload').click()
     expect(save).to_be_enabled()
     assert page.locator('#updateAutomatic').is_checked() != previous

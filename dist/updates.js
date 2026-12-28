@@ -1,7 +1,7 @@
 'use strict';
 (()=>{
 let epoch=0,tokenEpoch=0,revision=null,tokenRevision=null,busy=false,reopen=false,healthEpoch=null,lastState='';
-let loading=false,loadingToken=false;
+let loading=false,loadingToken=false,updateAttempt=false;
 const admin=()=>platform.user?.role==='admin';
 const target=()=>$('updateTarget').value;
 const endpoint=action=>`/api/updates/${target()}/${action}`;
@@ -40,7 +40,7 @@ function renderHealth(h){
  $('updateHealth').textContent=`${h.mode} · ${h.version} · ${health} · ${states[h.update_state]||h.update_state}`;
  $('updateRelease').textContent=h.release?`最近通知：${h.release.tag} · ${h.release.repo} · ${new Date(h.release.published_at).toLocaleString()}`:'尚未收到 release 通知';
  $('updateFailure').textContent=h.update_state==='failed'?(h.error||h.result?.error||'更新失败，请检查日志'):(h.workspace_error||'');
- if($('updateFailure').textContent&&$('updateError').textContent===$('updateFailure').textContent)$('updateError').textContent='';
+ if(updateAttempt&&$('updateFailure').textContent&&$('updateError').textContent===$('updateFailure').textContent)$('updateError').textContent='';
  $('updateDeliveryError').textContent=h.delivery_error?`版本通知失败：${h.delivery_error}`:'';
  $('updateConnectionError').textContent='';
  const recovery=h.update_state==='failed'?h.recovery:null;
@@ -51,7 +51,7 @@ function renderHealth(h){
  $('updatePendingPath').hidden=!recovery?.required;
  $('updatePendingPath').textContent=recovery?.required?`需要先完成人工恢复，请检查：${recovery.pending_path}`:'';
  if(h.update_state!==lastState&&['failed','completed','verifying'].includes(h.update_state))$('updateStatus').textContent='';
- if(h.update_state!==lastState&&h.update_state==='completed')$('updateError').textContent='';
+ if(updateAttempt&&h.update_state!==lastState&&h.update_state==='completed')$('updateError').textContent='';
  lastState=h.update_state;
  if(h.pending_deliveries)$('updateRelease').textContent+=` · ${h.pending_deliveries} 条通知等待下游确认`;
 }
@@ -62,6 +62,7 @@ function clearHealth(){
 function clearTarget(){
  revision=null;
  loading=false;
+ updateAttempt=false;
  clearHealth();
  $('updateSettingsForm').reset();
  $('updateWebhook').hidden=true;
@@ -130,6 +131,7 @@ $('updateSettingsForm').addEventListener('submit',async e=>{
  e.preventDefault();if(!admin()||locked()||revision===null)return;
  const seq=epoch,sent=revision;
  busy=true;
+ updateAttempt=false;
  fields();
  $('updateError').textContent='';
  $('updateStatus').textContent='';
@@ -171,6 +173,7 @@ $('updateNow').addEventListener('click',async()=>{
  if(!admin()||locked()||revision===null)return;
  const seq=++epoch;
  busy=true;
+ updateAttempt=true;
  fields();
  $('updateError').textContent='';
  $('updateStatus').textContent='';
