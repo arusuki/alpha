@@ -10,8 +10,27 @@ import (
 	"strings"
 	"testing"
 
+	"project-alpha/internal/nodecatalog"
 	"project-alpha/internal/platform"
 )
+
+func migratedNodeToken(t *testing.T, db *platform.Database, id, original string) string {
+	t.Helper()
+	instance, err := db.CheckMode("control")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := db.SQL.QueryRow("SELECT token FROM cluster_nodes WHERE id=?", id).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	catalog := nodecatalog.Catalog{DB: db.SQL, Directory: db.Directory, InstanceID: instance}
+	node, err := catalog.Get(id)
+	if err != nil || node.Token != original || !strings.HasPrefix(stored, "v1:") || strings.Contains(stored, original) {
+		t.Fatal("node token was not preserved under encryption", id, err)
+	}
+	return stored
+}
 
 func TestRetainedDatabaseUpgrades(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "alpha-updater")
@@ -24,7 +43,7 @@ func TestRetainedDatabaseUpgrades(t *testing.T) {
 						db := databaseAtVersion(t, role, version)
 						if role == "control" {
 							if _, err := db.SQL.Exec(`INSERT INTO member_invitations VALUES('kept-invite','code-hash','cipher','cohort',10,1,0,'admin',123);
-INSERT INTO cluster_nodes VALUES('worker','kept-worker','http://worker','token',1,'worker','10.0.0.1');
+INSERT INTO cluster_nodes VALUES('worker','kept-worker','http://worker','legacy-worker-token-before-migration',1,'worker','10.0.0.1');
 INSERT INTO member_node_resources VALUES('kept-member','worker','ready','kept-container','workspace',2222,'',123,'create','');
 INSERT INTO member_cli_sync VALUES('kept-member','worker','pending','',1,2);
 INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"node_ids":[]}');INSERT INTO invitation_node_permissions VALUES('kept-invite','{"all_nodes":true,"node_ids":[]}');`); err != nil {
@@ -64,6 +83,9 @@ INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"nod
 						} else {
 							if err != nil {
 								t.Fatal(err)
+							}
+							for _, node := range before["cluster_nodes"] {
+								node["token"] = migratedNodeToken(t, db, node["id"].(string), node["token"].(string))
 							}
 							if err = runScheduledMigration(t, binary, entry, role, db); err != nil {
 								t.Fatal("repeat", err)

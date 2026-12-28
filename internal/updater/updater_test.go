@@ -226,6 +226,7 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 					}
 				}
 				if role == "control" {
+					migratedNodeToken(t, db, "node", "node-token")
 					var choices, password string
 					if e := db.SQL.QueryRow("SELECT registration_containers,password_ciphertext FROM members WHERE id='member'").Scan(&choices, &password); e != nil || !strings.Contains(choices, "node") || password != "password-ciphertext" {
 						t.Fatal("lost registration", choices, password, e)
@@ -245,6 +246,12 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 				}
 				defer backup.Close()
 				assertVersion(t, &platform.Database{SQL: backup}, fixtureSchema)
+				if role == "control" {
+					var token string
+					if err := backup.QueryRow("SELECT token FROM cluster_nodes WHERE id='node'").Scan(&token); err != nil || token != "node-token" {
+						t.Fatal("pre-upgrade backup changed the original node token", err)
+					}
+				}
 			}
 			got, err := executableVersion(context.Background(), filepath.Join(dir, binaries(role)[0].destination), "project-alpha")
 			if err != nil || got != "v0.6.0" {
@@ -289,13 +296,14 @@ func TestReleaseUpdatePreservesRoleData(t *testing.T) {
 }
 
 func TestRejectedUpdatesPreserveFiles(t *testing.T) {
-	for _, scenario := range []string{"check", "running", "wrong-role", "checksum", "pending", "unsupported"} {
+	for _, scenario := range []string{"check", "running", "wrong-role", "checksum", "pending", "unsupported", "future-schema"} {
 		t.Run(scenario, func(t *testing.T) {
 			db := oldDatabase(t, "worker")
 			dir := t.TempDir()
 			original := script("project-alpha", "v0.5.4")
 			writeFile(t, filepath.Join(dir, "project-alpha"), original)
 			o := options{role: "auto", directory: db.Directory, binDir: dir}
+			wantVersion := fixtureSchema
 			switch scenario {
 			case "check":
 				o.check = true
@@ -307,8 +315,12 @@ func TestRejectedUpdatesPreserveFiles(t *testing.T) {
 				defer lock.Close()
 			case "wrong-role":
 				o.role = "control"
-			case "unsupported":
-				if _, err := db.SQL.Exec("PRAGMA user_version=37"); err != nil {
+			case "unsupported", "future-schema":
+				wantVersion = 37
+				if scenario == "future-schema" {
+					wantVersion = platform.DatabaseVersion + 1
+				}
+				if _, err := db.SQL.Exec(fmt.Sprintf("PRAGMA user_version=%d", wantVersion)); err != nil {
 					t.Fatal(err)
 				}
 			case "pending":
@@ -327,9 +339,7 @@ func TestRejectedUpdatesPreserveFiles(t *testing.T) {
 			} else if err == nil {
 				t.Fatal("expected rejection")
 			}
-			wantVersion := fixtureSchema
-			if scenario == "unsupported" {
-				wantVersion = 37
+			if wantVersion != fixtureSchema {
 				if err == nil || !strings.Contains(err.Error(), "unsupported database version") {
 					t.Fatalf("expected explicit unsupported version error: %v", err)
 				}
