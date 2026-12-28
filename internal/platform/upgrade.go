@@ -98,26 +98,32 @@ type DatabaseTarget struct {
 	CheckFiles func(directory, role, instanceID string) error
 }
 
-// PrepareStartup inspects an existing database read-only. Startup may initialize an
-// empty directory, while standalone upgrades must always require an existing one.
+// SQLite may need to roll back an interrupted write before the first read.
+// Only startup can retry initialization of an empty database.
 func (target DatabaseTarget) PrepareStartup(directory string) error {
-	db, err := OpenExistingDatabase(directory, true)
-	if os.IsNotExist(err) {
+	db, err := OpenExistingDatabase(directory, false)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var version int
+	var populated bool
+	if db != nil {
+		defer db.SQL.Close()
+		if err := db.SQL.QueryRow("SELECT user_version, EXISTS (SELECT 1 FROM sqlite_master) FROM pragma_user_version").Scan(&version, &populated); err != nil {
+			return err
+		}
+	}
+	if version == 0 && !populated {
 		if target.CheckFiles != nil {
 			return target.CheckFiles(directory, target.Role, "")
 		}
 		return nil
 	}
-	if err != nil {
+	if _, err := databaseUpgradePlan(version); err != nil {
 		return err
 	}
-	defer db.SQL.Close()
-	version, role, err := db.DatabaseState()
-	if err != nil {
+	if _, err := db.CheckMode(target.Role); err != nil {
 		return err
-	}
-	if role != target.Role {
-		return fmt.Errorf("data directory belongs to %s, cannot start %s; use a new data directory", role, target.Role)
 	}
 	if version == DatabaseVersion {
 		return nil

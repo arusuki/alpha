@@ -147,3 +147,80 @@ func TestStartupChecksServiceLockBeforeWriteTransaction(t *testing.T) {
 	}
 	running.Close()
 }
+
+func TestStartupRetriesOnlyAnEmptyInitialization(t *testing.T) {
+	dir := t.TempDir()
+	interrupted := errors.New("interrupted initialization")
+	if _, err := OpenDatabase(dir, func(*sql.Tx) error { return interrupted }); !errors.Is(err, interrupted) {
+		t.Fatal(err)
+	}
+	target := DatabaseTarget{Role: "worker"}
+	if err := target.Upgrade(dir, nil, nil); err == nil || !strings.Contains(err.Error(), "unsupported database version 0") {
+		t.Fatal("updater accepted an empty database", err)
+	}
+	target.CheckFiles = func(directory, role, id string) error {
+		if directory != dir || role != "worker" || id != "" {
+			t.Fatal(directory, role, id)
+		}
+		return interrupted
+	}
+	if err := target.PrepareStartup(dir); !errors.Is(err, interrupted) {
+		t.Fatal("empty database bypassed file checks", err)
+	}
+	target.CheckFiles = nil
+	if err := target.PrepareStartup(dir); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenDatabase(dir, func(tx *sql.Tx) error { return InitializeIdentity(tx, "worker") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	id, err := db.CheckMode("worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL.Exec("PRAGMA user_version=0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.PrepareStartup(dir); err == nil || !strings.Contains(err.Error(), "unsupported database version 0") {
+		t.Fatal("startup accepted a populated unversioned database", err)
+	}
+	if current, err := db.CheckMode("worker"); err != nil || current != id {
+		t.Fatal("rejected database was modified", err)
+	}
+}
+
+func TestStartupRecoversRollbackJournal(t *testing.T) {
+	db, err := OpenDatabase(t.TempDir(), func(tx *sql.Tx) error { return InitializeIdentity(tx, "worker") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.SQL.Close()
+	if _, err := db.SQL.Exec("PRAGMA journal_mode=DELETE; PRAGMA cache_size=2"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.SQL.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("UPDATE service_identity SET mode='control'; INSERT INTO audit(at,actor,action,detail) VALUES(0,'test','uncommitted',zeroblob(131072))"); err != nil {
+		t.Fatal(err)
+	}
+	// Copy the spilled pages and journal while the transaction is still open.
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(db.Directory)); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "platform.sqlite3-journal")
+	if info, err := os.Stat(journal); err != nil || info.Size() <= 512 {
+		t.Fatal("missing rollback journal", err)
+	}
+	if err := (DatabaseTarget{Role: "worker"}).PrepareStartup(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(journal); !os.IsNotExist(err) {
+		t.Fatal("journal was not recovered", err)
+	}
+}

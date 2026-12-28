@@ -181,6 +181,36 @@ func TestVanishedBrowserPageRestoresFoldedLink(t *testing.T) {
 	}
 }
 
+func TestFailedFoldedDirectoryKeepsOneLinkCredit(t *testing.T) {
+	a := newTally()
+	a.start([]diskResource{{path: "/work", alias: "/mnt/work", id: "a"}})
+	root := a.roots["/work"]
+	a.update(root, tallySample{Dirs: map[string]uint64{"x": 1, "y": 2}})
+	links := map[fileKey]int64{{1, 91}: 4096}
+	a.update(root.children["x"], tallySample{Direct: 512, Links: links})
+	a.update(root.children["y"], tallySample{Links: links})
+	idx := newMountIndex()
+	refreshTestPage(idx, "", diskStat{Name: "x", Kind: "directory", Inode: 1}, diskStat{Name: "y", Kind: "directory", Inode: 2})
+	check := func(x, y int64, errors int) {
+		t.Helper()
+		idx.rollup(root)
+		tree := idx.tree
+		if root.bytes != 4608 || tree.root.total != root.bytes || tree.find("x").total != x || tree.find("y").total != y || tree.root.errors != errors {
+			t.Fatalf("physical=%d browser=%d x=%d y=%d errors=%d", root.bytes, tree.root.total, tree.find("x").total, tree.find("y").total, tree.root.errors)
+		}
+	}
+	check(4608, 0, 0)
+	idx.refresh(&scanJob{path: "x"}, tallySample{Issue: scanAccess})
+	a.update(root.children["x"], tallySample{Issue: scanAccess})
+	check(4608, 0, 1)
+	refreshTestPage(idx, "y", diskStat{Name: ".", Kind: "directory", Inode: 2}, diskStat{Name: "link", Kind: "file", Device: 1, Inode: 91, Bytes: 4096})
+	check(512, 4096, 1)
+	refreshTestPage(idx, "y", diskStat{Name: ".", Kind: "directory", Inode: 2})
+	check(4608, 0, 1)
+	refreshTestPage(idx, "x", diskStat{Name: ".", Kind: "directory", Inode: 1, Bytes: 512}, diskStat{Name: "link", Kind: "file", Device: 1, Inode: 91, Bytes: 4096})
+	check(4608, 0, 0)
+}
+
 func TestScanIssuesAndPathBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

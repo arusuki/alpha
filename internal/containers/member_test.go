@@ -2,7 +2,9 @@ package containers
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -18,7 +20,11 @@ import (
 const memberKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
 
 func memberCall(h *Handler, method, id string) (int, string) {
-	raw, _ := json.Marshal(map[string]string{"mode": "create", "username": "bob", "ssh_public_key": memberKey, "password": "Member-password-123"})
+	return memberCallAs(h, method, id, "bob")
+}
+
+func memberCallAs(h *Handler, method, id, username string) (int, string) {
+	raw, _ := json.Marshal(map[string]string{"mode": "create", "username": username, "ssh_public_key": memberKey, "password": "Member-password-123"})
 	return call(h, method, "/api/containers/members/"+id, string(raw), admin)
 }
 
@@ -449,6 +455,61 @@ func TestPendingMemberPlanPinsDockerEndpoint(t *testing.T) {
 			save(original, 200)
 			if cfg, err := loadConfig(h.db); err != nil || cfg != original {
 				t.Fatal("could not repair endpoint drift", cfg, err)
+			}
+		})
+	}
+}
+
+func TestEndpointDriftRemainsRepairable(t *testing.T) {
+	for _, existing := range []string{"pending", "managed"} {
+		t.Run(existing, func(t *testing.T) {
+			h, f, original := fixture(t)
+			f.absent = true
+			want := 200
+			if existing == "pending" {
+				f.failAction, want = "create", 409
+			}
+			if code, body := memberCall(h, "PUT", strings.Repeat("1", 32)); code != want {
+				t.Fatal(code, body)
+			}
+			inFlight := strings.Repeat("2", 32)
+			if err := h.db.ReserveMemberSlot(inFlight, "carol", "create", ""); err != nil {
+				t.Fatal(err)
+			}
+			other := original
+			other.Endpoint = "unix:///run/other.sock"
+			if _, err := h.db.SQL.Exec("UPDATE container_settings SET value=?", httpapi.JSONText(other)); err != nil {
+				t.Fatal(err)
+			}
+			f.calls, f.failAction = nil, ""
+			newID := strings.Repeat("3", 32)
+			if code, body := memberCallAs(h, "PUT", newID, "dave"); code != 409 || !strings.Contains(body, "endpoint") {
+				t.Fatal("reserved a new member on a conflicting endpoint", code, body)
+			}
+			if code, body := call(h, "POST", "/api/containers", `{"name":"trial","owner":"erin"}`, admin); code != 409 || !strings.Contains(body, "endpoint") {
+				t.Fatal("attempted admin creation on a conflicting endpoint", code, body)
+			}
+			if _, err := platform.MemberPlan(h.db.SQL, newID); !errors.Is(err, sql.ErrNoRows) || len(f.calls) != 0 {
+				t.Fatal("preflight left a slot or contacted Docker", err, f.calls)
+			}
+			change := platform.AdoptionChange{Username: "dave", Previous: strings.Repeat("d", 64), Mode: "create"}
+			if code, body := call(h, "POST", httpapi.MemberContainerPrefix+newID+"/reselect", httpapi.JSONText(change), admin); code != 409 || !strings.Contains(body, "endpoint") {
+				t.Fatal("reselected creation on a conflicting endpoint", code, body)
+			}
+			if _, err := platform.MemberPlan(h.db.SQL, newID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("failed reselection left a slot", err)
+			}
+			// An in-flight request must also be rejected at each write.
+			plan := memberPlan{Endpoint: other.Endpoint, Request: CreateRequest{MemberID: inFlight, Owner: "carol", Name: "alpha-" + inFlight}}
+			if err := saveMemberPlan(h.db, "", plan); err == nil || !strings.Contains(err.Error(), "endpoint") {
+				t.Fatal("saved conflicting plan", err)
+			}
+			record := Record{ID: strings.Repeat("b", 64), Name: "trial", Owner: "erin", Endpoint: other.Endpoint}
+			if err := saveManaged(h.db, record, "admin", ""); err == nil || !strings.Contains(err.Error(), "endpoint") {
+				t.Fatal("saved conflicting container", err)
+			}
+			if code, body := call(h, "PUT", "/api/containers/settings", httpapi.JSONText(original), admin); code != 200 {
+				t.Fatal("cannot restore original endpoint", code, body)
 			}
 		})
 	}

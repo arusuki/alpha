@@ -1,6 +1,7 @@
 """Update settings navigation, remote targeting, secrets and error feedback."""
 import copy
 import json
+import threading
 from browser_support import BrowserHandler, launch_options, start_server
 from playwright.sync_api import sync_playwright, expect
 
@@ -8,6 +9,9 @@ node = 'e' * 32
 worker = 'f' * 32
 writes = []
 shared_token = ''
+token_committed = threading.Event()
+delivery = threading.Event()
+delivery.set()
 offline = False
 compute = dict(id=worker, name='计算节点', kind='worker', url='http://10.0.0.11:8766', online=False)
 
@@ -47,6 +51,8 @@ class Handler(BrowserHandler):
                 return self.respond(dict(error='设置已修改，请重新载入'), 409)
             shared_token = '' if data['clear'] else data['token'] or shared_token
             configs['control']['revision'] += 1
+            token_committed.set()
+            delivery.wait(10)
             return self.respond(dict(settings=token_settings(), pending_nodes=[]))
         target = self.path.split('/')[3]
         writes.append((target, copy.deepcopy(data)))
@@ -120,23 +126,79 @@ def check_worker_shortcut(page):
     page.locator('#updateReload').click()
     expect(health).to_contain_text('worker')
     # A write for the previous target must finish before a new shortcut is loaded.
+    previous = configs[node]['health'].copy()
+    configs[node]['health'].update(update_state='failed', error='注册入口更新失败',
+                                   recovery=dict(command='alpha-updater --role registry', log_path='/registry/update.log'))
     target.select_option(node)
     expect(health).to_contain_text('registry')
+    expect(page.locator('#updateRecovery')).to_be_visible()
     held = []
     page.route(f'**/api/updates/{node}/settings', lambda route: held.append(route), times=1)
     page.get_by_role('button', name='保存更新设置', exact=True).click()
     expect(target).to_be_disabled()
     open_worker()
     expect(page.locator('#updateNow')).to_be_disabled()
+    expect(target).to_have_value('')
+    expect(health).to_be_empty()
+    expect(page.locator('#updateRecovery')).to_be_hidden()
+    expect(page.locator('#updateRetryCommand')).to_have_value('')
+    expect(page.locator('#updateStatus')).to_contain_text('等待')
     held[0].continue_()
     expect(health).to_contain_text('worker')
     expect(target).to_have_value(worker)
     assert [w[0] for w in writes] == [f'/api/updates/{worker}/update', node]
+    configs[node]['health'] = previous
     cluster.click()
     page.locator('#platformNav [data-page="update-settings"]').click()
     expect(health).to_contain_text('control')
     expect(target).to_have_value('control')
     assert page.url.endswith('#update-settings')
+
+
+def check_control_revisions(page):
+    save = page.get_by_role('button', name='保存更新设置', exact=True)
+    token = page.get_by_role('button', name='保存统一 Token', exact=True)
+    for path, ready in [('github-token', '#updateHealth'), ('control/settings', '#updateTokenState')]:
+        held = []
+        page.route('**/api/updates/' + path, lambda r: held.append(r), times=1)
+        with page.expect_request('**/api/updates/' + path):
+            page.locator('#updateReload').click()
+        expect(page.locator(ready)).not_to_be_empty()
+        expect(save).to_be_disabled()
+        expect(token).to_be_disabled()
+        held[0].continue_()
+        expect(save).to_be_enabled()
+        expect(token).to_be_enabled()
+
+    # The token response reads the current revision after delivery to the nodes.
+    previous = page.locator('#updateAutomatic').is_checked()
+    token_committed.clear()
+    delivery.clear()
+    other = page.context.new_page()
+    try:
+        page.locator('#updateToken').fill('concurrent-fixture')
+        token.click()
+        assert token_committed.wait(5)
+        other.goto(page.url)
+        expect(other.locator('#updateAutomatic')).to_be_enabled()
+        expect(other.locator('#updateAutomatic')).to_be_checked(checked=previous)
+        other.locator('#updateAutomatic').set_checked(not previous)
+        other.get_by_role('button', name='保存更新设置', exact=True).click()
+        expect(other.locator('#updateStatus')).to_have_text('更新设置已保存')
+    finally:
+        delivery.set()
+        other.close()
+    expect(page.locator('#updateTokenError')).to_contain_text('重新载入')
+    expect(page.locator('#updateToken')).to_have_value('')
+    page.locator('#updateProxy').fill('http://127.0.0.1:8099')
+    with page.expect_response('**/api/updates/control/settings') as result:
+        save.click()
+    assert result.value.status == 409
+    assert configs['control']['config']['automatic'] != previous
+    expect(page.locator('#updateError')).to_contain_text('重新载入')
+    page.locator('#updateReload').click()
+    expect(save).to_be_enabled()
+    assert page.locator('#updateAutomatic').is_checked() != previous
 
 
 server = start_server(Handler)
@@ -266,6 +328,7 @@ try:
         expect(page.locator('#updateHealth')).to_contain_text('control')
         expect(page.locator('#updateRecovery')).to_be_hidden()
         expect(page.locator('#updateFailure')).to_have_text('')
+        check_control_revisions(page)
         assert not errors, errors
         browser.close()
     print('Update settings browser checks passed: target routing, settings, secrets, automatic failure reports, retry instructions, offline status, successful recovery, preserved drafts and mobile layout.')

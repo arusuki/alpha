@@ -1,11 +1,6 @@
 {
-  "base_schema": 49,
+  "base_schema": 50,
   "updates": [
-    {
-      "tag": "v0.9.0-rc1",
-      "from": 49,
-      "to": 50
-    },
     {
       "tag": "v0.9.0-rc3",
       "from": 50,
@@ -15,6 +10,11 @@
       "tag": "v0.9.0-rc4",
       "from": 51,
       "to": 53
+    },
+    {
+      "tag": "v0.9.0-rc6",
+      "from": 53,
+      "to": 55
     }
   ]
 }

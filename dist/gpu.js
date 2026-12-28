@@ -235,7 +235,8 @@ function render(){
    devices.find(d=>d.state==='busy')||devices[0];
  state.selected=selected?.uuid||null;
  const history=state.data?.history;
- root.classList.toggle('gpu-no-history',!history||!devices.length&&!history.series.length);
+ const hasHistory=history&&(history.since!=null||history.series.length||history.users.length);
+ root.classList.toggle('gpu-no-history',!devices.length&&!hasHistory&&state.end===null);
  $('gpuProcesses').parentElement.hidden=!selected&&!history?.users.length;
  const {gpuSelect,trace}=document.activeElement?.dataset||{},previous=probe;
  renderHistory(devices,stale);
@@ -260,7 +261,7 @@ function renderHistory(devices,stale){
  const byID=new Map(h.series.map(s=>[s.uuid,s]));
  const charts=devices.map(d=>chart(byID.get(d.uuid)||{uuid:d.uuid,name:d.name,points:[]},h,d,stale));
  h.series.filter(s=>!devices.some(d=>d.uuid===s.uuid)).forEach(s=>charts.push(chart(s,h)));
- replace('gpuCharts',charts.join('')||'<p class="gpu-no-data">还没有 GPU 历史记录。</p>');
+ replace('gpuCharts',charts.join('')||'<p class="gpu-no-data">此时间段没有 GPU 历史记录。</p>');
  $('gpuTicks').classList.toggle('with-date',h.to-h.from>=86400);
  const stamp=t=>h.to-h.from>=86400?timestamp(t):new Date(t*1000).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
  replace('gpuTicks',Array.from({length:5},(_,i)=>`<time>${stamp(h.from+(h.to-h.from)*i/4)}</time>`).join(''));

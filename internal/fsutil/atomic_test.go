@@ -129,3 +129,32 @@ func TestWriteAtomicSyncValidatesBeforeReplacing(t *testing.T) {
 		t.Fatal(string(data), err)
 	}
 }
+
+func TestSyncedWritesRequireAnOpenableDirectoryBeforePublication(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings")
+	if err := WritePrivate(path, []byte("original")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0o700)
+	if f, err := os.Open(dir); err == nil {
+		f.Close()
+		t.Skip("directory read permission is not enforced for this account")
+	}
+	if err := WritePrivateSync(path, []byte("replacement")); !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "original" {
+		t.Fatal("unconfirmed write replaced the original", err)
+	}
+	other := filepath.Join(dir, "new")
+	if err := CreatePrivateExclusive(other, []byte("replacement")); !errors.Is(err, os.ErrPermission) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Fatal("unconfirmed create published a file", err)
+	}
+}

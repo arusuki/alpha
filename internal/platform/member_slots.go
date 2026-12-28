@@ -13,12 +13,16 @@ func MemberPlan(db *sql.DB, id string) (string, error) {
 	return raw, err
 }
 
-func SaveMemberPlan(db *sql.DB, id, owner, previous, raw string) error {
-	return requireSlotUpdate(db.Exec(`UPDATE member_container_slots SET plan=?
+func SaveMemberPlan(tx *sql.Tx, id, owner, previous, raw string) error {
+	endpoint, err := creationEndpoint(tx)
+	if err != nil {
+		return err
+	}
+	return requireSlotUpdate(tx.Exec(`UPDATE member_container_slots SET plan=?
  WHERE member_id=? AND username=? AND deleted=0 AND mode='create' AND container_id='' AND plan=?
- AND json_extract(?1,'$.endpoint')=(SELECT json_extract(value,'$.endpoint') FROM container_settings WHERE id=1)
+ AND json_extract(?1,'$.endpoint')=?
  AND NOT EXISTS(SELECT 1 FROM container_records WHERE name=?)
- AND NOT EXISTS(SELECT 1 FROM owners WHERE owner=?)`, raw, id, owner, previous, "alpha-"+id, owner))
+ AND NOT EXISTS(SELECT 1 FROM owners WHERE owner=?)`, raw, id, owner, previous, endpoint, "alpha-"+id, owner))
 }
 
 func BindMemberContainer(tx *sql.Tx, id string, r ManagedContainer) error {
@@ -94,16 +98,25 @@ func (db *Database) ReserveMemberSlot(id, username, requestedMode, container str
 		if mode != requestedMode || mode == "adopt" && target != container {
 			return fmt.Errorf("已有分配计划，不能更改领养或新建选择")
 		}
-
+		if mode == "create" && target == "" {
+			_, err = creationEndpoint(tx)
+			return err
+		}
 		return nil
 	})
 }
 
-func confirmMissingClaim(tx *sql.Tx, id, username string, r ManagedContainer) error {
+type MissingMemberClaim struct {
+	Container          ManagedContainer
+	ConfiguredEndpoint string
+}
+
+func (m *MissingMemberClaim) confirm(tx *sql.Tx, id, username string) error {
 	endpoint, err := containerEndpointTx(tx)
 	if err != nil {
 		return err
 	}
+	r := m.Container
 	var claimed bool
 	err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM managed_containers c
  JOIN member_container_slots s ON s.container_id=c.id AND s.username=c.owner
@@ -113,15 +126,15 @@ func confirmMissingClaim(tx *sql.Tx, id, username string, r ManagedContainer) er
 	if err != nil {
 		return err
 	}
-	if endpoint != r.Endpoint || !claimed {
+	if endpoint != m.ConfiguredEndpoint || !claimed {
 		return fmt.Errorf("核对期间容器或分配记录已变化，请刷新后重试")
 	}
 	return nil
 }
 
-func RetireMemberSlot(tx *sql.Tx, id, username string, missing *ManagedContainer) error {
+func RetireMemberSlot(tx *sql.Tx, id, username string, missing *MissingMemberClaim) error {
 	if missing != nil {
-		if err := confirmMissingClaim(tx, id, username, *missing); err != nil {
+		if err := missing.confirm(tx, id, username); err != nil {
 			return err
 		}
 	}
@@ -169,6 +182,8 @@ func ReplaceAdoption(tx *sql.Tx, id, actor string, change AdoptionChange) error 
 		if owner != change.ExpectedOwner {
 			return fmt.Errorf("新目标容器归属已变化，请刷新后重试")
 		}
+	} else if _, err := creationEndpoint(tx); err != nil {
+		return err
 	}
 	err = requireSlotUpdate(tx.Exec(`INSERT INTO member_container_slots(member_id,username,plan,deleted,mode,container_id)
  VALUES(?,?,'',0,?,?) ON CONFLICT(member_id) DO UPDATE SET mode=excluded.mode,container_id=excluded.container_id

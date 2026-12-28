@@ -1,22 +1,38 @@
 'use strict';
 (()=>{
 let epoch=0,tokenEpoch=0,revision=null,tokenRevision=null,busy=false,reopen=false,refreshing=false,lastState='';
+let loading=false,loadingToken=false;
 const admin=()=>platform.user?.role==='admin';
 const target=()=>$('updateTarget').value;
 const endpoint=action=>`/api/updates/${target()}/${action}`;
-function fields(disabled){$('updateFields').disabled=disabled;$('updateNow').disabled=disabled;$('updateTarget').disabled=busy;$('updateReload').disabled=busy;}
+const locked=()=>busy||target()==='control'&&(loading||loadingToken);
+function fields(){
+ $('updateFields').disabled=$('updateNow').disabled=locked()||revision===null;
+ $('updateTokenFields').disabled=locked()||tokenRevision===null;
+ $('updateTarget').disabled=busy||!$('updateTarget').options.length;
+ $('updateReload').disabled=busy;
+}
+function checkRevision(sent,received){
+ if(received!==sent+1)throw Error('保存后设置已再次变化，请重新载入后核对。');
+}
 function finishWrite(){
  busy=false;
  const reload=reopen&&platform.page==='update-settings';
  reopen=false;
  if(reload)return open();
- fields(revision===null);
+ fields();
 }
-function renderToken(c){tokenRevision=c.revision;$('updateToken').value='';$('updateClearToken').checked=false;$('updateTokenState').textContent=c.has_token?'已保存统一 Token；留空保留':c.has_environment_token?'使用总控服务环境中的 Token':'尚未配置统一 Token';}
+function renderToken(c){
+ tokenRevision=c.revision;
+ $('updateTokenState').textContent=c.has_token?'已保存统一 Token；留空保留':c.has_environment_token?'使用总控服务环境中的 Token':'尚未配置统一 Token';
+}
 async function loadToken(){
  const seq=tokenEpoch;
- try{const data=await api('/api/updates/github-token');if(seq!==tokenEpoch)return;renderToken(data);$('updateTokenFields').disabled=false;}
+ loadingToken=true;
+ fields();
+ try{const data=await api('/api/updates/github-token');if(seq===tokenEpoch)renderToken(data);}
  catch(e){if(seq===tokenEpoch)$('updateTokenError').textContent=e.message;}
+ finally{if(seq===tokenEpoch){loadingToken=false;fields();}}
 }
 function renderHealth(h){
  const states={idle:'等待更新',downloading:'正在后台下载并校验',restarting:'正在停止服务并启动更新器',verifying:'等待运维容器就绪',completed:'上次更新完成',failed:'上次更新失败'};
@@ -45,7 +61,7 @@ function clearHealth(){
 }
 function clearTarget(){
  revision=null;
- fields(true);
+ loading=false;
  clearHealth();
  $('updateSettingsForm').reset();
  $('updateWebhook').hidden=true;
@@ -54,44 +70,52 @@ function clearTarget(){
  $('updateStatus').textContent='';
 }
 async function refreshHealth(){
- if(!admin()||busy||refreshing||platform.page!=='update-settings'||!target())return;
+ if(!admin()||busy||loading||refreshing||platform.page!=='update-settings'||!target())return;
  const seq=epoch;refreshing=true;
- try{const h=await api(endpoint('health'));if(seq===epoch&&platform.page==='update-settings'){renderHealth(h);if(revision===null)await load();}}
- catch(e){if(seq===epoch&&platform.page==='update-settings')$('updateConnectionError').textContent=`暂时无法读取目标节点的更新状态：${e.message}。已有报告保留，恢复通信后自动刷新。`;}
+ try{const h=await api(endpoint('health'));if(seq===epoch&&!busy&&platform.page==='update-settings'){renderHealth(h);if(revision===null)await load();}}
+ catch(e){if(seq===epoch&&!busy&&platform.page==='update-settings')$('updateConnectionError').textContent=`暂时无法读取目标节点的更新状态：${e.message}。已有报告保留，恢复通信后自动刷新。`;}
  finally{refreshing=false;}
 }
 async function load(){
  if(!admin()||busy||!target())return;
  const seq=++epoch;
  clearTarget();
+ loading=true;
+ fields();
  $('updateStatus').textContent='正在读取…';
  try{
   const data=await api(endpoint('settings'));
-  if(seq!==epoch)return;
-  revision=data.revision;const c=data.config;
+  if(seq!==epoch||reopen)return;
+  const c=data.config;
   $('updateCommand').value=c.command;$('updateProxy').value=c.http_proxy;$('updateRepo').value=c.repo;
   $('updatePrerelease').checked=c.prerelease;$('updateAutomatic').checked=c.automatic;
   $('updateSecret').value='';$('updateClearSecret').checked=false;$('updateSecretState').textContent=c.has_webhook_secret?'已保存 Secret；留空保留':'尚未启用 webhook';
   const isRegistry=data.health.mode==='registry';$('updateWebhook').hidden=!isRegistry;
   const option=$('updateTarget').selectedOptions[0];$('updateWebhookURL').value=isRegistry?(option.dataset.url||'')+data.webhook_path:'';
-  renderHealth(data.health);$('updateStatus').textContent='设置已载入';fields(false);
- }catch(e){if(seq===epoch){$('updateError').textContent=e.message;$('updateStatus').textContent='';fields(true);}}
+  renderHealth(data.health);
+  revision=data.revision;
+  $('updateStatus').textContent='设置已载入';
+ }catch(e){if(seq===epoch&&!reopen){$('updateError').textContent=e.message;$('updateStatus').textContent='';}}
+ finally{if(seq===epoch){loading=false;fields();}}
 }
 async function open(){
  if(!admin())return;
- if(busy){reopen=true;return;}
- const seq=++epoch,select=$('updateTarget');
- const route=window.location.hash.slice(1);
- const selected=route==='update-settings'?'control':route.slice(updatePrefix.length);
+ const select=$('updateTarget');
  clearTarget();
  clearToken();
  select.replaceChildren();
- select.disabled=true;
+ fields();
+ if(busy){
+  reopen=true;
+  $('updateStatus').textContent='正在等待上一次操作完成…';
+  return;
+ }
+ const seq=++epoch,route=window.location.hash.slice(1);
+ const selected=route==='update-settings'?'control':route.slice(updatePrefix.length);
  try{
   const data=await api('/api/updates/targets');if(seq!==epoch)return;
   select.innerHTML='<option value="control">control · 本机总控</option>'+data.nodes.map(n=>`<option value="${esc(n.id)}" data-url="${esc(n.url)}">${esc(n.kind)} · ${esc(n.name)}</option>`).join('');
   select.value=selected;
-  select.disabled=false;
   if(!target()){
    const missing=new Option('原目标已不存在，请重新选择','',false,true);
    missing.disabled=true;
@@ -103,21 +127,22 @@ async function open(){
  }catch(e){if(seq===epoch)$('updateError').textContent=e.message;}
 }
 $('updateSettingsForm').addEventListener('submit',async e=>{
- e.preventDefault();if(!admin()||busy||revision===null)return;
- const seq=epoch;
+ e.preventDefault();if(!admin()||locked()||revision===null)return;
+ const seq=epoch,sent=revision;
  busy=true;
- fields(true);
+ fields();
  $('updateError').textContent='';
  $('updateStatus').textContent='';
  const config={command:$('updateCommand').value.trim(),http_proxy:$('updateProxy').value.trim(),repo:$('updateRepo').value.trim(),prerelease:$('updatePrerelease').checked,automatic:$('updateAutomatic').checked,webhook_secret:$('updateSecret').value,clear_webhook_secret:$('updateClearSecret').checked};
  try{
-  const data=await api(endpoint('settings'),{method:'PUT',body:JSON.stringify({revision,config})});
-  if(seq!==epoch)return;
-  revision=data.revision;
-  if(target()==='control')tokenRevision=data.revision;
-  $('updateProxy').value=data.config.http_proxy||'';
+  const data=await api(endpoint('settings'),{method:'PUT',body:JSON.stringify({revision:sent,config})});
+  if(seq!==epoch||reopen)return;
   $('updateSecret').value='';
   $('updateClearSecret').checked=false;
+  checkRevision(sent,data.revision);
+  revision=data.revision;
+  if(target()==='control'&&tokenRevision===sent)tokenRevision=revision;
+  $('updateProxy').value=data.config.http_proxy||'';
   $('updateSecretState').textContent=data.config.has_webhook_secret?'已保存 Secret；留空保留':'尚未启用 webhook';
   $('updateStatus').textContent='更新设置已保存';
  }
@@ -125,22 +150,28 @@ $('updateSettingsForm').addEventListener('submit',async e=>{
  finally{if(seq===epoch)finishWrite();}
 });
 $('updateTokenForm').addEventListener('submit',async e=>{
- e.preventDefault();if(!admin()||busy||tokenRevision===null)return;
- const seq=epoch;busy=true;fields(true);$('updateTokenFields').disabled=true;$('updateTokenError').textContent='';
+ e.preventDefault();if(!admin()||locked()||tokenRevision===null)return;
+ const seq=epoch,sent=tokenRevision;
+ busy=true;
+ fields();
+ $('updateTokenError').textContent='';
+ $('updateTokenStatus').textContent='';
  try{
-  const data=await api('/api/updates/github-token',{method:'PUT',body:JSON.stringify({revision:tokenRevision,token:$('updateToken').value,clear:$('updateClearToken').checked})});
-  if(seq!==epoch)return;
+  const data=await api('/api/updates/github-token',{method:'PUT',body:JSON.stringify({revision:sent,token:$('updateToken').value,clear:$('updateClearToken').checked})});
+  if(seq!==epoch||reopen)return;
+  $('updateTokenForm').reset();
+  checkRevision(sent,data.settings.revision);
   renderToken(data.settings);
-  if(target()==='control'&&revision!==null)revision=data.settings.revision;
+  if(target()==='control'&&revision===sent)revision=tokenRevision;
   $('updateTokenStatus').textContent=data.pending_nodes.length?`统一 Token 已保存，${data.pending_nodes.length} 个节点待同步；恢复通信或更新前会再次下发。`:'统一 Token 已保存并下发。';
  }catch(e){if(seq===epoch)$('updateTokenError').textContent=e.message;}
- finally{if(seq===epoch){$('updateTokenFields').disabled=false;finishWrite();}}
+ finally{if(seq===epoch)finishWrite();}
 });
 $('updateNow').addEventListener('click',async()=>{
- if(!admin()||busy||revision===null)return;
+ if(!admin()||locked()||revision===null)return;
  const seq=epoch;
  busy=true;
- fields(true);
+ fields();
  $('updateError').textContent='';
  $('updateStatus').textContent='';
  try{await api(endpoint('update'),{method:'POST',body:'{}'});if(seq!==epoch)return;lastState='downloading';$('updateStatus').textContent='更新已接受，正在后台下载和校验。准备成功后服务会短暂断开并重启；下载失败不影响服务。状态将自动刷新。';}
@@ -155,12 +186,11 @@ $('updateReload').addEventListener('click',open);
 function clearToken(){
  tokenEpoch++;
  tokenRevision=null;
- $('updateToken').value='';
- $('updateClearToken').checked=false;
+ loadingToken=false;
+ $('updateTokenForm').reset();
  $('updateTokenState').textContent='';
  $('updateTokenStatus').textContent='';
  $('updateTokenError').textContent='';
- $('updateTokenFields').disabled=true;
 }
 function reset(){
  epoch++;
@@ -169,6 +199,7 @@ function reset(){
  clearTarget();
  clearToken();
  $('updateTarget').replaceChildren();
+ fields();
 }
 window.UpdatesUI={open,refreshHealth,reset};
 })();

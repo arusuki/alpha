@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,14 @@ import (
 
 	link "project-alpha/internal/interconnect"
 )
+
+//go:embed interconnect.sql
+var interconnectSchema string
+
+func initializeInterconnect(tx *sql.Tx) error {
+	_, err := tx.Exec(interconnectSchema)
+	return err
+}
 
 type linkDelivery struct {
 	Node

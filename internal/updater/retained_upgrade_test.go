@@ -1,10 +1,8 @@
 package updater
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -37,99 +35,97 @@ func TestRetainedDatabaseUpgrades(t *testing.T) {
 	writeFile(t, binary, buildTarget(t))
 	for _, entry := range []string{"--database-only", "_migrate"} {
 		for _, role := range []string{"control", "worker", "registry"} {
-			for _, version := range []int{49, 50} {
-				for _, rollback := range []bool{false, true} {
-					t.Run(fmt.Sprintf("%s/%s/%d/rollback=%v", entry, role, version, rollback), func(t *testing.T) {
-						db := databaseAtVersion(t, role, version)
-						if role == "control" {
-							if _, err := db.SQL.Exec(`INSERT INTO member_invitations VALUES('kept-invite','code-hash','cipher','cohort',10,1,0,'admin',123);
+			for _, rollback := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/%d/rollback=%v", entry, role, fixtureSchema, rollback), func(t *testing.T) {
+					db := retainedDatabase(t, role)
+					if role == "control" {
+						if _, err := db.SQL.Exec(`INSERT INTO member_invitations VALUES('kept-invite','code-hash','cipher','cohort',10,1,0,'admin',123);
 INSERT INTO cluster_nodes VALUES('worker','kept-worker','http://worker','legacy-worker-token-before-migration',1,'worker','10.0.0.1');
 INSERT INTO member_node_resources VALUES('kept-member','worker','ready','kept-container','workspace',2222,'',123,'create','');
 INSERT INTO member_cli_sync VALUES('kept-member','worker','pending','',1,2);
 INSERT INTO member_node_permissions VALUES('kept-member','{"all_nodes":true,"node_ids":[]}');INSERT INTO invitation_node_permissions VALUES('kept-invite','{"all_nodes":true,"node_ids":[]}');`); err != nil {
-								t.Fatal(err)
-							}
+							t.Fatal(err)
 						}
-						if rollback {
-							if _, err := db.SQL.Exec(`CREATE TRIGGER fail_permissions BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
-								t.Fatal(err)
-							}
+					}
+					if rollback {
+						if _, err := db.SQL.Exec(`CREATE TRIGGER fail_permissions BEFORE INSERT ON audit WHEN NEW.action='database.upgrade' BEGIN SELECT RAISE(ABORT,'injected failure'); END`); err != nil {
+							t.Fatal(err)
 						}
-						schema, err := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+					}
+					schema, err := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					before := map[string][]map[string]any{}
+					for _, row := range schema {
+						if row["type"] != "table" || row["name"] == "audit" || row["name"] == "sqlite_sequence" {
+							continue
+						}
+						name := row["name"].(string)
+						before[name], err = platform.Rows(db.SQL.Query(`SELECT * FROM "` + name + `"`))
 						if err != nil {
 							t.Fatal(err)
 						}
-						before := map[string][]map[string]any{}
-						for _, row := range schema {
-							if row["type"] != "table" || row["name"] == "audit" || row["name"] == "sqlite_sequence" {
-								continue
-							}
-							name := row["name"].(string)
-							before[name], err = platform.Rows(db.SQL.Query(`SELECT * FROM "` + name + `"`))
-							if err != nil {
-								t.Fatal(err)
-							}
+					}
+					err = runScheduledMigration(t, binary, entry, role, db)
+					if rollback {
+						if err == nil {
+							t.Fatal("failed migration exited successfully")
 						}
-						err = runScheduledMigration(t, binary, entry, role, db)
-						if rollback {
-							if err == nil {
-								t.Fatal("failed migration exited successfully")
+						assertVersion(t, db, fixtureSchema)
+						after, e := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
+						if e != nil || !reflect.DeepEqual(schema, after) {
+							t.Fatal("rollback changed schema", e)
+						}
+					} else {
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, node := range before["cluster_nodes"] {
+							node["token"] = migratedNodeToken(t, db, node["id"].(string), node["token"].(string))
+						}
+						if err = runScheduledMigration(t, binary, entry, role, db); err != nil {
+							t.Fatal("repeat", err)
+						}
+						assertVersion(t, db, platform.DatabaseVersion)
+						checkLinkSchema(t, db, role)
+						var count int
+						if err = db.SQL.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('member_node_permissions','invitation_node_permissions')").Scan(&count); err != nil {
+							t.Fatal(err)
+						}
+						if role == "control" {
+							if count != 2 {
+								t.Fatal("missing permissions schema")
 							}
-							assertVersion(t, db, version)
-							after, e := platform.Rows(db.SQL.Query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name"))
-							if e != nil || !reflect.DeepEqual(schema, after) {
-								t.Fatal("rollback changed schema", e)
-							}
-						} else {
-							if err != nil {
-								t.Fatal(err)
-							}
-							for _, node := range before["cluster_nodes"] {
-								node["token"] = migratedNodeToken(t, db, node["id"].(string), node["token"].(string))
-							}
-							if err = runScheduledMigration(t, binary, entry, role, db); err != nil {
-								t.Fatal("repeat", err)
-							}
-							assertVersion(t, db, platform.DatabaseVersion)
-							checkLinkSchema(t, db, role)
-							var count int
-							if err = db.SQL.QueryRow("SELECT count(*) FROM sqlite_master WHERE name IN ('member_node_permissions','invitation_node_permissions')").Scan(&count); err != nil {
-								t.Fatal(err)
-							}
-							if role == "control" {
-								if count != 2 {
-									t.Fatal("missing permissions schema")
+							for _, table := range []string{"member_node_permissions", "invitation_node_permissions"} {
+								var raw string
+								if err = db.SQL.QueryRow("SELECT permissions FROM " + table).Scan(&raw); err != nil || raw != `{"all_nodes":true,"node_ids":[]}` {
+									t.Fatal("existing permission not preserved", raw, err)
 								}
-								for _, table := range []string{"member_node_permissions", "invitation_node_permissions"} {
-									var raw string
-									if err = db.SQL.QueryRow("SELECT permissions FROM " + table).Scan(&raw); err != nil || raw != `{"all_nodes":true,"node_ids":[]}` {
-										t.Fatal("existing permission not preserved", raw, err)
-									}
-								}
-							} else if count != 0 {
-								t.Fatal("wrong role schema")
 							}
+						} else if count != 0 {
+							t.Fatal("wrong role schema")
 						}
-						if !rollback {
-							checkArchivedRows(t, db, before)
+					}
+					if !rollback {
+						checkArchivedRows(t, db, before)
+					}
+					for table, rows := range before {
+						if !rollback && role == "worker" {
+							table = archivedStorageTable(table)
 						}
-						for table, rows := range before {
-							if !rollback && role == "worker" {
-								table = archivedStorageTable(table)
-							}
-							after, e := platform.Rows(db.SQL.Query(`SELECT * FROM "` + table + `"`))
-							if e != nil || !reflect.DeepEqual(rows, after) {
-								t.Fatal("existing data changed", table, e)
-							}
+						after, e := platform.Rows(db.SQL.Query(`SELECT * FROM "` + table + `"`))
+						if e != nil || !reflect.DeepEqual(rows, after) {
+							t.Fatal("existing data changed", table, e)
 						}
-					})
-				}
+					}
+				})
 			}
 		}
 	}
 }
 
-func databaseAtVersion(t *testing.T, role string, version int) *platform.Database {
+func retainedDatabase(t *testing.T, role string) *platform.Database {
 	t.Helper()
 	db := populatedOldDatabase(t, role)
 	run := func(query string) {
@@ -156,29 +152,15 @@ func databaseAtVersion(t *testing.T, role string, version int) *platform.Databas
  INSERT INTO snapshot_changes VALUES('kept-scan','/kept',3);
  INSERT INTO member_cli_configs VALUES('alice','member','https://example.test','/bin/test');
  INSERT INTO container_cli_installs VALUES('kept-container','/bin/test','/tmp/kept')`)
-		if version == 50 {
-			run(fixtureSQL(t, "agent"))
-			run(`DROP INDEX idx_agent_scheduled;
+		run(fixtureSQL(t, "agent"))
+		run(`DROP INDEX idx_agent_scheduled;
  ALTER TABLE agent_sessions DROP COLUMN scheduled_job_id;
  CREATE TRIGGER agent_record_delete_guard BEFORE DELETE ON jobs
  WHEN EXISTS (SELECT 1 FROM agent_sessions WHERE snapshot_id=OLD.id) BEGIN SELECT RAISE(ABORT,'busy'); END;
  CREATE TRIGGER agent_record_deleted AFTER DELETE ON jobs BEGIN UPDATE agent_sessions SET snapshot_id=NULL WHERE snapshot_id=OLD.id; END;
  INSERT INTO agent_settings VALUES(1,'{}','cipher',3);
  INSERT INTO agent_sessions(id,user_id,title,status,created_at,updated_at,provider,model) VALUES('old','user','test','completed',123,456,'provider','model');`)
-		}
 	}
-	if version >= 50 && role == "worker" {
-		raw, e := os.ReadFile("testdata/v0.9.0-rc1/interconnect_worker.sql")
-		if e != nil {
-			t.Fatal(e)
-		}
-		run(string(raw))
-	} else if version >= 50 {
-		if err := db.Transaction(func(tx *sql.Tx) error { return platform.InstallInterconnect(tx, role) }); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run(fmt.Sprintf("PRAGMA user_version=%d", version))
 	return db
 }
 
@@ -250,7 +232,7 @@ func TestOwnerMigrationPreservesClaimsAndRejectsConflicts(t *testing.T) {
 	for _, entry := range []string{"--database-only", "_migrate"} {
 		for _, conflict := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/conflict=%t", entry, conflict), func(t *testing.T) {
-				db := databaseAtVersion(t, "worker", 50)
+				db := retainedDatabase(t, "worker")
 				if _, err := db.SQL.Exec("UPDATE managed_containers SET spec=json_set(spec,'$.network','bridge');INSERT INTO link_claims VALUES('kept-container');INSERT INTO owners VALUES('extra','bob')"); err != nil {
 					t.Fatal(err)
 				}
@@ -264,7 +246,7 @@ func TestOwnerMigrationPreservesClaimsAndRejectsConflicts(t *testing.T) {
 					if err == nil || !strings.Contains(err.Error(), "归属不一致") {
 						t.Fatalf("expected explicit ownership conflict, got %v", err)
 					}
-					assertVersion(t, db, 50)
+					assertVersion(t, db, fixtureSchema)
 					var original, assigned string
 					if err = db.SQL.QueryRow("SELECT m.owner,o.owner FROM managed_containers m JOIN owners o ON o.container_id=m.id").Scan(&original, &assigned); err != nil || original != "alice" || assigned != "carol" {
 						t.Fatal(original, assigned, err)

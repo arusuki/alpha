@@ -25,10 +25,10 @@ func workerBeforeOwnershipMerge(tx *sql.Tx) error {
 		return err
 	}
 	for _, module := range []string{
-		"v0.8.5/mihomo", "v0.8.5/containers", "v0.8.5/container_ownership", "v0.8.5/node_service_settings",
-		"v0.8.5/node_services", "v0.8.5/gpu", "v0.9.0-rc1/interconnect_worker",
+		"mihomo", "containers", "container_ownership", "node_service_settings",
+		"node_services", "gpu", "interconnect_worker",
 	} {
-		data, err := os.ReadFile(filepath.Join("../../internal/updater/testdata", module+".sql"))
+		data, err := os.ReadFile(filepath.Join("../../internal/updater/testdata/v0.9.0-rc1", module+".sql"))
 		if err != nil {
 			return err
 		}
@@ -86,13 +86,8 @@ func upgradeFixture(t *testing.T, role string, version int) *platform.Database {
  INSERT INTO member_node_resources SELECT id,'worker','ready','container','training',2222,'',123,'create','' FROM members;
  INSERT INTO member_key_sync SELECT id,'worker','pending','' FROM members;
  UPDATE member_node_permissions SET permissions='{"all_nodes":false,"node_ids":["worker"]}'`)
-		if version == oldest {
-			fixtureExec(t, db, `DROP TRIGGER link_guard_node_ip; DROP TRIGGER link_guard_node_delete;
- DROP TABLE link_endpoints; DROP TABLE link_nodes; DROP TABLE link_connections; DROP TABLE link_settings`)
-		} else {
-			fixtureExec(t, db, `INSERT INTO link_nodes(node,subnet,desired) VALUES('worker','10.240.0.0/24',1);
+		fixtureExec(t, db, `INSERT INTO link_nodes(node,subnet,desired) VALUES('worker','10.240.0.0/24',1);
  INSERT INTO link_endpoints(node,container,ip,name,owner) VALUES('worker','container','10.240.0.2','training','alice')`)
-		}
 	case "worker":
 		id := strings.Repeat("a", 64)
 		if historicalWorker {
@@ -104,12 +99,7 @@ func upgradeFixture(t *testing.T, role string, version int) *platform.Database {
 		}
 		fixtureExec(t, db, `INSERT INTO member_container_slots(member_id,username,plan,deleted) VALUES('member','alice','{}',0);
  INSERT INTO rootless_container_owners VALUES(?,?,1,'admin')`, strings.Repeat("b", 64), id)
-		if version == oldest {
-			fixtureExec(t, db, `DROP TRIGGER link_guard_owner; DROP TRIGGER link_guard_release;
- DROP TABLE link_claims; DROP TABLE link_operations; DROP TABLE link_local`)
-		} else {
-			fixtureExec(t, db, "INSERT INTO link_claims SELECT id FROM managed_containers")
-		}
+		fixtureExec(t, db, "INSERT INTO link_claims SELECT id FROM managed_containers")
 		if historicalWorker && version <= 52 {
 			seedStorage(t, db, version)
 		}
@@ -117,7 +107,7 @@ func upgradeFixture(t *testing.T, role string, version int) *platform.Database {
 		fixtureExec(t, db, `INSERT INTO registry_control VALUES(1,'control');
  INSERT INTO registry_sessions VALUES('token','invitation','csrf','resource','{}','pending-registration',0,1234567890)`)
 	}
-	if version >= oldest && version <= 50 {
+	if version == 50 {
 		fixtureExec(t, db, "DROP TABLE migration_archive")
 	}
 	fixtureExec(t, db, fmt.Sprintf("PRAGMA user_version=%d", version))

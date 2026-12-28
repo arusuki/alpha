@@ -32,9 +32,8 @@ var (
 )
 
 func (c Config) validate() error {
-	path := strings.TrimPrefix(c.Endpoint, "unix://")
-	if !strings.HasPrefix(c.Endpoint, "unix://") || !cleanPath(path) {
-		return fmt.Errorf("Docker endpoint 必须是本机 unix:// 套接字绝对路径")
+	if err := platform.ValidateContainerEndpoint(c.Endpoint); err != nil {
+		return err
 	}
 	if !cleanPath(c.BaseDir) || c.BaseDir == "/" || strings.ContainsAny(c.BaseDir, ",:") {
 		return fmt.Errorf("数据根目录必须是非根目录的规范绝对路径，且不能包含逗号或冒号")
@@ -69,9 +68,6 @@ func Initialize(tx *sql.Tx) error {
 		return err
 	}
 	if err = platform.InstallOwners(tx); err != nil {
-		return err
-	}
-	if err = platform.InstallInterconnect(tx, "worker"); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(schema); err != nil {

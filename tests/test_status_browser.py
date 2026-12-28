@@ -27,7 +27,8 @@ for index, (name, online, state) in enumerate([
                       internal_ip='10.0.0.' + str(11 + index), host='compute-one', container_count=5,
                       observed_at='', containers=[], container_id='', name='',
                       port=0, error='默认镜像不可用' if state == 'failed' else ''))
-nodes[0].update(container_id='c' * 64, name='alpha-existing', port=2222)
+nodes[0].update(container_id='c' * 64, name='alpha-existing', port=2222,
+                containers=[dict(id='c' * 64, name='alpha-existing', managed=True, state='running')])
 nodes[4]['containers'] = [dict(id='d' * 64, name='manual-alice', state='running', managed=True)]
 nodes[1]['candidates'] = [
     dict(id='f' * 64, name='pytorch-workspace', owner='legacy', claimed=False),
@@ -205,8 +206,12 @@ class Handler(BaseHTTPRequestHandler):
             node.update(state='failed', error='默认镜像不可用', mode=body['mode'], target_id=body['container_id'])
             self.send(409, dict(error='默认镜像不可用'))
             return
-        node.update(state='ready', error='', can_reselect=False, mode=body['mode'], target_id=body['container_id'], container_id='e' * 64, name='alpha-new', port=2223)
-        self.send(200, dict(member_id=member, nodes=copy.deepcopy(nodes)))
+        container_id = body['container_id'] or 'e' * 64
+        allocation = dict(node_id=node['node_id'], state='ready', error='', mode=body['mode'],
+                          target_id=body['container_id'], container_id=container_id, name='alpha-new', port=2223)
+        node.update(allocation, can_reselect=False,
+                    containers=[dict(id=container_id, name='alpha-new', managed=True, state='running')])
+        self.send(200, dict(member_id=member, nodes=[allocation]))
 
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
@@ -553,15 +558,54 @@ try:
         expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
         expect(page.locator('#sshCommands')).not_to_contain_text('可申请节点')
         expect(missing.locator('[data-reselect]')).to_have_count(0)
+        def refresh_allocation(**fields):
+            nodes[1].update(**fields)
+            with page.expect_response(url + endpoint):
+                page.locator('#refreshStatus').click()
+            expect(page.locator('#refreshStatus')).to_be_enabled()
+
+        refresh_allocation(connection_error='Docker 读取失败')
+        expect(missing).to_contain_text('原容器待核对')
+        expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
+        refresh_allocation(online=False, connection_error='节点超时', containers=[])
+        expect(missing).not_to_contain_text('2223')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
+        record = dict(id='f' * 64, name='alpha-new', managed=True, state='running')
+        refresh_allocation(online=True, connection_error='', containers=[record])
+        expect(missing).to_contain_text('2223')
+        expect(page.locator('#sshConfig')).to_contain_text('HostName 10.0.0.12')
+        expect(page.locator('#allocatedNodes')).to_have_text('3')
+        refresh_allocation(containers=[], candidates_error='候选读取失败')
+        expect(missing).to_contain_text('原容器待核对')
+        expect(missing.locator('[data-reselect]')).to_have_count(0)
+        expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')
         # Key installation can fail after the worker has claimed the target.
-        nodes[1].update(state='failed', container_id='', name='', port=0)
-        page.locator('#refreshStatus').click()
+        refresh_allocation(state='failed', container_id='', name='', port=0, candidates_error='',
+                           containers=[dict(record, state='')])
         expect(missing).to_contain_text('分配失败')
         expect(missing).not_to_contain_text('alpha-new')
         expect(page.locator('#allocatedNodes')).to_have_text('2')
-        nodes[1].update(state='ready', container_id='f' * 64, name='alpha-new', port=2223,
-                        containers=[], can_reselect=True)
-        page.locator('#refreshStatus').click()
+        # Creation can fail before either allocation ID is available.
+        pending_record = dict(record, id=nodes[0]['container_id'], state='')
+        refresh_allocation(mode='create', target_id='', containers=[pending_record])
+        expect(missing).to_contain_text('分配失败')
+        expect(missing).not_to_contain_text('alpha-new')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        refresh_allocation(connection_error='Docker 读取失败')
+        expect(missing).not_to_contain_text('alpha-new')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        refresh_allocation(online=False, connection_error='节点超时', containers=[])
+        refresh_allocation(online=True, connection_error='Docker 读取失败', containers=[pending_record])
+        expect(missing).not_to_contain_text('alpha-new')
+        expect(page.locator('#allocatedNodes')).to_have_text('2')
+        refresh_allocation(connection_error='', containers=[dict(pending_record, state='running')])
+        expect(missing).to_contain_text('alpha-new')
+        refresh_allocation(connection_error='Docker 读取失败', containers=[pending_record])
+        expect(missing).to_contain_text('已登记 · 运行状态待采集')
+        expect(page.locator('#allocatedNodes')).to_have_text('3')
+        refresh_allocation(mode='adopt', target_id='f' * 64, state='ready', container_id='f' * 64,
+                           name='alpha-new', port=2223, containers=[], can_reselect=True, connection_error='')
         expect(missing.locator('summary')).to_contain_text('重新选择')
         expect(missing).not_to_contain_text('2223')
         expect(page.locator('#sshConfig')).not_to_contain_text('HostName 10.0.0.12')

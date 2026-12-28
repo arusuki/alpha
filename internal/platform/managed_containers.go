@@ -92,7 +92,7 @@ func ImportManaged(tx *sql.Tx, r ManagedContainer) error {
 }
 
 func SaveManaged(tx *sql.Tx, r ManagedContainer, actor string) error {
-	endpoint, err := containerEndpointTx(tx)
+	endpoint, err := creationEndpoint(tx)
 	if err != nil {
 		return err
 	}

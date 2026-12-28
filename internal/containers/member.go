@@ -47,13 +47,15 @@ func loadMemberPlan(db *sql.DB, id string) (memberPlan, error) {
 	return p, err
 }
 
-func saveMemberPlan(db *sql.DB, previous string, p memberPlan) error {
+func saveMemberPlan(db *platform.Database, previous string, p memberPlan) error {
 	p.Request.Password = "" // Secrets are supplied again by control on retry.
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return err
 	}
-	return platform.SaveMemberPlan(db, p.Request.MemberID, p.Request.Owner, previous, string(raw))
+	return db.Transaction(func(tx *sql.Tx) error {
+		return platform.SaveMemberPlan(tx, p.Request.MemberID, p.Request.Owner, previous, string(raw))
+	})
 }
 
 func (h *containerLifecycle) installMemberKey(ctx context.Context, r Record, id, key string) error {
@@ -170,8 +172,8 @@ func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id,
 			if err != nil {
 				return err
 			}
-			if missing {
-				return releaseMember(h.db, id, req.Username, actor, &target)
+			if missing != nil {
+				return releaseMember(h.db, id, req.Username, actor, missing)
 			}
 		}
 	} else {
@@ -198,35 +200,42 @@ func (h *memberManager) changeAccess(ctx context.Context, req memberRequest, id,
 	return releaseMember(h.db, id, req.Username, actor, nil)
 }
 
-// Only a complete inventory from the recorded daemon can establish absence.
-func (h *memberManager) missingMemberContainer(ctx context.Context, target Record) (bool, error) {
-	endpoint, err := platform.ContainerEndpoint(h.db.SQL)
+// Settings may already have drifted. Keep them stable during the check,
+// but only the recorded daemon can establish absence.
+func (h *memberManager) missingMemberContainer(ctx context.Context, target Record) (*platform.MissingMemberClaim, error) {
+	configured, err := platform.ContainerEndpoint(h.db.SQL)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	if endpoint != target.Endpoint || !fullID.MatchString(target.ID) {
-		return false, fmt.Errorf("容器身份或 Docker endpoint 已变化，请先核对原记录")
+	if !fullID.MatchString(target.ID) {
+		return nil, fmt.Errorf("容器 ID 不完整，请先核对原记录")
+	}
+	if err := platform.ValidateContainerEndpoint(target.Endpoint); err != nil {
+		return nil, err
 	}
 	if err := h.docker.verifyDaemon(ctx, target); err != nil {
-		return false, err
+		return nil, err
 	}
-	raw, err := h.docker.run(ctx, endpoint, []string{"ps", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}, "")
+	raw, err := h.docker.run(ctx, target.Endpoint, []string{"ps", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}, "")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	for line := range strings.Lines(raw) {
 		fields := strings.Fields(line)
 		if len(fields) != 2 || !fullID.MatchString(fields[0]) {
-			return false, fmt.Errorf("Docker 容器列表缺少完整 ID 或名称，无法回收")
+			return nil, fmt.Errorf("Docker 容器列表缺少完整 ID 或名称，无法回收")
 		}
 		if fields[0] == target.ID {
-			return false, nil
+			return nil, nil
 		}
 		if fields[1] == target.Name {
-			return false, fmt.Errorf("存在同名但 ID 不同的容器 %s，请先核对", target.Name)
+			return nil, fmt.Errorf("存在同名但 ID 不同的容器 %s，请先核对", target.Name)
 		}
 	}
-	return true, h.docker.verifyDaemon(ctx, target)
+	if err := h.docker.verifyDaemon(ctx, target); err != nil {
+		return nil, err
+	}
+	return &platform.MissingMemberClaim{Container: target, ConfiguredEndpoint: configured}, nil
 }
 
 func (h *memberManager) recover(ctx context.Context, plan memberPlan, id, owner, actor string) (Record, error) {

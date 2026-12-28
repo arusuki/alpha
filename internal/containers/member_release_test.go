@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"project-alpha/internal/platform"
 )
 
 func TestMissingMemberContainerRetiresOnlyTheClaim(t *testing.T) {
@@ -72,6 +74,58 @@ func checkMemberClaim(t *testing.T, h *Handler, id, cid, wantOwner string, retir
  WHERE c.id=? AND s.member_id=?`, cid, id).Scan(&owner, &deleted)
 	if err != nil || owner != wantOwner || deleted != retired {
 		t.Fatalf("owner=%q deleted=%v err=%v", owner, deleted, err)
+	}
+}
+
+func TestMemberReleaseUsesRecordedEndpointAfterDrift(t *testing.T) {
+	for _, state := range []string{"running", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			h, f, cfg := fixture(t)
+			id := strings.Repeat("1", 32)
+			f.absent = true
+			other := *f
+			if code, body := memberCall(h, "PUT", id); code != 200 {
+				t.Fatal(code, body)
+			}
+			otherMember := strings.Repeat("2", 32)
+			other.c.ID, other.daemonID = strings.Repeat("b", 64), "daemon-b"
+			h.docker.run = other.run
+			if code, body := memberCallAs(h, "PUT", otherMember, "carol"); code != 200 {
+				t.Fatal(code, body)
+			}
+			// A retry on the original daemon used to leave records on both sockets.
+			const current = "unix:///run/other.sock"
+			if _, err := h.db.SQL.Exec(`UPDATE container_records SET endpoint=? WHERE id=?;
+ UPDATE member_container_slots SET plan=json_set(plan,'$.endpoint',?) WHERE member_id=?;
+ UPDATE container_settings SET value=json_set(value,'$.endpoint',?)`, current, other.c.ID, current, otherMember, current); err != nil {
+				t.Fatal(err)
+			}
+			if code, body := memberCallAs(h, "PUT", otherMember, "carol"); code != 200 {
+				t.Fatal("could not retrieve existing assignment on the current socket", code, body)
+			}
+			f.absent = state == "missing"
+			writes := 0
+			h.docker.run = func(ctx context.Context, endpoint string, args []string, in string) (string, error) {
+				if endpoint != cfg.Endpoint {
+					t.Fatal("contacted a different daemon", endpoint)
+				}
+				if args[0] == "exec" {
+					writes++
+				}
+				return f.run(ctx, endpoint, args, in)
+			}
+			if code, body := memberCall(h, "DELETE", id); code != 200 {
+				t.Fatal(code, body)
+			}
+			if f.absent && writes != 0 || !f.absent && writes != 1 {
+				t.Fatal("unexpected key revocations", writes)
+			}
+			checkMemberClaim(t, h, id, f.c.ID, "", true)
+			checkMemberClaim(t, h, otherMember, other.c.ID, "carol", false)
+			if endpoint, err := platform.ContainerEndpoint(h.db.SQL); err != nil || endpoint != current {
+				t.Fatal("changed the configured endpoint", endpoint, err)
+			}
+		})
 	}
 }
 

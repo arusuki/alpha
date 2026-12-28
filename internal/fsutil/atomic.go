@@ -23,12 +23,18 @@ func writeTemp(path string, data []byte, mode os.FileMode) (string, error) {
 	return f.Name(), nil
 }
 
-func syncParent(path string) error {
+// Open the directory before publishing so a permissions failure leaves the original intact.
+func publishSynced(temp, path string, exclusive bool) error {
 	dir, err := os.Open(filepath.Dir(path))
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(temp))
 	}
-	return errors.Join(dir.Sync(), dir.Close())
+	if exclusive {
+		err = errors.Join(os.Link(temp, path), os.Remove(temp))
+	} else {
+		err = publish(temp, path)
+	}
+	return errors.Join(err, dir.Sync(), dir.Close())
 }
 
 func publish(temp, path string) error {
@@ -50,10 +56,7 @@ func WriteAtomicSync(path string, data []byte, mode os.FileMode, validate func(s
 			return errors.Join(err, os.Remove(temp))
 		}
 	}
-	if err := publish(temp, path); err != nil {
-		return err
-	}
-	return syncParent(path)
+	return publishSynced(temp, path, false)
 }
 
 // WritePrivate atomically replaces a private file.
@@ -67,10 +70,11 @@ func WritePrivate(path string, data []byte) error {
 
 // WritePrivateSync also persists the rename in the containing directory.
 func WritePrivateSync(path string, data []byte) error {
-	if err := WritePrivate(path, data); err != nil {
+	temp, err := writeTemp(path, data, 0o600)
+	if err != nil {
 		return err
 	}
-	return syncParent(path)
+	return publishSynced(temp, path, false)
 }
 
 // CreatePrivateExclusive publishes a complete private file without replacing
@@ -80,10 +84,5 @@ func CreatePrivateExclusive(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	err = os.Link(temp, path)
-	cleanup := os.Remove(temp)
-	if err != nil {
-		return errors.Join(err, cleanup)
-	}
-	return errors.Join(cleanup, syncParent(path))
+	return publishSynced(temp, path, true)
 }

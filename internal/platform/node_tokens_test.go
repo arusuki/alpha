@@ -27,14 +27,14 @@ func legacyNodeDatabase(t *testing.T, role string, version int) *Database {
 	modules := []string{"platform"}
 	switch role {
 	case "control":
-		modules = append(modules, "members", "cluster")
+		modules = append(modules, "members", "cluster", "interconnect_control")
 	case "worker":
-		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners", "chat_cli_worker")
+		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners", "chat_cli_worker", "interconnect_worker")
 	case "registry":
 		modules = append(modules, "registry")
 	}
 	for _, m := range modules {
-		data, err := os.ReadFile("../updater/testdata/v0.8.5/" + m + ".sql")
+		data, err := os.ReadFile("../updater/testdata/v0.9.0-rc1/" + m + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,11 +69,9 @@ func legacyNodeDatabase(t *testing.T, role string, version int) *Database {
  INSERT INTO member_node_permissions VALUES('member','{"all_nodes":false,"node_ids":["w"]}');`); err != nil {
 			t.Fatal(err)
 		}
-		if version >= 50 {
-			if _, err := raw.Exec(`INSERT INTO link_nodes(node,subnet,desired) VALUES('w','10.240.0.0/24',1);
+		if _, err := raw.Exec(`INSERT INTO link_nodes(node,subnet,desired) VALUES('w','10.240.0.0/24',1);
  INSERT INTO link_endpoints(node,container,ip,name,owner) VALUES('w','container','10.240.0.2','name','alice');`); err != nil {
-				t.Fatal(err)
-			}
+			t.Fatal(err)
 		}
 	}
 	return db
@@ -90,7 +88,7 @@ func nodeTokens(t *testing.T, db *Database) [2]string {
 
 func TestNodeTokensUpgrade(t *testing.T) {
 	for _, role := range []string{"control", "worker", "registry"} {
-		for from := 49; from <= 54; from++ {
+		for from := 50; from <= 54; from++ {
 			t.Run(fmt.Sprintf("%s/%d", role, from), func(t *testing.T) {
 				db := legacyNodeDatabase(t, role, from)
 				var previous [2]string
@@ -139,10 +137,8 @@ func TestNodeTokensUpgrade(t *testing.T) {
  WHERE r.container_id='container' AND k.state='pending' AND n.internal_ip='10.0.0.1' AND json_extract(p.permissions,'$.node_ids[0]')=n.id)`).Scan(&ok); err != nil || !ok {
 						t.Fatal("member records", err)
 					}
-					if from >= 50 {
-						if err := db.SQL.QueryRow("SELECT EXISTS (SELECT 1 FROM link_nodes n JOIN link_endpoints e USING(node) WHERE n.node='w' AND e.ip='10.240.0.2')").Scan(&ok); err != nil || !ok {
-							t.Fatal("link records", err)
-						}
+					if err := db.SQL.QueryRow("SELECT EXISTS (SELECT 1 FROM link_nodes n JOIN link_endpoints e USING(node) WHERE n.node='w' AND e.ip='10.240.0.2')").Scan(&ok); err != nil || !ok {
+						t.Fatal("link records", err)
 					}
 				}
 			})
@@ -174,7 +170,7 @@ func TestNodeTokenMigrationRollback(t *testing.T) {
 			case "beforeCommit":
 				hook = func() error { return errors.New("deployment failed") }
 			case "tooOld", "tooNew":
-				version = 48
+				version = 49
 				if fault == "tooNew" {
 					version = DatabaseVersion + 1
 				}

@@ -253,7 +253,7 @@ func (t *diskTree) foldedBranch(root, dir *usageDir) *usageDir {
 		if n == nil || n.kind != "directory" || n.inode != d.inode {
 			return nil
 		}
-		if !n.expanded && !n.failed {
+		if !n.expanded {
 			return d
 		}
 	}
@@ -262,7 +262,8 @@ func (t *diskTree) foldedBranch(root, dir *usageDir) *usageDir {
 
 func (t *diskTree) rollup(n *diskEntry, u *usageDir, offsets map[*usageDir]int64) bool {
 	if !n.expanded {
-		if !u.ready || n.failed {
+		// A failed listing still displays this subtotal, including its link offsets.
+		if !u.ready {
 			return false
 		}
 		pending := 0

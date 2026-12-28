@@ -32,12 +32,10 @@ type databaseUpgrade struct {
 }
 
 // Consecutive versions form one chain, shared by startup and the updater.
-var databaseUpgrades = []databaseUpgrade{{49, 50}, {50, 51}, {51, 52}, {52, 53}, {53, 54}, {54, 55}}
+var databaseUpgrades = []databaseUpgrade{{50, 51}, {51, 52}, {52, 53}, {53, 54}, {54, 55}}
 
 func (step databaseUpgrade) apply(tx *sql.Tx, directory, role, instanceID string) error {
 	switch step.From {
-	case 49:
-		return InstallInterconnect(tx, role)
 	case 50:
 		return archiveRetiredFeatures(tx)
 	case 51, 52, 53:

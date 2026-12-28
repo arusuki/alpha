@@ -24,11 +24,11 @@ import (
 	"project-alpha/internal/platform"
 )
 
-const fixtureSchema = 49
+const fixtureSchema = 50
 
 func fixtureSQL(t *testing.T, module string) string {
 	t.Helper()
-	b, err := os.ReadFile("testdata/v0.8.5/" + module + ".sql")
+	b, err := os.ReadFile("testdata/v0.9.0-rc1/" + module + ".sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,9 +45,9 @@ func oldDatabase(t *testing.T, role string) *platform.Database {
 	modules := []string{"platform", "mihomo"}
 	switch role {
 	case "control":
-		modules = append(modules, "agent", "members", "bastion", "tailscale", "cluster", "assistant", "assistant_settings", "member_assistant", "chat_cli_control")
+		modules = append(modules, "agent", "members", "bastion", "tailscale", "cluster", "assistant", "assistant_settings", "member_assistant", "chat_cli_control", "interconnect_control")
 	case "worker":
-		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners", "chat_cli_worker")
+		modules = append(modules, "storage", "containers", "container_ownership", "gpu", "node_service_settings", "node_services", "rootless_owners", "chat_cli_worker", "interconnect_worker")
 	case "registry":
 		modules = append(modules, "registry")
 	}

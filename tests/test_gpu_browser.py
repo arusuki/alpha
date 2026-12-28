@@ -45,7 +45,8 @@ def overview(query):
         devices[0].update(state='idle',processes=[],process_count=0,owners=[],memory_used_mib=4,utilization=0)
     if mode=='missing':
         devices[0].update(memory_used_mib=None,memory_total_mib=None,utilization=None)
-    if mode=='clock' and end<=now-58*3600:series=[]
+    if mode in ('clock','past') and end<=now-58*3600:series=[]
+    if mode=='past':devices=[]
     if mode=='empty':devices=[];series=[]
     if mode=='eight':
         for i in range(4,8):
@@ -57,7 +58,7 @@ def overview(query):
         devices=devices[:1]
         series=series[:1]
         for p in series[0]['points']:p['utilization']=None
-    return dict(now=now,sample_seconds=15,current=dict(at=now-100 if mode in ('stale','expired') else now,stale=mode in ('stale','expired'),devices=devices,error='nvidia-smi 暂时不可用' if mode=='stale' else '',warning=''),history=dict(from_=start,to=end,step=step,series=series,users=[] if mode=='empty' else [dict(owner='alice',seconds=41.25*3600),dict(owner='bob',seconds=29.78*3600),dict(owner=unowned_label,seconds=10*3600),dict(owner=past_unowned_label,seconds=5*3600),dict(owner='rootless Docker',seconds=3*3600),dict(owner='host:root',seconds=2.41*3600)],since=now-58*3600))
+    return dict(now=now,sample_seconds=15,current=dict(at=now-100 if mode in ('stale','expired') else now,stale=mode in ('stale','expired'),devices=devices,error='nvidia-smi 暂时不可用' if mode=='stale' else '',warning=''),history=dict(from_=start,to=end,step=step,series=series,users=[] if mode=='empty' else [dict(owner='alice',seconds=41.25*3600),dict(owner='bob',seconds=29.78*3600),dict(owner=unowned_label,seconds=10*3600),dict(owner=past_unowned_label,seconds=5*3600),dict(owner='rootless Docker',seconds=3*3600),dict(owner='host:root',seconds=2.41*3600)],since=None if mode=='empty' else now-58*3600))
 
 class Handler(NodeHandler):
     def do_GET(self):
@@ -308,15 +309,18 @@ with sync_playwright() as p:
         page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
     assert page.locator('.gpu-card').count()==4 and page.locator('.gpu-chart').count()==4
     with page.expect_response(lambda r:'hours=72' in r.url):page.locator('[data-gpu-hours="72"]').click()
+    page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
     assert page.locator('#gpuPan').is_disabled()
     assert '72h' in page.locator('#gpuTrendWindow').inner_text()
     assert '/' in page.locator('#gpuTicks time').nth(2).text_content()
     with page.expect_response(lambda r:'hours=36' in r.url):page.locator('#gpuZoomIn').click()
+    page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
     assert not page.locator('#gpuPan').is_disabled()
     with page.expect_response(lambda r:'end=' in r.url):page.locator('#gpuPan').fill('18')
     page.wait_for_function("document.querySelector('#gpuLive').getAttribute('aria-pressed')==='false'")
     with page.expect_response(lambda r:'end=' not in r.url and '/api/gpu/overview?' in r.url):page.locator('#gpuLive').click()
     with page.expect_response(lambda r:'step=300' in r.url):page.locator('#gpuStep').select_option('300')
+    page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
     for width in (1024, 768, 320, 390):
         page.set_viewport_size(dict(width=width,height=844))
         page.wait_for_function('''() => {
@@ -384,6 +388,19 @@ with sync_playwright() as p:
     assert page.locator('.gpu-card').count()==0
     assert page.locator('#gpuCards').is_hidden()
     assert page.locator('.gpu-inspector').is_hidden()
+    assert page.locator('#gpuLive').is_hidden()
+    mode='past'
+    page.locator('#gpuRefresh').click()
+    page.wait_for_selector('.gpu-past')
+    page.locator('[data-gpu-hours="6"]').click()
+    page.wait_for_function("!document.querySelector('#gpuRefresh').disabled")
+    page.locator('#gpuPan').press('Home')
+    page.wait_for_selector('#gpuCharts .gpu-no-data')
+    assert page.locator('#gpuLive').is_visible()
+    assert page.locator('.gpu-rank-row').count() > 0
+    page.locator('#gpuLive').click()
+    page.wait_for_selector('.gpu-past')
+    assert 'end=' not in calls[-1]
     mode='first-idle'
     with page.expect_response(lambda r:'/api/gpu/overview?' in r.url):page.locator('#gpuRefresh').click()
     page.wait_for_selector('[data-gpu-select="GPU-test-1"][aria-pressed=true]')

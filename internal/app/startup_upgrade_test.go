@@ -61,7 +61,13 @@ func TestStartupRejectsBeforeMigration(t *testing.T) {
 			}
 			reject(other, "belongs to "+mode)
 			name := filepath.Join(dir, "update-settings.json")
-			for _, bad := range []string{`{"format":1,"revision":2}`, `{"format":2,"revision":2,"config":{"http_proxy":"old"}}`} {
+			for _, bad := range []string{
+				`{"format":1,"revision":2}`,
+				`{"format":2,"revision":2,"config":{"http_proxy":"old"}}`,
+				`{"format":2,"revision":2,"config":{"command":"/alpha-updater","repo":"arusuki/alpha"},"release":{}}`,
+				`{"format":2,"revision":2,"config":{"command":"/alpha-updater","repo":"arusuki/alpha"},"outbox":[{"repo":"arusuki/alpha"}]}`,
+				`{"format":2,"revision":2,"config":{"command":"/alpha-updater","repo":"arusuki/alpha"},"outbox":[{"repo":"other/repo","tag":"v0.9.0","delivery":"notice","published_at":"2026-01-02T00:00:00Z"}]}`,
+			} {
 				if err = os.WriteFile(name, []byte(bad), 0o600); err != nil {
 					t.Fatal(err)
 				}

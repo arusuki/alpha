@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	oldest  = 49
+	oldest  = 50
 	nodeKey = "cluster-nodes.key"
 )
 
@@ -87,7 +87,7 @@ func TestDatabaseUpgradeCommand(t *testing.T) {
 				})
 			}
 			// Rejected markers need ordinary data, not retired schema fixtures.
-			for _, version := range []int{1, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, platform.DatabaseVersion + 1} {
+			for _, version := range []int{0, 1, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, platform.DatabaseVersion + 1} {
 				t.Run(fmt.Sprintf("%s/%s/v%d/reject", entry, role, version), func(t *testing.T) {
 					db := upgradeFixture(t, role, version)
 					command.reject(t, db, "unsupported database version")

@@ -19,9 +19,6 @@ func TestOwnershipUsesCurrentRecords(t *testing.T) {
 		if err := platform.InstallOwners(tx); err != nil {
 			return err
 		}
-		if err := platform.InstallInterconnect(tx, "worker"); err != nil {
-			return err
-		}
 		b, err := os.ReadFile("schema.sql")
 		if err != nil {
 			return err

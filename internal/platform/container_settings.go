@@ -53,12 +53,20 @@ func CheckContainerEndpoint(tx *sql.Tx, endpoint string) error {
 	return nil
 }
 
+func creationEndpoint(tx *sql.Tx) (string, error) {
+	endpoint, err := containerEndpointTx(tx)
+	if err != nil {
+		return "", err
+	}
+	return endpoint, CheckContainerEndpoint(tx, endpoint)
+}
+
 func SetContainerSettings(tx *sql.Tx, value string) error {
 	var next endpointSettings
 	if err := json.Unmarshal([]byte(value), &next); err != nil {
 		return err
 	}
-	if err := next.validate(); err != nil {
+	if err := ValidateContainerEndpoint(next.Endpoint); err != nil {
 		return err
 	}
 	if err := CheckContainerEndpoint(tx, next.Endpoint); err != nil {
@@ -78,8 +86,8 @@ func SetContainerSettings(tx *sql.Tx, value string) error {
 	return nil
 }
 
-func (cfg endpointSettings) validate() error {
-	path, local := strings.CutPrefix(cfg.Endpoint, "unix://")
+func ValidateContainerEndpoint(endpoint string) error {
+	path, local := strings.CutPrefix(endpoint, "unix://")
 	if !local || !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\x00\n\r?#%") {
 		return errors.New("需要规范的本机 unix:// Docker endpoint")
 	}
@@ -99,7 +107,7 @@ func readContainerEndpoint(row *sql.Row) (string, error) {
 	if err := decodeContainerSettings(row, &cfg); err != nil {
 		return "", err
 	}
-	if err := cfg.validate(); err != nil {
+	if err := ValidateContainerEndpoint(cfg.Endpoint); err != nil {
 		return "", err
 	}
 	return cfg.Endpoint, nil

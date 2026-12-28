@@ -140,6 +140,14 @@ func (s *SettingsStore) readSettings() (*UpdateState, error) {
 	if !json.Valid(raw) || decoder.Decode(&f) != nil || f.Format != SettingsFormat || f.Revision < 1 {
 		return nil, fmt.Errorf("unsupported update settings format; use a new data directory")
 	}
+	if f.Release != nil && (f.Release.Repo != f.Config.Repo || f.Release.Validate() != nil) {
+		return nil, fmt.Errorf("invalid saved update release; use a new data directory")
+	}
+	for _, notice := range f.Outbox {
+		if s.Role != "registry" || notice.Repo != f.Config.Repo || notice.Validate() != nil {
+			return nil, fmt.Errorf("invalid update outbox; use a new data directory")
+		}
+	}
 	config := UpdateConfig{Command: f.Config.Command, Repo: f.Config.Repo, Prerelease: f.Config.Prerelease, Automatic: f.Config.Automatic}
 	if err := s.decrypt(f.SealedCredentials, &config); err != nil {
 		return nil, err

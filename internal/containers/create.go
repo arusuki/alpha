@@ -157,7 +157,7 @@ func validMemberDir(dir, marker, id string) bool {
 	return err == nil && string(raw) == id
 }
 
-func (req CreateRequest) prepareData(db *sql.DB, cfg Config, daemon string) (string, error) {
+func (req CreateRequest) prepareData(db *platform.Database, cfg Config, daemon string) (string, error) {
 	gate := "/run/project-alpha-" + platform.RandomHex(16) + ".ready"
 	userDir := filepath.Join(cfg.BaseDir, req.Name)
 	marker := filepath.Join(userDir, ".project-alpha-member")
@@ -239,9 +239,6 @@ func (req CreateRequest) dockerArgs(cfg Config, gate string) []string {
 }
 
 func (h *containerLifecycle) availablePort(ctx context.Context, cfg Config, daemon string, req CreateRequest) (int, error) {
-	if err := h.db.Transaction(func(tx *sql.Tx) error { return platform.CheckContainerOwner(tx, "", req.Owner) }); err != nil {
-		return 0, err
-	}
 	records, err := platform.ManagedContainers(h.db.SQL)
 	if err != nil {
 		return 0, err
@@ -279,6 +276,14 @@ func (h *containerLifecycle) create(ctx context.Context, cfg Config, req CreateR
 	if err := req.validate(cfg); err != nil {
 		return nil, err
 	}
+	if err := h.db.Transaction(func(tx *sql.Tx) error {
+		if err := platform.CheckContainerEndpoint(tx, cfg.Endpoint); err != nil {
+			return err
+		}
+		return platform.CheckContainerOwner(tx, "", req.Owner)
+	}); err != nil {
+		return nil, err
+	}
 	pass, err := password(req.Password)
 	if err != nil {
 		return nil, err
@@ -295,7 +300,7 @@ func (h *containerLifecycle) create(ctx context.Context, cfg Config, req CreateR
 	if _, err = h.docker.run(ctx, cfg.Endpoint, []string{"image", "inspect", req.Image}, ""); err != nil {
 		return nil, fmt.Errorf("镜像不可用，请先在本机准备镜像: %w", err)
 	}
-	gate, err := req.prepareData(h.db.SQL, cfg, daemon)
+	gate, err := req.prepareData(h.db, cfg, daemon)
 	if err != nil {
 		return nil, err
 	}

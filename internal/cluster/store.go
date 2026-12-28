@@ -24,7 +24,7 @@ func Initialize(tx *sql.Tx) error {
 	if err := nodecatalog.Initialize(tx); err != nil {
 		return err
 	}
-	if err := platform.InstallInterconnect(tx, "control"); err != nil {
+	if err := initializeInterconnect(tx); err != nil {
 		return err
 	}
 	if err := initializeProvision(tx); err != nil {
